@@ -1,0 +1,3384 @@
+import { useState, useEffect, useMemo } from 'react'
+import { useLocation } from 'react-router-dom'
+import * as dataApi from '../api/dataApi'
+import AutoCompleteInput from '../components/AutoCompleteInput'
+import LogoImg from '../components/LogoImg'
+import ConfirmDialog from '../components/ConfirmDialog'
+import { useToast } from '../contexts/ToastContext'
+import CollapsibleSection from '../components/CollapsibleSection'
+import BranchFilter from '../components/BranchFilter'
+import NeighborhoodSelect from '../components/NeighborhoodSelect'
+import LegalConsultations from './LegalConsultations'
+
+const DEFAULT_LICENSE_TYPES = ['صيدلية عامة', 'محل خزن تابع صيدلية', 'صيدلية خاصة بمستشفى', 'مخازن', 'ملحق تابع مخزن ادوية', 'عيادة خاصة', 'عيادة تخصصية', 'مركز طبي متخصص', 'مستشفى']
+
+// مواعيد استيفاء بنود الصيدليات العامة (بعد المعاينة الأولى)
+const FULFILLMENT_DEADLINES = [
+  { key: 'fulfillment_electricity', label: 'ايصال كهرباء', days: 30 },
+  { key: 'fulfillment_water', label: 'ايصال مياه', days: 30 },
+  { key: 'fulfillment_possession_document', label: 'سند الحيازة', days: 60 },
+  { key: 'fulfillment_district_reply', label: 'جواب الحي / الجهاز', days: 30 },
+  { key: 'fulfillment_central_certificates', label: 'شهادات المركزية', days: 60 },
+  { key: 'fulfillment_sub_syndicate_approval', label: 'موافقة النقابة الفرعية علي الاسم التجاري', days: 45 },
+  { key: 'fulfillment_general_syndicate_registration', label: 'شهادة القيد من النقابة العامة', days: 45 },
+  { key: 'fulfillment_engineering_drawing', label: 'الرسم الهندسي المعتمد من نقابة المهندسين', days: 14 },
+]
+// محل خزن تابع صيدلية: نفس الاستيفاء بدون ايصال مياه
+const FULFILLMENT_DEADLINES_PHARMACY_STORAGE = FULFILLMENT_DEADLINES.filter((f) => f.key !== 'fulfillment_water')
+
+const getAlertsForRecord = (record) => {
+  if (!record) return []
+  const lt = record.license_type
+  const deadlines = lt === 'صيدلية عامة' ? FULFILLMENT_DEADLINES : lt === 'محل خزن تابع صيدلية' ? FULFILLMENT_DEADLINES_PHARMACY_STORAGE : []
+  if (!deadlines.length) return []
+  const ld = typeof record.location_data === 'object' ? record.location_data : (typeof record.location_data === 'string' ? (() => { try { return JSON.parse(record.location_data || '{}') } catch { return {} } })() : {})
+  const firstDate = ld.first_inspection_date
+  if (!firstDate) return []
+  const inspDate = new Date(String(firstDate).replace(/-/g, '/'))
+  if (isNaN(inspDate.getTime())) return []
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  const alerts = []
+  for (const { key, label, days } of deadlines) {
+    const deadline = new Date(inspDate)
+    deadline.setDate(deadline.getDate() + days)
+    deadline.setHours(0, 0, 0, 0)
+    if (today > deadline) {
+      const checked = !!ld[key]
+      const hasImage = !!(ld[`${key}_image`] && String(ld[`${key}_image`]).trim())
+      if (!checked || !hasImage) alerts.push({ key, label })
+    }
+  }
+  return alerts
+}
+
+const generateUUID = () => {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0
+    const v = c === 'x' ? r : (r & 0x3) | 0x8
+    return v.toString(16)
+  })
+}
+
+const getDefaultProposedDate = () => {
+  const d = new Date()
+  d.setMonth(d.getMonth() + 3)
+  return d.toISOString().split('T')[0]
+}
+
+const toDateInputValue = (val) => (val ? String(val).replace(/\//g, '-') : getDefaultProposedDate())
+
+const initialFormData = {
+  license_type: '',
+  client_name: '',
+  client_address: '',
+  client_national_id: '',
+  client_mobile: '',
+  client_email: '',
+  client_job: '',
+  client_role: '',
+  service_value: '',
+  amount_paid: '',
+  proposed_end_date: getDefaultProposedDate(),
+}
+
+const initialLocationData = {
+  // بيانات الصيدلية
+  establishment_name: '',
+  pharmacy_owner: '',
+  pharmacy_address: '',
+  pharmacy_neighborhood: '',
+  governorate: '',
+  license_number: '',
+  license_date: '',
+  pharmacy_status: '',
+  // بيانات المحل
+  shop_address: '',
+  neighborhood: '',
+  property_owner: '',
+  shop_finishing: '',
+  has_bathroom: false,
+  has_water_meter: false,
+  has_electricity_meter: false,
+  has_engineering_drawing: false,
+  shop_area: '',
+  floors_count: '',
+  property_license: '',
+  shop_height: '',
+  shop_possession: '',
+  location_link: '',
+  location_notes: '',
+  // بيانات صاحب الرخصة
+  owner_name: '',
+  owner_address: '',
+  owner_national_id: '',
+  general_registration_number: '',
+  sub_registration_number: '',
+  professional_license: '',
+  owner_mobile: '',
+  other_properties: '',
+  graduation_year: '',
+  owner_email: '',
+  // بيانات المستشفى
+  hospital_name: '',
+  hospital_manager: '',
+  authorized_person_name: '',
+  hospital_address: '',
+  hospital_neighborhood: '',
+  hospital_governorate: '',
+  hospital_license_number: '',
+  hospital_beds_count: '',
+  hospital_location: '',
+  // بيانات المخزن الاضافية
+  license_applicant: '',
+  warehouse_name: '',
+  shop_condition: '',
+  request_status: '',
+  // استيفاء
+  envelope_send_date: '',
+  // استيفاء المخزن (كل بند: checkbox + صور متعددة)
+  warehouse_fulfillment_possession_document: false,
+  warehouse_fulfillment_possession_document_images: [],
+  warehouse_fulfillment_electricity: false,
+  warehouse_fulfillment_electricity_images: [],
+  warehouse_fulfillment_water: false,
+  warehouse_fulfillment_water_images: [],
+  warehouse_fulfillment_civil_defense: false,
+  warehouse_fulfillment_civil_defense_images: [],
+  warehouse_fulfillment_district_letter: false,
+  warehouse_fulfillment_district_letter_images: [],
+  warehouse_fulfillment_central_certificate: false,
+  warehouse_fulfillment_central_certificate_images: [],
+  warehouse_fulfillment_license_approval: false,
+  warehouse_fulfillment_license_approval_images: [],
+  warehouse_fulfillment_manager_national_id: false,
+  warehouse_fulfillment_manager_national_id_images: [],
+  warehouse_fulfillment_manager_syndicate_card: false,
+  warehouse_fulfillment_manager_syndicate_card_images: [],
+  warehouse_fulfillment_professional_license: false,
+  warehouse_fulfillment_professional_license_images: [],
+  warehouse_fulfillment_distribution_scope: false,
+  warehouse_fulfillment_distribution_scope_images: [],
+  warehouse_fulfillment_gsdp: false,
+  warehouse_fulfillment_gsdp_images: [],
+  warehouse_fulfillment_transport_license: false,
+  warehouse_fulfillment_transport_license_images: [],
+  first_inspection_date: '',
+  first_inspection_notes: '',
+  second_inspection_date: '',
+  second_inspection_notes: '',
+  // مالك المخزن
+  entry_committee: false,
+  // الوسائط
+  media_video: '',
+  media_image_1: '',
+  media_image_2: '',
+  media_image_3: '',
+  media_image_4: '',
+  media_image_5: '',
+  media_image_6: '',
+  // استيفاء صيدليات عامة (checkbox + صورة لكل بند)
+  fulfillment_district_reply: false,
+  fulfillment_district_reply_image: '',
+  fulfillment_electricity: false,
+  fulfillment_electricity_image: '',
+  fulfillment_water: false,
+  fulfillment_water_image: '',
+  fulfillment_central_certificates: false,
+  fulfillment_central_certificates_image: '',
+  fulfillment_sub_syndicate_approval: false,
+  fulfillment_sub_syndicate_approval_image: '',
+  fulfillment_general_syndicate_registration: false,
+  fulfillment_general_syndicate_registration_image: '',
+  fulfillment_possession_document: false,
+  fulfillment_possession_document_image: '',
+  fulfillment_engineering_drawing: false,
+  fulfillment_engineering_drawing_image: '',
+  // استيفاء المستشفى / صيدلية خاصة بمستشفى
+  hospital_fulfillment_ownership_rent: false,
+  hospital_fulfillment_ownership_rent_images: [],
+  hospital_fulfillment_syndicate_registration: false,
+  hospital_fulfillment_syndicate_registration_images: [],
+  hospital_fulfillment_engineering_drawing: false,
+  hospital_fulfillment_engineering_drawing_images: [],
+  hospital_fulfillment_medical_equipment: false,
+  hospital_fulfillment_medical_equipment_images: [],
+  hospital_fulfillment_license_applicant_contract: false,
+  hospital_fulfillment_license_applicant_contract_images: [],
+  hospital_fulfillment_technical_director_doctors_contract: false,
+  hospital_fulfillment_technical_director_doctors_contract_images: [],
+  hospital_fulfillment_professional_license: false,
+  hospital_fulfillment_professional_license_images: [],
+  hospital_fulfillment_waste_license_receipt: false,
+  hospital_fulfillment_waste_license_receipt_images: [],
+  hospital_fulfillment_medical_stamp_receipt: false,
+  hospital_fulfillment_medical_stamp_receipt_images: [],
+  hospital_fulfillment_kitchen_health_certificates: false,
+  hospital_fulfillment_kitchen_health_certificates_images: [],
+  hospital_fulfillment_waste_incinerator: false,
+  hospital_fulfillment_waste_incinerator_images: [],
+  hospital_fulfillment_civil_defense: false,
+  hospital_fulfillment_civil_defense_images: [],
+  hospital_fulfillment_central_administration_letter: false,
+  hospital_fulfillment_central_administration_letter_images: [],
+  // استيفاء العيادة الخاصة (كل بند: checkbox + صور متعددة)
+  clinic_fulfillment_rent_ownership: false,
+  clinic_fulfillment_rent_ownership_images: [],
+  clinic_fulfillment_id_photo: false,
+  clinic_fulfillment_id_photo_images: [],
+  clinic_fulfillment_syndicate_card: false,
+  clinic_fulfillment_syndicate_card_images: [],
+  clinic_fulfillment_syndicate_registration: false,
+  clinic_fulfillment_syndicate_registration_images: [],
+  clinic_fulfillment_last_syndicate_receipt: false,
+  clinic_fulfillment_last_syndicate_receipt_images: [],
+  clinic_fulfillment_professional_license: false,
+  clinic_fulfillment_professional_license_images: [],
+  clinic_fulfillment_employment_status: false,
+  clinic_fulfillment_employment_status_images: [],
+  clinic_fulfillment_clinic_contents: false,
+  clinic_fulfillment_clinic_contents_images: [],
+  clinic_fulfillment_clinic_sketch: false,
+  clinic_fulfillment_clinic_sketch_images: [],
+  clinic_fulfillment_syndicate_trading_license: false,
+  clinic_fulfillment_syndicate_trading_license_images: [],
+  clinic_fulfillment_specialist_license: false,
+  clinic_fulfillment_specialist_license_images: [],
+  clinic_fulfillment_graduation_certificate: false,
+  clinic_fulfillment_graduation_certificate_images: [],
+  clinic_fulfillment_prescription_form: false,
+  clinic_fulfillment_prescription_form_images: [],
+  clinic_fulfillment_signboard_photo: false,
+  clinic_fulfillment_signboard_photo_images: [],
+  clinic_fulfillment_electricity_phone: false,
+  clinic_fulfillment_electricity_phone_images: [],
+  clinic_fulfillment_clinic_room_photo: false,
+  clinic_fulfillment_clinic_room_photo_images: [],
+  clinic_fulfillment_civil_defense: false,
+  clinic_fulfillment_civil_defense_images: [],
+  clinic_fulfillment_district_reply: false,
+  clinic_fulfillment_district_reply_images: [],
+  // استيفاء العيادة التخصصية (كل بند: checkbox + صور متعددة)
+  specialist_clinic_fulfillment_name_match: false,
+  specialist_clinic_fulfillment_name_match_images: [],
+  specialist_clinic_fulfillment_syndicate_registration: false,
+  specialist_clinic_fulfillment_syndicate_registration_images: [],
+  specialist_clinic_fulfillment_possession_document: false,
+  specialist_clinic_fulfillment_possession_document_images: [],
+  specialist_clinic_fulfillment_specialty_certificate: false,
+  specialist_clinic_fulfillment_specialty_certificate_images: [],
+  specialist_clinic_fulfillment_syndicate_card: false,
+  specialist_clinic_fulfillment_syndicate_card_images: [],
+  specialist_clinic_fulfillment_national_id: false,
+  specialist_clinic_fulfillment_national_id_images: [],
+  specialist_clinic_fulfillment_sketch: false,
+  specialist_clinic_fulfillment_sketch_images: [],
+  specialist_clinic_fulfillment_technical_director_specialist: false,
+  specialist_clinic_fulfillment_technical_director_specialist_images: [],
+  specialist_clinic_fulfillment_license_applicant_contract: false,
+  specialist_clinic_fulfillment_license_applicant_contract_images: [],
+  specialist_clinic_fulfillment_technical_director_doctors_contract: false,
+  specialist_clinic_fulfillment_technical_director_doctors_contract_images: [],
+  specialist_clinic_fulfillment_signboard_photo: false,
+  specialist_clinic_fulfillment_signboard_photo_images: [],
+  specialist_clinic_fulfillment_contract_affidavit: false,
+  specialist_clinic_fulfillment_contract_affidavit_images: [],
+  specialist_clinic_fulfillment_electricity: false,
+  specialist_clinic_fulfillment_electricity_images: [],
+  specialist_clinic_fulfillment_center_contents: false,
+  specialist_clinic_fulfillment_center_contents_images: [],
+  specialist_clinic_fulfillment_prices_list: false,
+  specialist_clinic_fulfillment_prices_list_images: [],
+  specialist_clinic_fulfillment_syndicate_contract: false,
+  specialist_clinic_fulfillment_syndicate_contract_images: [],
+  specialist_clinic_fulfillment_environmental_approval: false,
+  specialist_clinic_fulfillment_environmental_approval_images: [],
+  specialist_clinic_fulfillment_civil_defense: false,
+  specialist_clinic_fulfillment_civil_defense_images: [],
+  specialist_clinic_fulfillment_investment_authority: false,
+  specialist_clinic_fulfillment_investment_authority_images: [],
+}
+
+const PharmacyLicenses = () => {
+  const [savedRecords, setSavedRecords] = useState([])
+  const [sortOrder, setSortOrder] = useState('newest_first') // newest_first | oldest_first
+  const [selectedRecord, setSelectedRecord] = useState(null)
+  const [recordsSearch, setRecordsSearch] = useState('')
+  const [branchFilter, setBranchFilter] = useState(null)
+  const [recordsFilterLicenseType, setRecordsFilterLicenseType] = useState('')
+  const [hasSearched, setHasSearched] = useState(false)
+  const [selectedEstablishment, setSelectedEstablishment] = useState(null)
+  const [selectedLicense, setSelectedLicense] = useState(null)
+  const [formData, setFormData] = useState(initialFormData)
+  const [locationData, setLocationData] = useState(initialLocationData)
+  const [loading, setLoading] = useState(false)
+  const [fetching, setFetching] = useState(false)
+  const { showToast } = useToast()
+  const location = useLocation()
+  const [activeTab, setActiveTab] = useState('التراخيص')
+
+  useEffect(() => {
+    const tab = location.state?.openTab
+    if (tab && ['التراخيص', 'متابعة الطلبات', 'نقل الملكية', 'تعديل رسم هندسي', 'استشارات قانونية'].includes(tab)) {
+      setActiveTab(tab)
+    }
+  }, [location.state?.openTab])
+  const [licenseTypes, setLicenseTypes] = useState(DEFAULT_LICENSE_TYPES)
+  const [establishmentTypes, setEstablishmentTypes] = useState([])
+  const [showAddType, setShowAddType] = useState(false)
+  const [showManageTypes, setShowManageTypes] = useState(false)
+  const [newTypeName, setNewTypeName] = useState('')
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const [confirmMessage, setConfirmMessage] = useState('')
+  const [confirmAction, setConfirmAction] = useState(null)
+
+  // الخزنة (treasury) forms
+  const [treasuryDepositForm, setTreasuryDepositForm] = useState({
+    amount: '', category: '', payment_method: 'cash', date: new Date().toISOString().slice(0, 10), notes: '',
+  })
+  const [treasuryWithdrawForm, setTreasuryWithdrawForm] = useState({ amount: '', category: '', payment_method: 'cash', notes: '' })
+  const [treasurySubmitLoading, setTreasurySubmitLoading] = useState(false)
+
+  // العملاء وحساباتهم (finance requests in متابعة الطلبات)
+  const [financeRequestsList, setFinanceRequestsList] = useState([])
+  const [financeRequestsLoading, setFinanceRequestsLoading] = useState(false)
+  const [selectedFinanceRequest, setSelectedFinanceRequest] = useState(null)
+  const [selectedFinanceDetails, setSelectedFinanceDetails] = useState(null)
+  const [financeRequestTransactions, setFinanceRequestTransactions] = useState({ payments: [], expenses: [], totals: { total_payments: 0, total_expenses: 0, client_money_remaining_with_us: 0 } })
+  const [financePaymentForm, setFinancePaymentForm] = useState({ amount: '', payment_date: new Date().toISOString().slice(0, 10), payment_method: 'cash', notes: '' })
+  const [financeExpenseForm, setFinanceExpenseForm] = useState({ amount: '', expense_item: '', expense_date: new Date().toISOString().slice(0, 10), payment_method: 'cash', notes: '' })
+  const [generalWithdrawForm, setGeneralWithdrawForm] = useState({ amount: '', category: '', payment_method: 'cash', notes: '' })
+
+  const showConfirm = (message, action) => {
+    setConfirmMessage(message)
+    setConfirmAction(() => action)
+    setConfirmOpen(true)
+  }
+
+  const initialTransferData = {
+    client_name: '', client_job: '', client_address: '', client_phone: '', national_id: '',
+    tasaheel: false, client_email: '', client_role: '', order_status: '', service_price: '',
+    amount_paid: '', proposed_end_date: getDefaultProposedDate(), notes: '',
+    establishment_name: '', establishment_address: '', establishment_neighborhood: '',
+    establishment_status: '', establishment_type: '', owner_name: '', property_owner: '',
+    license_number: '', license_date: '', sub_syndicate: '', shop_possession: '', location_link: '',
+    fulfillment: {},
+    fulfillment_images: {},
+    seller_name: '', seller_address: '', seller_national_id: '', seller_general_reg: '', seller_sub_reg: '',
+    seller_mobile: '', seller_other_props: '', seller_graduation: '', seller_email: '',
+    buyer_name: '', buyer_address: '', buyer_national_id: '', buyer_general_reg: '', buyer_sub_reg: '',
+    buyer_mobile: '', buyer_other_props: '', buyer_graduation: '', buyer_email: '', buyer_tasaheel: false,
+  }
+  const [transferData, setTransferData] = useState(initialTransferData)
+
+  const initialAreasData = {
+    client_name: '', client_job: '', client_address: '', client_email: '', national_id: '', client_phone: '',
+    service_price: '', amount_paid: '', order_status: '', client_role: '', proposed_end_date: getDefaultProposedDate(),
+    tasaheel: false, notes: '',
+    establishment_name: '', establishment_address: '', establishment_neighborhood: '', establishment_status: '',
+    owner_name: '', license_number: '', current_area: '', property_license: '', added_part_possession: '',
+    license_photo: false, engineering_drawing: false, district_reply: false, area_to_add: '', area_to_delete: '', pharmacy_height: '', location_link: '',
+    license_photo_image: '', engineering_drawing_image: '', district_reply_image: '',
+    modify_pharmacy_door: false,
+  }
+  const [areasMode, setAreasMode] = useState(null)
+  const [areasData, setAreasData] = useState(initialAreasData)
+
+  const handleAreasChange = (e) => {
+    const { name, value, type, checked } = e.target
+    setAreasData((p) => ({ ...p, [name]: type === 'checkbox' ? checked : value }))
+  }
+
+  const initialExtractReplaceData = {
+    client_name: '', client_job: '', national_id: '', client_address: '', client_email: '', client_phone: '',
+    request_type: '', service_price: '', amount_paid: '', order_status: '', client_role: '',
+    proposed_end_date: getDefaultProposedDate(), tasaheel: false, notes: '',
+    establishment_name: '', establishment_address: '', establishment_neighborhood: '', establishment_status: '',
+    location_link: '', owner_name: '', property_owner: '', license_number: '', shop_possession: '',
+  }
+  const [extractReplaceData, setExtractReplaceData] = useState(initialExtractReplaceData)
+
+  const handleExtractReplaceChange = (e) => {
+    const { name, value, type, checked } = e.target
+    setExtractReplaceData((p) => ({ ...p, [name]: type === 'checkbox' ? checked : value }))
+  }
+
+  const initialEngineeringData = {
+    client_name: '', client_address: '', national_id: '', client_phone: '', client_email: '',
+    service_price: '', amount_paid: '', proposed_end_date: getDefaultProposedDate(),
+    add_mezzanine: false, add_bathroom: false, modify_pharmacy_door: false,
+    license_photo: false, engineering_drawing: false,
+    establishment_name: '', establishment_address: '', establishment_neighborhood: '', establishment_status: '',
+    owner_name: '', license_number: '', area: '', pharmacy_height: '', location_link: '',
+  }
+  const [engineeringData, setEngineeringData] = useState(initialEngineeringData)
+
+  const handleEngineeringChange = (e) => {
+    const { name, value, type, checked } = e.target
+    setEngineeringData((p) => ({ ...p, [name]: type === 'checkbox' ? checked : value }))
+  }
+
+  const initialCancelLicenseData = {
+    client_name: '', client_address: '', national_id: '', client_phone: '', client_email: '',
+    service_price: '', amount_paid: '', proposed_end_date: getDefaultProposedDate(),
+    cancel_reason: '', court_termination: false,
+    establishment_name: '', establishment_address: '', establishment_neighborhood: '', establishment_status: '',
+    owner_name: '', license_number: '', pharmacy_status: '', signboard: '',
+  }
+  const [cancelLicenseData, setCancelLicenseData] = useState(initialCancelLicenseData)
+
+  const handleCancelLicenseChange = (e) => {
+    const { name, value, type, checked } = e.target
+    setCancelLicenseData((p) => ({ ...p, [name]: type === 'checkbox' ? checked : value }))
+  }
+
+  const fulfillmentDocs = [
+    'توكيل تساهيل', 'صحيفة حالة جنائية', 'بطاقة رقم قومي', 'كارنية النقابة العامة', 'شهادة ميلاد',
+    'ترخيص مزاولة مهنة', 'شهادات هيئة الدواء', 'شهادة قيد النقابة', 'موافقة اسم تجاري',
+    'أصل رخصة الصيدلية', 'عقد بيع الجدك', 'سند الحيازة', 'طلب المشتري',
+  ]
+
+  const handleTransferChange = (e) => {
+    const { name, value, type, checked } = e.target
+    setTransferData((p) => ({ ...p, [name]: type === 'checkbox' ? checked : value }))
+  }
+
+  const loadLicenseTypes = async () => {
+    try {
+      const types = await dataApi.getPharmacyLicenseTypes()
+      const base = types && types.length ? types : []
+      const merged = [...base]
+      for (const t of DEFAULT_LICENSE_TYPES) {
+        if (!merged.includes(t)) merged.push(t)
+      }
+      setLicenseTypes(merged)
+    } catch {
+      setLicenseTypes(DEFAULT_LICENSE_TYPES)
+    }
+  }
+
+  const loadEstablishmentTypes = async () => {
+    try {
+      const types = await dataApi.getEstablishmentTypes()
+      setEstablishmentTypes(types || [])
+    } catch {
+      setEstablishmentTypes([])
+    }
+  }
+
+  const handleDeleteLicenseType = (name) => {
+    showConfirm(`هل أنت متأكد من حذف "${name}"؟`, async () => {
+      const result = await dataApi.deletePharmacyLicenseType(name)
+      if (result?.success) {
+        await loadLicenseTypes()
+        if (formData.license_type === name) setFormData((p) => ({ ...p, license_type: '' }))
+        showToast('تم الحذف', 'success')
+      } else showToast(result?.error || 'فشل الحذف', 'error')
+    })
+  }
+
+  const handleMoveLicenseType = async (index, direction) => {
+    const newList = [...licenseTypes]
+    const target = index + direction
+    if (target < 0 || target >= newList.length) return
+    ;[newList[index], newList[target]] = [newList[target], newList[index]]
+    const result = await dataApi.updatePharmacyLicenseTypesOrder(newList)
+    if (result?.success !== false) {
+      setLicenseTypes(newList)
+      showToast('تم تغيير الترتيب', 'success')
+    } else showToast(result?.error || 'فشل', 'error')
+  }
+
+  const isHospitalPharmacy = () => ['صيدلية خاصة بمستشفى', 'مركز طبي متخصص', 'مستشفى'].includes(formData.license_type)
+  const isMedicalCenter = () => formData.license_type === 'مركز طبي متخصص'
+  const isHospitalOnly = () => ['صيدلية خاصة بمستشفى', 'مستشفى'].includes(formData.license_type)
+  const isWarehouse = () => ['مخازن', 'ملحق تابع مخزن ادوية'].includes(formData.license_type)
+  const isPrivateClinic = () => formData.license_type === 'عيادة خاصة'
+  const isSpecialistClinic = () => formData.license_type === 'عيادة تخصصية'
+  const isPharmacyLikeForm = () => ['صيدلية عامة', 'محل خزن تابع صيدلية', 'عيادة خاصة', 'عيادة تخصصية', 'صيدلية خاصة بمستشفى', 'مركز طبي متخصص', 'مستشفى'].includes(formData.license_type)
+  const isPharmacyStorageBranch = () => formData.license_type === 'محل خزن تابع صيدلية'
+  const isGeneralPharmacy = () => isPharmacyLikeForm()
+  const getEntityLabel = () => {
+    const t = formData.license_type
+    if (t === 'عيادة خاصة') return 'العيادة الخاصة'
+    if (t === 'عيادة تخصصية') return 'العيادة التخصصية'
+    if (t === 'مركز طبي متخصص') return 'المركز الطبي المتخصص'
+    if (t === 'مستشفى') return 'المستشفى'
+    if (t === 'محل خزن تابع صيدلية') return 'محل الخزن التابع للصيدلية'
+    if (t === 'ملحق تابع مخزن ادوية') return 'الملحق التابع لمخزن الأدوية'
+    return 'الصيدلية'
+  }
+  const getHospitalSectionLabel = () => {
+    const t = formData.license_type
+    if (t === 'مركز طبي متخصص') return 'بيانات المركز الطبي المتخصص'
+    if (t === 'مستشفى') return 'بيانات المستشفى'
+    return 'بيانات المستشفى'
+  }
+  const getHospitalEntityLabel = () => {
+    const t = formData.license_type
+    if (t === 'مركز طبي متخصص') return 'المركز الطبي المتخصص'
+    return 'المستشفى'
+  }
+
+  const fetchSavedRecords = async (search, licenseType) => {
+    const q = (search !== undefined ? search : recordsSearch).trim()
+    const typeFilter = licenseType !== undefined ? licenseType : recordsFilterLicenseType
+    try {
+      setFetching(true)
+      setHasSearched(true)
+      const result = await dataApi.getPharmacyLicenses(q, branchFilter, typeFilter || null)
+      setSavedRecords(result || [])
+    } catch {
+      setSavedRecords([])
+    } finally {
+      setFetching(false)
+    }
+  }
+
+  const handleRecordsSearch = () => {
+    if (!recordsSearch.trim()) {
+      setSavedRecords([])
+      setHasSearched(true)
+      return
+    }
+    fetchSavedRecords(recordsSearch)
+  }
+
+  const sortedRecords = useMemo(() => {
+    const dateKey = (r) => (r.updated_at || r.created_at || '').toString()
+    const sorted = [...savedRecords].sort((a, b) => dateKey(b).localeCompare(dateKey(a)))
+    return sortOrder === 'oldest_first' ? sorted.reverse() : sorted
+  }, [savedRecords, sortOrder])
+
+  const loadRecordIntoForm = (record) => {
+    if (!record) return
+    setSelectedLicense(record)
+    setSelectedEstablishment(record.establishment_id ? { id: record.establishment_id } : null)
+    setFormData({
+      license_type: record.license_type || '',
+      client_name: record.client_name || '',
+      client_address: record.client_address || '',
+      client_national_id: record.client_national_id || '',
+      client_mobile: record.client_mobile || '',
+      client_email: record.client_email || '',
+      client_job: record.client_job || '',
+      client_role: record.client_role || '',
+      service_value: record.service_value ?? '',
+      amount_paid: record.amount_paid ?? '',
+      proposed_end_date: toDateInputValue(record.proposed_end_date),
+    })
+    try {
+      const ld = typeof record.location_data === 'string' ? JSON.parse(record.location_data) : record.location_data
+      if (record.license_type === 'نقل ملكية' && ld) {
+        setTransferData({ ...initialTransferData, ...ld })
+      } else {
+        setTransferData(initialTransferData)
+      }
+      if (ld) {
+        const merged = { ...initialLocationData, ...ld }
+        // ترحيل البند القديم "ايصال كهرباء وايصال مياه" إلى البندين الجديدين
+        if (ld.fulfillment_electricity_water !== undefined) {
+          merged.fulfillment_electricity = merged.fulfillment_electricity ?? ld.fulfillment_electricity_water
+          merged.fulfillment_water = merged.fulfillment_water ?? ld.fulfillment_electricity_water
+        }
+        if (ld.fulfillment_electricity_water_image) {
+          if (!merged.fulfillment_electricity_image) merged.fulfillment_electricity_image = ld.fulfillment_electricity_water_image
+          if (!merged.fulfillment_water_image) merged.fulfillment_water_image = ld.fulfillment_electricity_water_image
+        }
+        setLocationData(merged)
+      } else {
+        setLocationData(initialLocationData)
+      }
+    } catch {
+      setLocationData(initialLocationData)
+      setTransferData(initialTransferData)
+    }
+  }
+
+  const clearForm = () => {
+    setSelectedRecord(null)
+    setSelectedLicense(null)
+    setSelectedEstablishment(null)
+    setFormData({ ...initialFormData, proposed_end_date: getDefaultProposedDate() })
+    setLocationData(initialLocationData)
+    setTransferData(initialTransferData)
+  }
+
+  useEffect(() => {
+    loadLicenseTypes()
+    loadEstablishmentTypes()
+  }, [])
+
+  useEffect(() => {
+    setSavedRecords([])
+    setHasSearched(false)
+  }, [branchFilter])
+
+  useEffect(() => {
+    setSavedRecords([])
+    setHasSearched(false)
+    setRecordsSearch('')
+    const openingFromFollowUp = activeTab === 'التراخيص' && selectedRecord
+    if (!openingFromFollowUp) setSelectedRecord(null)
+    if (!openingFromFollowUp) clearForm()
+    setTransferData(initialTransferData)
+    setAreasData(initialAreasData)
+    setAreasMode(null)
+    setExtractReplaceData(initialExtractReplaceData)
+    setEngineeringData(initialEngineeringData)
+    setCancelLicenseData(initialCancelLicenseData)
+  }, [activeTab])
+
+  useEffect(() => {
+    if (selectedRecord) {
+      loadRecordIntoForm(selectedRecord)
+    }
+  }, [selectedRecord])
+
+  useEffect(() => {
+    setShowAddType(formData.license_type === 'اخرى')
+  }, [formData.license_type])
+
+  const refreshFollowUpRecords = async () => {
+    try {
+      const all = await dataApi.getPharmacyLicenses('', branchFilter)
+      const withAlerts = (all || []).filter((r) => getAlertsForRecord(r).length > 0)
+      setFollowUpRecords(withAlerts)
+    } catch { setFollowUpRecords([]) }
+  }
+
+  const loadFinanceRequestsList = async () => {
+    setFinanceRequestsLoading(true)
+    try {
+      const reqs = await dataApi.getFinanceRequests('', '', '', branchFilter)
+      const pharmacyReqs = (reqs || []).filter((r) => ['pharmacy_license', 'pharmacy_licenses'].includes(r.module_key || ''))
+      setFinanceRequestsList(pharmacyReqs)
+    } catch {
+      setFinanceRequestsList([])
+    } finally {
+      setFinanceRequestsLoading(false)
+    }
+  }
+
+  const openFinanceRequestDetails = async (req) => {
+    setSelectedFinanceRequest(req)
+    try {
+      const [details, tx] = await Promise.all([
+        dataApi.getFinanceRequestDetails(req.module_key, req.request_id),
+        dataApi.getFinanceRequestTransactions(req.module_key, req.request_id),
+      ])
+      setSelectedFinanceDetails(details)
+      setFinanceRequestTransactions(tx || { payments: [], expenses: [], totals: { total_payments: 0, total_expenses: 0, client_money_remaining_with_us: 0 } })
+    } catch {
+      setSelectedFinanceDetails(null)
+      setFinanceRequestTransactions({ payments: [], expenses: [], totals: { total_payments: 0, total_expenses: 0, client_money_remaining_with_us: 0 } })
+    }
+  }
+
+  const handleTreasuryDepositSubmit = async (e) => {
+    e.preventDefault()
+    const amount = Number(treasuryDepositForm.amount || 0)
+    if (!(amount > 0)) {
+      showToast('أدخل مبلغاً صحيحاً', 'error')
+      return
+    }
+    if (!(treasuryDepositForm.category || '').trim()) {
+      showToast('أدخل التصنيف', 'error')
+      return
+    }
+    const res = await dataApi.createPendingTreasuryRequest({
+      id: generateUUID(),
+      type: 'deposit',
+      amount,
+      category: treasuryDepositForm.category.trim(),
+      payment_method: treasuryDepositForm.payment_method || 'cash',
+      transaction_date: treasuryDepositForm.date || new Date().toISOString().slice(0, 10),
+      notes: treasuryDepositForm.notes?.trim() || '',
+      from_page: 'pharmacy_licenses',
+    })
+    if (res?.success === false) {
+      showToast(res.error || 'فشل في إرسال الطلب', 'error')
+      return
+    }
+    showToast('تم إرسال طلب الإيداع - انتظر الموافقة من صفحة الماليات', 'success')
+    setTreasuryDepositForm({ amount: '', category: '', payment_method: 'cash', date: new Date().toISOString().slice(0, 10), notes: '' })
+  }
+
+  const handleGeneralWithdrawSubmit = async (e) => {
+    e.preventDefault()
+    const amt = Number(generalWithdrawForm.amount || 0)
+    if (!(amt > 0)) { showToast('أدخل مبلغاً صحيحاً', 'error'); return }
+    if (!(generalWithdrawForm.category || '').trim()) { showToast('أدخل السبب/البند', 'error'); return }
+    const res = await dataApi.createPendingTreasuryRequest({
+      id: generateUUID(),
+      type: 'withdrawal',
+      amount: amt,
+      category: generalWithdrawForm.category.trim(),
+      payment_method: generalWithdrawForm.payment_method || 'cash',
+      notes: generalWithdrawForm.notes?.trim() || '',
+      from_page: 'pharmacy_licenses',
+    })
+    if (res?.success === false) {
+      showToast(res.error || 'فشل في إرسال الطلب', 'error')
+      return
+    }
+    showToast('تم إرسال طلب السحب - انتظر الموافقة من صفحة الماليات', 'success')
+    setGeneralWithdrawForm({ amount: '', category: '', payment_method: 'cash', notes: '' })
+  }
+
+  const handleTreasuryWithdrawSubmit = async (e) => {
+    e.preventDefault()
+    const amount = Number(treasuryWithdrawForm.amount || 0)
+    if (!(amount > 0)) {
+      showToast('أدخل مبلغاً صحيحاً', 'error')
+      return
+    }
+    if (!(treasuryWithdrawForm.category || '').trim()) {
+      showToast('أدخل التصنيف', 'error')
+      return
+    }
+    const res = await dataApi.createPendingTreasuryRequest({
+      id: generateUUID(),
+      type: 'withdrawal',
+      amount,
+      category: treasuryWithdrawForm.category.trim(),
+      payment_method: treasuryWithdrawForm.payment_method || 'cash',
+      notes: treasuryWithdrawForm.notes?.trim() || '',
+      from_page: 'pharmacy_licenses',
+    })
+    if (res?.success === false) {
+      showToast(res.error || 'فشل في إرسال الطلب', 'error')
+      return
+    }
+    showToast('تم إرسال طلب السحب - انتظر الموافقة من صفحة الماليات', 'success')
+    setTreasuryWithdrawForm({ amount: '', category: '', payment_method: 'cash', notes: '' })
+  }
+
+  const handleAddFinancePayment = async (e) => {
+    e.preventDefault()
+    if (!selectedFinanceRequest) return
+    const amount = Number(financePaymentForm.amount || 0)
+    if (!(amount > 0)) {
+      showToast('أدخل مبلغاً صحيحاً', 'error')
+      return
+    }
+    setTreasurySubmitLoading(true)
+    try {
+      const res = await dataApi.addFinancePayment(selectedFinanceRequest.module_key, selectedFinanceRequest.request_id, {
+        amount,
+        payment_date: financePaymentForm.payment_date || new Date().toISOString().slice(0, 10),
+        payment_method: financePaymentForm.payment_method || 'cash',
+        notes: financePaymentForm.notes?.trim() || '',
+      })
+      if (res?.success === false) {
+        showToast(res.error || 'فشل في إضافة السداد', 'error')
+      } else {
+        showToast('تم إضافة السداد بنجاح', 'success')
+        setFinancePaymentForm({ amount: '', payment_date: new Date().toISOString().slice(0, 10), payment_method: 'cash', notes: '' })
+        openFinanceRequestDetails(selectedFinanceRequest)
+      }
+    } catch (err) {
+      showToast(err?.message || 'فشل في إضافة السداد', 'error')
+    } finally {
+      setTreasurySubmitLoading(false)
+    }
+  }
+
+  const handleAddFinanceExpense = async (e) => {
+    e.preventDefault()
+    if (!selectedFinanceRequest) return
+    const amount = Number(financeExpenseForm.amount || 0)
+    if (!(amount > 0)) {
+      showToast('أدخل مبلغاً صحيحاً', 'error')
+      return
+    }
+    if (!(financeExpenseForm.expense_item || '').trim()) {
+      showToast('أدخل البند', 'error')
+      return
+    }
+    setTreasurySubmitLoading(true)
+    try {
+      const pm = financeExpenseForm.payment_method || 'cash'
+      const pendRes = await dataApi.createPendingTreasuryRequest({
+        id: generateUUID(),
+        type: 'withdrawal',
+        amount,
+        category: `مصروف من طلب عميل - ${financeExpenseForm.expense_item.trim()}`,
+        payment_method: pm,
+        notes: `طلب: ${selectedFinanceDetails?.customer_name || selectedFinanceRequest.customer_name || ''} | ${financeExpenseForm.notes?.trim() || ''}`.trim(),
+        from_page: 'pharmacy_licenses',
+        linked_module_key: selectedFinanceRequest.module_key,
+        linked_request_id: selectedFinanceRequest.request_id,
+        expense_item: financeExpenseForm.expense_item.trim(),
+        expense_date: financeExpenseForm.expense_date || new Date().toISOString().slice(0, 10),
+        expense_notes: financeExpenseForm.notes?.trim() || '',
+      })
+      if (pendRes?.success === false) {
+        showToast(pendRes.error || 'فشل في إرسال طلب المصروف', 'error')
+      } else {
+        showToast('تم إرسال طلب المصروف - انتظر موافقة المحاسب (الفلوستتبقى في حساب العميل حتى الموافقة)', 'success')
+        setFinanceExpenseForm({ amount: '', expense_item: '', expense_date: new Date().toISOString().slice(0, 10), payment_method: 'cash', notes: '' })
+        openFinanceRequestDetails(selectedFinanceRequest)
+      }
+    } catch (err) {
+      showToast(err?.message || 'فشل في إرسال طلب المصروف', 'error')
+    } finally {
+      setTreasurySubmitLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    let cancelled = false
+    const load = async (showLoading = false) => {
+      if (showLoading) setFollowUpFetching(true)
+      try {
+        const all = await dataApi.getPharmacyLicenses('', branchFilter)
+        const withAlerts = (all || []).filter((r) => getAlertsForRecord(r).length > 0)
+        if (!cancelled) setFollowUpRecords(withAlerts)
+      } catch {
+        if (!cancelled) setFollowUpRecords([])
+      } finally {
+        if (!cancelled && showLoading) setFollowUpFetching(false)
+      }
+    }
+    if (activeTab === 'متابعة الطلبات') {
+      load(true)
+      loadFinanceRequestsList()
+    }
+    return () => { cancelled = true }
+  }, [activeTab, branchFilter])
+
+  const handleAddNewType = async () => {
+    const name = newTypeName.trim()
+    if (!name) return
+    if (licenseTypes.includes(name)) {
+      showToast('هذا النوع موجود بالفعل', 'error')
+      return
+    }
+    const result = await dataApi.addPharmacyLicenseType(name)
+    if (result?.success) {
+      await loadLicenseTypes()
+      setFormData((prev) => ({ ...prev, license_type: name }))
+      setNewTypeName('')
+      showToast('تم إضافة النوع بنجاح', 'success')
+    } else {
+      showToast(result?.error || 'فشل في إضافة النوع', 'error')
+    }
+  }
+
+  const handleRegister = async (e) => {
+    e.preventDefault()
+    setLoading(true)
+    try {
+      const data = {
+        id: generateUUID(),
+        establishment_id: selectedEstablishment?.id || null,
+        license_type: formData.license_type || null,
+        client_name: formData.client_name || null,
+        client_address: formData.client_address || null,
+        client_national_id: formData.client_national_id || null,
+        client_mobile: formData.client_mobile || null,
+        client_email: formData.client_email || null,
+        client_job: formData.client_job || null,
+        client_role: formData.client_role || null,
+        service_value: parseFloat(formData.service_value) || 0,
+        amount_paid: parseFloat(formData.amount_paid) || 0,
+        proposed_end_date: formData.proposed_end_date || null,
+        location_data: JSON.stringify(locationData),
+      }
+      const result = await dataApi.createPharmacyLicense(data)
+      if (result?.success) {
+        await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: data.id, title: 'ترخيص صيدلية/مخزن', payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
+        showToast('تم التسجيل بنجاح', 'success')
+        setFormData(initialFormData)
+        setLocationData(initialLocationData)
+        setSelectedEstablishment(null)
+        setSelectedLicense(null)
+        fetchSavedRecords(recordsSearch)
+      } else {
+        showToast(result?.error || 'فشل في التسجيل', 'error')
+      }
+    } catch (err) {
+      showToast('فشل في التسجيل', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleTransferRegister = async (e) => {
+    e.preventDefault()
+    setLoading(true)
+    try {
+      const data = {
+        id: generateUUID(),
+        establishment_id: selectedEstablishment?.id || null,
+        license_type: 'نقل ملكية',
+        client_name: transferData.client_name || null,
+        client_address: transferData.client_address || null,
+        client_national_id: transferData.national_id || null,
+        client_mobile: transferData.client_phone || null,
+        client_email: transferData.client_email || null,
+        client_job: transferData.client_job || null,
+        client_role: transferData.client_role || null,
+        service_value: parseFloat(transferData.service_price) || 0,
+        amount_paid: parseFloat(transferData.amount_paid) || 0,
+        proposed_end_date: transferData.proposed_end_date || null,
+        location_data: JSON.stringify(transferData),
+      }
+      const result = await dataApi.createPharmacyLicense(data)
+      if (result?.success) {
+        await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: data.id, title: 'نقل ملكية', payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
+        showToast('تم التسجيل بنجاح', 'success')
+        setTransferData(initialTransferData)
+        setSelectedEstablishment(null)
+        setSelectedLicense(null)
+        fetchSavedRecords(recordsSearch)
+      } else {
+        showToast(result?.error || 'فشل في التسجيل', 'error')
+      }
+    } catch (err) {
+      showToast('فشل في التسجيل', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleUpdate = async (e) => {
+    e.preventDefault()
+    if (!selectedLicense) return
+    setLoading(true)
+    try {
+      const data = {
+        establishment_id: selectedEstablishment?.id || null,
+        license_type: formData.license_type || null,
+        client_name: formData.client_name || null,
+        client_address: formData.client_address || null,
+        client_national_id: formData.client_national_id || null,
+        client_mobile: formData.client_mobile || null,
+        client_email: formData.client_email || null,
+        client_job: formData.client_job || null,
+        client_role: formData.client_role || null,
+        service_value: parseFloat(formData.service_value) || 0,
+        amount_paid: parseFloat(formData.amount_paid) || 0,
+        proposed_end_date: formData.proposed_end_date || null,
+        location_data: JSON.stringify(locationData),
+      }
+      const result = await dataApi.updatePharmacyLicense(selectedLicense.id, data)
+      if (result?.success) {
+        await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: selectedLicense.id, title: 'ترخيص صيدلية/مخزن', payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
+        showToast('تم تحديث البيانات بنجاح', 'success')
+        fetchSavedRecords(recordsSearch)
+        refreshFollowUpRecords()
+      } else {
+        showToast(result?.error || 'فشل في التحديث', 'error')
+      }
+    } catch (err) {
+      showToast('فشل في التحديث', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleAreasRegister = async (e) => {
+    e.preventDefault()
+    setLoading(true)
+    try {
+      const data = {
+        id: generateUUID(),
+        establishment_id: null,
+        license_type: areasMode === 'add' ? 'تعديل رسم هندسي - إضافة' : 'تعديل رسم هندسي - حذف',
+        client_name: areasData.client_name || null,
+        client_address: areasData.client_address || null,
+        client_national_id: areasData.national_id || null,
+        client_mobile: areasData.client_phone || null,
+        client_email: areasData.client_email || null,
+        client_job: areasData.client_job || null,
+        client_role: areasData.client_role || null,
+        service_value: parseFloat(areasData.service_price) || 0,
+        amount_paid: parseFloat(areasData.amount_paid) || 0,
+        proposed_end_date: areasData.proposed_end_date || null,
+        location_data: JSON.stringify(areasData),
+      }
+      const result = await dataApi.createPharmacyLicense(data)
+      if (result?.success) {
+        await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: data.id, title: data.license_type, payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
+        showToast('تم التسجيل بنجاح', 'success')
+        setAreasData(initialAreasData)
+        fetchSavedRecords(recordsSearch)
+      } else {
+        showToast(result?.error || 'فشل في التسجيل', 'error')
+      }
+    } catch (err) {
+      showToast('فشل في التسجيل', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleExtractReplaceRegister = async (e) => {
+    e.preventDefault()
+    setLoading(true)
+    try {
+      const data = {
+        id: generateUUID(),
+        establishment_id: null,
+        license_type: 'استخراج بدل فاقد',
+        client_name: extractReplaceData.client_name || null,
+        client_address: extractReplaceData.client_address || null,
+        client_national_id: extractReplaceData.national_id || null,
+        client_mobile: extractReplaceData.client_phone || null,
+        client_email: extractReplaceData.client_email || null,
+        client_job: extractReplaceData.client_job || null,
+        client_role: extractReplaceData.client_role || null,
+        service_value: parseFloat(extractReplaceData.service_price) || 0,
+        amount_paid: parseFloat(extractReplaceData.amount_paid) || 0,
+        proposed_end_date: extractReplaceData.proposed_end_date || null,
+        location_data: JSON.stringify(extractReplaceData),
+      }
+      const result = await dataApi.createPharmacyLicense(data)
+      if (result?.success) {
+        await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: data.id, title: 'استخراج بدل فاقد', payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
+        showToast('تم التسجيل بنجاح', 'success')
+        setExtractReplaceData(initialExtractReplaceData)
+        fetchSavedRecords(recordsSearch)
+      } else {
+        showToast(result?.error || 'فشل في التسجيل', 'error')
+      }
+    } catch (err) {
+      showToast('فشل في التسجيل', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleEngineeringRegister = async (e) => {
+    e.preventDefault()
+    setLoading(true)
+    try {
+      const data = {
+        id: generateUUID(),
+        establishment_id: null,
+        license_type: 'رسم هندسي',
+        client_name: engineeringData.client_name || null,
+        client_address: engineeringData.client_address || null,
+        client_national_id: engineeringData.national_id || null,
+        client_mobile: engineeringData.client_phone || null,
+        client_email: engineeringData.client_email || null,
+        client_job: '',
+        client_role: '',
+        service_value: parseFloat(engineeringData.service_price) || 0,
+        amount_paid: parseFloat(engineeringData.amount_paid) || 0,
+        proposed_end_date: engineeringData.proposed_end_date || null,
+        location_data: JSON.stringify(engineeringData),
+      }
+      const result = await dataApi.createPharmacyLicense(data)
+      if (result?.success) {
+        await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: data.id, title: 'رسم هندسي', payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
+        showToast('تم التسجيل بنجاح', 'success')
+        setEngineeringData(initialEngineeringData)
+        fetchSavedRecords(recordsSearch)
+      } else {
+        showToast(result?.error || 'فشل في التسجيل', 'error')
+      }
+    } catch (err) {
+      showToast('فشل في التسجيل', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleCancelLicenseRegister = async (e) => {
+    e.preventDefault()
+    setLoading(true)
+    try {
+      const data = {
+        id: generateUUID(),
+        establishment_id: null,
+        license_type: 'إلغاء ترخيص',
+        client_name: cancelLicenseData.client_name || null,
+        client_address: cancelLicenseData.client_address || null,
+        client_national_id: cancelLicenseData.national_id || null,
+        client_mobile: cancelLicenseData.client_phone || null,
+        client_email: cancelLicenseData.client_email || null,
+        client_job: '',
+        client_role: '',
+        service_value: parseFloat(cancelLicenseData.service_price) || 0,
+        amount_paid: parseFloat(cancelLicenseData.amount_paid) || 0,
+        proposed_end_date: null,
+        location_data: JSON.stringify(cancelLicenseData),
+      }
+      const result = await dataApi.createPharmacyLicense(data)
+      if (result?.success) {
+        await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: data.id, title: 'إلغاء ترخيص', payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
+        showToast('تم التسجيل بنجاح', 'success')
+        setCancelLicenseData(initialCancelLicenseData)
+        fetchSavedRecords(recordsSearch)
+      } else {
+        showToast(result?.error || 'فشل في التسجيل', 'error')
+      }
+    } catch (err) {
+      showToast('فشل في التسجيل', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleChange = (e) => {
+    const { name, value } = e.target
+    setFormData((prev) => ({ ...prev, [name]: value }))
+  }
+
+  const handleNewLicense = () => {
+    setSelectedEstablishment(null)
+    setSelectedLicense(null)
+    setFormData({ ...initialFormData, proposed_end_date: getDefaultProposedDate() })
+    setLocationData(initialLocationData)
+    setActiveTab('التراخيص')
+  }
+
+  const handleLocationChange = (e) => {
+    const { name, value, type, checked } = e.target
+    setLocationData((prev) => ({
+      ...prev,
+      [name]: type === 'checkbox' ? checked : value,
+    }))
+  }
+
+  const tabs = ['التراخيص', 'متابعة الطلبات', 'نقل الملكية', 'تعديل رسم هندسي', 'استشارات قانونية']
+  const [followUpRecords, setFollowUpRecords] = useState([])
+  const [followUpFetching, setFollowUpFetching] = useState(false)
+  const followUpAlertsCount = useMemo(() => followUpRecords.length, [followUpRecords])
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900">
+      {/* Header */}
+      <div className="bg-blue-900/80 border-b border-white/10 py-4 px-6">
+        <div className="max-w-7xl mx-auto flex items-center justify-between">
+          <div className="flex items-center gap-4">
+            <LogoImg className="h-16 w-auto object-contain" alt="تساهيل" />
+            <div>
+              <h1 className="text-2xl font-bold text-white">تساهيل</h1>
+              <p className="text-slate-400 text-sm">التراخيص والاستشارات القانونية</p>
+            </div>
+          </div>
+          <LogoImg className="h-16 w-auto object-contain" alt="تساهيل" />
+        </div>
+      </div>
+
+      <div className="max-w-7xl mx-auto px-6 py-4">
+        <h2 className="text-xl font-bold text-white text-center mb-4">التراخيص والاستشارات القانونية</h2>
+      </div>
+
+      {/* Tabs */}
+      <div className="max-w-7xl mx-auto px-6 py-2 border-b border-white/5">
+        <div className="flex gap-2 flex-wrap">
+          {tabs.map((tab) => (
+            <button
+              key={tab}
+              onClick={() => setActiveTab(tab)}
+              className={`relative px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+                activeTab === tab
+                  ? 'bg-cyan-500/30 text-cyan-200 border border-cyan-500/50'
+                  : 'text-slate-400 hover:text-white hover:bg-white/5'
+              }`}
+            >
+              {tab}
+              {tab === 'متابعة الطلبات' && followUpAlertsCount > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] flex items-center justify-center rounded-full bg-rose-500 text-white text-xs font-bold px-1">
+                  {followUpAlertsCount > 99 ? '99+' : followUpAlertsCount}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="max-w-7xl mx-auto p-6">
+        <div className={`grid grid-cols-1 gap-6 ${activeTab === 'استشارات قانونية' ? 'lg:grid-cols-1' : 'lg:grid-cols-3'}`}>
+          {/* Left Panel - hidden for استشارات قانونية */}
+          {activeTab !== 'استشارات قانونية' && (
+          <div className="lg:col-span-1 space-y-4">
+            <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-4 overflow-hidden">
+              <h3 className="text-sm font-bold text-slate-300 mb-2">السجلات المحفوظة</h3>
+              <div className="mb-2">
+                <BranchFilter value={branchFilter} onChange={setBranchFilter} />
+              </div>
+              <div className="mb-2">
+                <label className="block text-slate-500 text-xs mb-1">نوع الترخيص (للعرض)</label>
+                <select
+                  value={recordsFilterLicenseType}
+                  onChange={(e) => setRecordsFilterLicenseType(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white text-sm"
+                >
+                  <option value="">-- اختر النوع --</option>
+                  {licenseTypes.map((t) => (
+                    <option key={t} value={t}>{t}</option>
+                  ))}
+                </select>
+              </div>
+              <p className="text-slate-500 text-xs mb-2">ابحث بالاسم، التليفون، الرقم القومي، رقم الترخيص، اسم المنشأة، أو نوع الترخيص</p>
+              <div className="flex gap-2 mb-2 min-w-0 overflow-hidden">
+                <input
+                  type="text"
+                  value={recordsSearch}
+                  onChange={(e) => setRecordsSearch(e.target.value)}
+                  placeholder="بحث بالاسم، التليفون، الرقم القومي، رقم الترخيص، المنشأة..."
+                  className="flex-1 min-w-0 w-0 px-3 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white placeholder-slate-500 text-sm focus:outline-none focus:border-cyan-500"
+                />
+                <button type="button" onClick={handleRecordsSearch} className="px-3 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-sm shrink-0">
+                  بحث
+                </button>
+                <button type="button" onClick={() => fetchSavedRecords('', recordsFilterLicenseType || undefined)} className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm shrink-0">عرض الكل</button>
+              </div>
+              <div className="mb-2">
+                <select value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} className="w-full border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2 text-sm">
+                  <option value="newest_first">من الأحدث للأقدم</option>
+                  <option value="oldest_first">من الأقدم للأحدث</option>
+                </select>
+              </div>
+              <div className="max-h-64 overflow-y-auto space-y-1">
+                {fetching ? (
+                  <p className="text-slate-500 text-sm py-2">جاري التحميل...</p>
+                ) : !hasSearched ? (
+                  <p className="text-slate-500 text-sm py-4 text-center">اكتب للبحث أو اضغط عرض الكل</p>
+                ) : sortedRecords.length === 0 ? (
+                  <p className="text-slate-500 text-sm py-2">لا توجد نتائج للبحث</p>
+                ) : (
+                  sortedRecords.map((r) => (
+                    <div
+                      key={r.id}
+                      onClick={() => setSelectedRecord(r)}
+                      className={`p-2 rounded-lg cursor-pointer text-sm transition-all ${
+                        selectedRecord?.id === r.id ? 'bg-cyan-500/20 border border-cyan-500/40' : 'bg-slate-700/30 hover:bg-slate-700/50 border border-transparent'
+                      }`}
+                    >
+                      {(() => {
+                        try {
+                          const ld = typeof r.location_data === 'string' ? JSON.parse(r.location_data || '{}') : r.location_data || {}
+                          return ld.owner_name || r.client_name || ld.pharmacy_owner || ld.license_applicant || ''
+                        } catch { return r.client_name || '' }
+                      })() || 'بدون اسم'}
+                      <span className="text-slate-500 text-xs mr-1">({r.license_type || 'بدون نوع'})</span>
+                    </div>
+                  ))
+                )}
+              </div>
+              <button type="button" onClick={clearForm} className="mt-2 w-full py-2 rounded-xl bg-slate-700/50 hover:bg-slate-600/50 text-slate-300 text-sm">
+                تسجيل جديد
+              </button>
+            </div>
+          </div>
+          )}
+
+          {/* Right Panel - Form */}
+          <div className={activeTab === 'استشارات قانونية' ? 'lg:col-span-1' : 'lg:col-span-2'}>
+            <div className={`rounded-2xl border border-white/10 p-6 ${activeTab === 'استشارات قانونية' ? 'bg-transparent border-0 p-0' : 'bg-slate-800/50'}`}>
+              {activeTab === 'استشارات قانونية' && <LegalConsultations embedded />}
+              {activeTab === 'التراخيص' && (
+                <form
+                  onSubmit={selectedLicense ? handleUpdate : handleRegister}
+                  className="space-y-4"
+                >
+                  {/* نوع الترخيص */}
+                  <div>
+                    <label className="block text-sm font-medium text-slate-400 mb-1">
+                      نوع الترخيص
+                    </label>
+                    <div className="flex gap-2 items-center flex-row-reverse">
+                      <button
+                        type="button"
+                        onClick={() => setShowManageTypes(!showManageTypes)}
+                        className={`px-3 py-2 rounded-xl text-sm font-medium shrink-0 ${
+                          showManageTypes ? 'bg-cyan-600 text-white' : 'bg-slate-600/70 hover:bg-slate-600 text-slate-300'
+                        }`}
+                      >
+                        إدارة
+                      </button>
+                      <select
+                        name="license_type"
+                        value={formData.license_type}
+                        onChange={handleChange}
+                        className="flex-1 px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                      >
+                        <option value="">-- اختر النوع --</option>
+                        {licenseTypes.map((t) => (
+                          <option key={t} value={t}>
+                            {t}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {showAddType && (
+                      <div className="mt-2 flex gap-2">
+                        <input
+                          type="text"
+                          value={newTypeName}
+                          onChange={(e) => setNewTypeName(e.target.value)}
+                          placeholder="أدخل نوع جديد"
+                          className="flex-1 px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white text-sm"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddNewType}
+                          className="px-4 py-2 rounded-xl bg-green-600 hover:bg-green-500 text-white text-sm font-medium"
+                        >
+                          إضافة
+                        </button>
+                      </div>
+                    )}
+                    {showManageTypes && (
+                      <div className="mt-3 p-3 rounded-xl bg-slate-700/30 border border-slate-600/50">
+                        <p className="text-sm text-slate-400 mb-2">إدارة أنواع الترخيص (ترتيب وحذف)</p>
+                        <div className="space-y-1">
+                          {licenseTypes.map((t, i) => (
+                            <div
+                              key={t}
+                              className="flex items-center gap-2 py-1 px-2 rounded-lg hover:bg-slate-700/50"
+                            >
+                              <span className="flex-1 text-white text-sm">{t}</span>
+                              <button
+                                type="button"
+                                onClick={() => handleMoveLicenseType(i, -1)}
+                                disabled={i === 0}
+                                className="p-1 rounded bg-slate-600 hover:bg-slate-500 disabled:opacity-40 text-white text-xs"
+                                title="للأعلى"
+                              >
+                                ▲
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleMoveLicenseType(i, 1)}
+                                disabled={i === licenseTypes.length - 1}
+                                className="p-1 rounded bg-slate-600 hover:bg-slate-500 disabled:opacity-40 text-white text-xs"
+                                title="للأسفل"
+                              >
+                                ▼
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeleteLicenseType(t)}
+                                className="p-1 rounded bg-red-600/70 hover:bg-red-600 text-white text-xs"
+                                title="حذف"
+                              >
+                                حذف
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {!formData.license_type ? (
+                    <p className="text-slate-500 text-center py-12">اختر نوع الترخيص أولاً لعرض الحقول</p>
+                  ) : (
+                  <>
+                  {isGeneralPharmacy() && (
+                    <div className="border-t border-slate-600/50 pt-6 mt-6 mb-6">
+                      <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2 mb-4">بيانات العميل</h3>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                          <AutoCompleteInput
+                            label="اسم العميل"
+                            name="client_name"
+                            value={formData.client_name}
+                            onChange={(val) => setFormData((p) => ({ ...p, client_name: val }))}
+                            onSearch={(q) => dataApi.getCustomers(q, true)}
+                            onSelect={(c) => {
+                              setFormData((p) => ({
+                                ...p,
+                                client_name: c.client_name || '',
+                                client_mobile: c.phone || '',
+                                client_address: c.address || '',
+                                client_national_id: c.national_id || '',
+                                client_email: c.email || '',
+                                client_job: c.job || '',
+                                client_role: c.client_classification || '',
+                              }))
+                              setLocationData((p) => ({
+                                ...p,
+                                owner_name: c.client_name || '',
+                                owner_mobile: c.phone || '',
+                                owner_address: c.address || '',
+                                owner_national_id: c.national_id || '',
+                                owner_email: c.email || '',
+                                general_registration_number: c.general_syndicate_registration || '',
+                                sub_registration_number: c.branch_syndicate_registration || '',
+                                professional_license: c.professional_license || '',
+                                graduation_year: c.graduation_year || '',
+                              }))
+                            }}
+                            displayField="client_name"
+                            subField="phone"
+                            required
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">رقم التليفون <span className="text-red-400">*</span></label>
+                          <input name="client_mobile" value={formData.client_mobile} onChange={handleChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="رقم التليفون" />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2 mb-4">
+                    {isHospitalPharmacy() ? 'بيانات المفوض' : 'بيانات صاحب الرخصة'}
+                  </h3>
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">
+                        {isHospitalPharmacy() ? 'اسم المفوض' : 'اسم الصاحب'} <span className="text-red-400">*</span>
+                      </label>
+                      <input name="owner_name" value={locationData.owner_name} onChange={handleLocationChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">رقم التلفون <span className="text-red-400">*</span></label>
+                      <input name="owner_mobile" value={locationData.owner_mobile} onChange={handleLocationChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">
+                        {isHospitalPharmacy() ? 'عنوان المفوض' : 'عنوان الصاحب'}
+                      </label>
+                      <input name="owner_address" value={locationData.owner_address} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">
+                        {isHospitalPharmacy() ? 'رقم قومي للمفوض' : 'رقم قومي للصاحب'}
+                      </label>
+                      <input name="owner_national_id" value={locationData.owner_national_id} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                    </div>
+                    {!isWarehouse() && (
+                    <>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">رقم القيد العام</label>
+                      <input name="general_registration_number" value={locationData.general_registration_number} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">رقم القيد الفرعي</label>
+                      <input name="sub_registration_number" value={locationData.sub_registration_number} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">ترخيص مزاولة المهنة</label>
+                      <input name="professional_license" value={locationData.professional_license} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">ملكيات اخرى</label>
+                      <input name="other_properties" value={locationData.other_properties} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">سنة التخرج</label>
+                      <input name="graduation_year" value={locationData.graduation_year} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                    </div>
+                    </>
+                    )}
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني</label>
+                      <input name="owner_email" type="email" value={locationData.owner_email} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">
+                        قيمة الخدمة
+                      </label>
+                      <input
+                        name="service_value"
+                        type="number"
+                        step="1"
+                        value={formData.service_value}
+                        onChange={handleChange}
+                        className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">
+                        المبلغ المدفوع
+                      </label>
+                      <input
+                        name="amount_paid"
+                        type="number"
+                        step="1"
+                        value={formData.amount_paid}
+                        onChange={handleChange}
+                        className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                      />
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-slate-400 mb-1">
+                      الموعد المقترح لانهاء الخدمة
+                    </label>
+                    <input
+                      name="proposed_end_date"
+                      type="date"
+                      value={formData.proposed_end_date || ''}
+                      onChange={handleChange}
+                      className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                    />
+                  </div>
+
+                  {isWarehouse() ? (
+                    <>
+                      {/* === بيانات المحل (مخازن) === */}
+                      <div className="border-t border-slate-600/50 pt-6 mt-6 mb-6">
+                        <h4 className="text-md font-medium text-cyan-200/90 mb-3">بيانات المحل</h4>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">مساحة المحل</label>
+                            <input name="shop_area" value={locationData.shop_area} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">اسم المخزن</label>
+                            <input name="warehouse_name" value={locationData.warehouse_name} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">ارتفاع المحل</label>
+                            <input name="shop_height" value={locationData.shop_height} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">العنوان</label>
+                            <input name="shop_address" value={locationData.shop_address} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">عدد الادوار</label>
+                            <input name="floors_count" value={locationData.floors_count} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          <div>
+                            <NeighborhoodSelect name="neighborhood" value={locationData.neighborhood} onChange={handleLocationChange} label="الحي السكني" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">حالة المحل</label>
+                            <input name="shop_condition" value={locationData.shop_condition} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">ترخيص العقار</label>
+                            <input name="property_license" value={locationData.property_license} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">حيازة المحل</label>
+                            <input name="shop_possession" value={locationData.shop_possession} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 md:grid-cols-3 gap-4 mt-4">
+                          <div className="flex items-center gap-2">
+                            <input name="has_bathroom" type="checkbox" checked={locationData.has_bathroom} onChange={handleLocationChange} className="rounded" />
+                            <label className="text-sm text-slate-400">حمام ؟</label>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input name="has_water_meter" type="checkbox" checked={locationData.has_water_meter} onChange={handleLocationChange} className="rounded" />
+                            <label className="text-sm text-slate-400">عداد مياه؟</label>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <input name="has_electricity_meter" type="checkbox" checked={locationData.has_electricity_meter} onChange={handleLocationChange} className="rounded" />
+                            <label className="text-sm text-slate-400">عداد كهرباء ؟</label>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">مالك العقار</label>
+                            <input name="property_owner" value={locationData.property_owner} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">حالة الطلب</label>
+                            <input name="request_status" value={locationData.request_status} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                        </div>
+                        <div className="mt-4">
+                          <label className="block text-sm font-medium text-slate-400 mb-1">لوكيشن</label>
+                          <input name="location_link" value={locationData.location_link} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div className="mt-4">
+                          <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
+                          <textarea name="location_notes" value={locationData.location_notes} onChange={handleLocationChange} rows={3} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                      </div>
+
+                      {/* === استيفاء (مع صور متعددة لكل بند) === */}
+                      <div className="border-t border-slate-600/50 pt-6 mt-6">
+                        <h4 className="text-md font-medium text-cyan-200/90 mb-3">استيفاء</h4>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">تاريخ ارسال المظروف</label>
+                          <input name="envelope_send_date" type="date" value={locationData.envelope_send_date || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div className="space-y-4 mt-4">
+                          {[
+                            { key: 'warehouse_fulfillment_possession_document', label: 'سند الحيازة', imagesKey: 'warehouse_fulfillment_possession_document_images' },
+                            { key: 'warehouse_fulfillment_electricity', label: 'ايصال كهرباء', imagesKey: 'warehouse_fulfillment_electricity_images' },
+                            { key: 'warehouse_fulfillment_water', label: 'ايصال مياه', imagesKey: 'warehouse_fulfillment_water_images' },
+                            { key: 'warehouse_fulfillment_civil_defense', label: 'شهادة الدفاع والحماية المدنية', imagesKey: 'warehouse_fulfillment_civil_defense_images' },
+                            { key: 'warehouse_fulfillment_district_letter', label: 'خطاب الحي', imagesKey: 'warehouse_fulfillment_district_letter_images' },
+                            { key: 'warehouse_fulfillment_central_certificate', label: 'شهادة مركزية', imagesKey: 'warehouse_fulfillment_central_certificate_images' },
+                            { key: 'warehouse_fulfillment_license_approval', label: 'اقرار بموافقة صاحب طلب الترخيص', imagesKey: 'warehouse_fulfillment_license_approval_images' },
+                            { key: 'warehouse_fulfillment_manager_national_id', label: 'صورة الرقم القومي للمدير', imagesKey: 'warehouse_fulfillment_manager_national_id_images' },
+                            { key: 'warehouse_fulfillment_manager_syndicate_card', label: 'صورة كارنية النقابة للمدير', imagesKey: 'warehouse_fulfillment_manager_syndicate_card_images' },
+                            { key: 'warehouse_fulfillment_professional_license', label: 'صورة ترخيص مزاولة المهنة', imagesKey: 'warehouse_fulfillment_professional_license_images' },
+                            { key: 'warehouse_fulfillment_distribution_scope', label: 'طلب من الصاحب لتحديد نطاق التوزيع', imagesKey: 'warehouse_fulfillment_distribution_scope_images' },
+                            { key: 'warehouse_fulfillment_gsdp', label: 'شهادة GSDP', imagesKey: 'warehouse_fulfillment_gsdp_images' },
+                            { key: 'warehouse_fulfillment_transport_license', label: 'صورة من رخصة سيارة النقل', imagesKey: 'warehouse_fulfillment_transport_license_images' },
+                          ].map(({ key, label, imagesKey }) => {
+                            const images = Array.isArray(locationData[imagesKey]) ? locationData[imagesKey] : []
+                            return (
+                              <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
+                                <label className="flex items-center gap-2 cursor-pointer shrink-0">
+                                  <input name={key} type="checkbox" checked={!!locationData[key]} onChange={handleLocationChange} className="rounded accent-cyan-500" />
+                                  <span className="text-slate-300 text-sm">{label}</span>
+                                </label>
+                                <div className="flex-1 min-w-[200px]">
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    multiple
+                                    onChange={(e) => {
+                                      const files = Array.from(e.target.files || [])
+                                      if (!files.length) return
+                                      let completed = 0
+                                      const results = new Array(files.length)
+                                      files.forEach((file, i) => {
+                                        const reader = new FileReader()
+                                        reader.onload = () => {
+                                          results[i] = reader.result
+                                          completed++
+                                          if (completed === files.length) {
+                                            setLocationData((prev) => ({
+                                              ...prev,
+                                              [imagesKey]: [...(Array.isArray(prev[imagesKey]) ? prev[imagesKey] : []), ...results],
+                                            }))
+                                          }
+                                        }
+                                        reader.readAsDataURL(file)
+                                      })
+                                      e.target.value = ''
+                                    }}
+                                    className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
+                                  />
+                                  <p className="text-slate-500 text-xs mt-1">يمكنك رفع أكثر من صورة</p>
+                                  {images.length > 0 && (
+                                    <div className="mt-2 flex flex-wrap gap-2">
+                                      {images.map((src, idx) => (
+                                        <div key={idx} className="relative">
+                                          <a href={src} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
+                                            <img src={src} alt={`${label} ${idx + 1}`} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
+                                          </a>
+                                          <button type="button" onClick={() => setLocationData((prev) => ({
+                                            ...prev,
+                                            [imagesKey]: (prev[imagesKey] || []).filter((_, i) => i !== idx),
+                                          }))} className="absolute -top-1 -right-1 bg-rose-500 text-white rounded-full w-5 h-5 text-xs leading-none hover:bg-rose-600">×</button>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )
+                          })}
+                        </div>
+                        <div className="mt-4">
+                          <label className="block text-sm font-medium text-slate-400 mb-1">تاريخ معاينة اولى</label>
+                          <input name="first_inspection_date" type="date" value={locationData.first_inspection_date || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div className="mt-4">
+                          <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات المعاينة الأولى</label>
+                          <textarea name="first_inspection_notes" value={locationData.first_inspection_notes} onChange={handleLocationChange} rows={3} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div className="mt-4">
+                          <label className="block text-sm font-medium text-slate-400 mb-1">تاريخ معاينة ثانية</label>
+                          <input name="second_inspection_date" type="date" value={locationData.second_inspection_date || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div className="mt-4">
+                          <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات المعاينة الثانية</label>
+                          <textarea name="second_inspection_notes" value={locationData.second_inspection_notes} onChange={handleLocationChange} rows={3} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                      </div>
+
+                      {/* === بيانات مالك المخزن === */}
+                      <div className="border-t border-slate-600/50 pt-6 mt-6">
+                        <h4 className="text-md font-medium text-cyan-200/90 mb-3">بيانات مالك المخزن</h4>
+                        <div className="space-y-4">
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">اسم الصاحب</label>
+                            <input name="owner_name" value={locationData.owner_name} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">عنوان الصاحب</label>
+                            <input name="owner_address" value={locationData.owner_address} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">رقم قومي للصاحب</label>
+                            <input name="owner_national_id" value={locationData.owner_national_id} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">رقم الموبايل</label>
+                            <input name="owner_mobile" value={locationData.owner_mobile} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني</label>
+                            <input name="owner_email" type="email" value={locationData.owner_email} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="border-t border-slate-600/50 pt-6 mt-6 mb-6">
+                        <h4 className="text-md font-medium text-cyan-200/90 mb-3">بيانات {getEntityLabel()}</h4>
+                        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                          <div>
+                            <AutoCompleteInput
+                              label="اسم المنشأة"
+                              name="establishment_name"
+                              value={locationData.establishment_name}
+                              onChange={(val) => setLocationData((p) => ({ ...p, establishment_name: val }))}
+                              onSearch={(q) => dataApi.getEstablishments(q, true)}
+                              onSelect={(e) => setLocationData((p) => ({
+                                ...p,
+                                establishment_name: e.establishment_name || '',
+                                pharmacy_address: e.address || '',
+                                pharmacy_neighborhood: e.neighborhood || '',
+                                license_number: e.license_number || '',
+                                license_date: e.license_date || '',
+                                pharmacy_status: e.establishment_status || '',
+                              }))}
+                              displayField="establishment_name"
+                              subField="address"
+                            />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">
+                              {isHospitalPharmacy() ? 'المفوض' : 'الصاحب'} <span className="text-red-400">*</span>
+                            </label>
+                            <input name="pharmacy_owner" value={locationData.pharmacy_owner} onChange={handleLocationChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">العنوان</label>
+                            <input name="pharmacy_address" value={locationData.pharmacy_address} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          <div>
+                            <NeighborhoodSelect name="pharmacy_neighborhood" value={locationData.pharmacy_neighborhood} onChange={handleLocationChange} label={`الحي السكني ل${getEntityLabel()}`} />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">المحافظة</label>
+                            <input name="governorate" value={locationData.governorate} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">رقم الترخيص</label>
+                            <input name="license_number" value={locationData.license_number} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">تاريخ الترخيص</label>
+                            <input name="license_date" type="date" value={locationData.license_date || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">حالة {getEntityLabel()}</label>
+                            <input name="pharmacy_status" value={locationData.pharmacy_status} onChange={handleLocationChange} placeholder="-" className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          {isPharmacyLikeForm() && (
+                            <>
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">مساحة المحل</label>
+                                <input name="shop_area" value={locationData.shop_area} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">عدد الادوار</label>
+                                <input name="floors_count" value={locationData.floors_count} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">ارتفاع المحل</label>
+                                <input name="shop_height" value={locationData.shop_height} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                              <div className="md:col-span-2">
+                                <label className="block text-sm font-medium text-slate-400 mb-1">لوكيشن</label>
+                                <input name="location_link" value={locationData.location_link} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                      {!isPharmacyLikeForm() && (
+                        <div className="border-t border-slate-600/50 pt-4 mt-6">
+                          <h4 className="text-md font-medium text-cyan-200/90 mb-3">بيانات المحل</h4>
+                          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                            <div>
+                              <label className="block text-sm font-medium text-slate-400 mb-1">عنوان المحل</label>
+                              <input name="shop_address" value={locationData.shop_address} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                            </div>
+                            <div>
+                              <NeighborhoodSelect name="neighborhood" value={locationData.neighborhood} onChange={handleLocationChange} label="الحي السكني للمحل" />
+                            </div>
+                            <div>
+                              <label className="block text-sm font-medium text-slate-400 mb-1">مالك العقار</label>
+                              <input name="property_owner" value={locationData.property_owner} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                            </div>
+                            <div>
+                              <label className="block text-sm font-medium text-slate-400 mb-1">تشطيب المحل</label>
+                              <input name="shop_finishing" value={locationData.shop_finishing} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                            </div>
+                            <div>
+                              <label className="block text-sm font-medium text-slate-400 mb-1">مساحة المحل</label>
+                              <input name="shop_area" value={locationData.shop_area} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                            </div>
+                            <div>
+                              <label className="block text-sm font-medium text-slate-400 mb-1">عدد الادوار</label>
+                              <input name="floors_count" value={locationData.floors_count} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                            </div>
+                            <div>
+                              <label className="block text-sm font-medium text-slate-400 mb-1">ترخيص العقار</label>
+                              <input name="property_license" value={locationData.property_license} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                            </div>
+                            <div>
+                              <label className="block text-sm font-medium text-slate-400 mb-1">ارتفاع المحل</label>
+                              <input name="shop_height" value={locationData.shop_height} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                            </div>
+                            <div>
+                              <label className="block text-sm font-medium text-slate-400 mb-1">حيازة المحل</label>
+                              <input name="shop_possession" value={locationData.shop_possession} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                            </div>
+                            <div className="md:col-span-2">
+                              <label className="block text-sm font-medium text-slate-400 mb-1">لوكيشن</label>
+                              <input name="location_link" value={locationData.location_link} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 p-3 rounded-xl bg-slate-800/30 border border-slate-600/30 mt-4">
+                        <div className="flex items-center gap-2">
+                          <input name="has_bathroom" type="checkbox" checked={locationData.has_bathroom} onChange={handleLocationChange} className="rounded accent-cyan-500" />
+                          <label className="text-sm text-slate-400 cursor-pointer">حمام</label>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input name="has_electricity_meter" type="checkbox" checked={locationData.has_electricity_meter} onChange={handleLocationChange} className="rounded accent-cyan-500" />
+                          <label className="text-sm text-slate-400 cursor-pointer">عداد كهرباء</label>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input name="has_water_meter" type="checkbox" checked={locationData.has_water_meter} onChange={handleLocationChange} className="rounded accent-cyan-500" />
+                          <label className="text-sm text-slate-400 cursor-pointer">عداد مياه</label>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input name="has_engineering_drawing" type="checkbox" checked={locationData.has_engineering_drawing} onChange={handleLocationChange} className="rounded accent-cyan-500" />
+                          <label className="text-sm text-slate-400 cursor-pointer">الرسم الهندسي</label>
+                        </div>
+                      </div>
+                      <div className="mt-4">
+                        <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
+                        <textarea name="location_notes" value={locationData.location_notes} onChange={handleLocationChange} rows={3} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+
+                      {isHospitalOnly() && (
+                        <>
+                          <div className="border-t border-slate-600/50 pt-6 mt-6">
+                            <h4 className="text-md font-medium text-cyan-200/90 mb-3">استيفاء المستشفى</h4>
+                            <div className="space-y-4">
+                              {[
+                                { key: 'hospital_fulfillment_ownership_rent', label: 'عقد ملكية / ايجار المنشأة', imagesKey: 'hospital_fulfillment_ownership_rent_images' },
+                                { key: 'hospital_fulfillment_syndicate_registration', label: 'شهادة تسجيل النقابة للمستشفي', imagesKey: 'hospital_fulfillment_syndicate_registration_images' },
+                                { key: 'hospital_fulfillment_engineering_drawing', label: 'رسم هندسي معتمد', imagesKey: 'hospital_fulfillment_engineering_drawing_images' },
+                                { key: 'hospital_fulfillment_medical_equipment', label: 'بيان بالتجهيزات الطبية', imagesKey: 'hospital_fulfillment_medical_equipment_images' },
+                                { key: 'hospital_fulfillment_license_applicant_contract', label: 'العقد المبرم بين طالب الترخيص والمدير الفني', imagesKey: 'hospital_fulfillment_license_applicant_contract_images' },
+                                { key: 'hospital_fulfillment_technical_director_doctors_contract', label: 'العقد المبرم بين المدير الفني والاطباء', imagesKey: 'hospital_fulfillment_technical_director_doctors_contract_images' },
+                                { key: 'hospital_fulfillment_professional_license', label: 'صورة ترخيص مزاولة المهنة للأطباء العاملين', imagesKey: 'hospital_fulfillment_professional_license_images' },
+                                { key: 'hospital_fulfillment_waste_license_receipt', label: 'ايصال سداد رسم ترخيص تداول المواد والنفايات', imagesKey: 'hospital_fulfillment_waste_license_receipt_images' },
+                                { key: 'hospital_fulfillment_medical_stamp_receipt', label: 'ايصال سداد الدمغة الطبية', imagesKey: 'hospital_fulfillment_medical_stamp_receipt_images' },
+                                { key: 'hospital_fulfillment_kitchen_health_certificates', label: 'الشهادات الصحية للعاملين بالمطابخ', imagesKey: 'hospital_fulfillment_kitchen_health_certificates_images' },
+                                { key: 'hospital_fulfillment_waste_incinerator', label: 'ما يفيد الاشتراك او التعاقد مع محرقة النفايات', imagesKey: 'hospital_fulfillment_waste_incinerator_images' },
+                                { key: 'hospital_fulfillment_civil_defense', label: 'شهادة من الدفاع المدني للحماية من الحريق', imagesKey: 'hospital_fulfillment_civil_defense_images' },
+                                { key: 'hospital_fulfillment_central_administration_letter', label: 'خطاب من الادارة المركزية للمؤسسات العلاجية غير الحكومية', imagesKey: 'hospital_fulfillment_central_administration_letter_images' },
+                              ].map(({ key, label, imagesKey }) => {
+                                const images = Array.isArray(locationData[imagesKey]) ? locationData[imagesKey] : []
+                                return (
+                                  <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
+                                    <label className="flex items-center gap-2 cursor-pointer shrink-0">
+                                      <input name={key} type="checkbox" checked={!!locationData[key]} onChange={handleLocationChange} className="rounded accent-cyan-500" />
+                                      <span className="text-slate-300 text-sm">{label}</span>
+                                    </label>
+                                    <div className="flex-1 min-w-[200px]">
+                                      <input
+                                        type="file"
+                                        accept="image/*"
+                                        multiple
+                                        onChange={(e) => {
+                                          const files = Array.from(e.target.files || [])
+                                          if (!files.length) return
+                                          let completed = 0
+                                          const results = new Array(files.length)
+                                          files.forEach((file, i) => {
+                                            const reader = new FileReader()
+                                            reader.onload = () => {
+                                              results[i] = reader.result
+                                              completed++
+                                              if (completed === files.length) {
+                                                setLocationData((prev) => ({
+                                                  ...prev,
+                                                  [imagesKey]: [...(Array.isArray(prev[imagesKey]) ? prev[imagesKey] : []), ...results],
+                                                }))
+                                              }
+                                            }
+                                            reader.readAsDataURL(file)
+                                          })
+                                          e.target.value = ''
+                                        }}
+                                        className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
+                                      />
+                                      <p className="text-slate-500 text-xs mt-1">يمكنك رفع أكثر من صورة</p>
+                                      {images.length > 0 && (
+                                        <div className="mt-2 flex flex-wrap gap-2">
+                                          {images.map((src, idx) => (
+                                            <div key={idx} className="relative">
+                                              <a href={src} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
+                                                <img src={src} alt={`${label} ${idx + 1}`} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
+                                              </a>
+                                              <button type="button" onClick={() => setLocationData((prev) => ({
+                                                ...prev,
+                                                [imagesKey]: (prev[imagesKey] || []).filter((_, i) => i !== idx),
+                                              }))} className="absolute -top-1 -right-1 bg-rose-500 text-white rounded-full w-5 h-5 text-xs leading-none hover:bg-rose-600">×</button>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          </div>
+                          <div className="border-t border-slate-600/50 pt-6 mt-6">
+                            <h4 className="text-md font-medium text-cyan-200/90 mb-3">المعاينة</h4>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">تاريخ معاينة أولى (mm/dd/yyyy)</label>
+                                <input name="first_inspection_date" type="date" value={locationData.first_inspection_date || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات المعاينة الأولى</label>
+                                <textarea name="first_inspection_notes" value={locationData.first_inspection_notes || ''} onChange={handleLocationChange} rows={2} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">تاريخ معاينة ثانية (mm/dd/yyyy)</label>
+                                <input name="second_inspection_date" type="date" value={locationData.second_inspection_date || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات المعاينة الثانية</label>
+                                <textarea name="second_inspection_notes" value={locationData.second_inspection_notes || ''} onChange={handleLocationChange} rows={2} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                            </div>
+                          </div>
+                        </>
+                      )}
+
+                      {isMedicalCenter() && (
+                        <>
+                          <div className="border-t border-slate-600/50 pt-6 mt-6">
+                            <h4 className="text-md font-medium text-cyan-200/90 mb-3">استيفاء المركز الطبي المتخصص</h4>
+                            <div className="space-y-4">
+                              {[
+                                { key: 'specialist_clinic_fulfillment_name_match', label: 'مطابقة اسم العيادة بالنقابة', imagesKey: 'specialist_clinic_fulfillment_name_match_images' },
+                                { key: 'specialist_clinic_fulfillment_syndicate_registration', label: 'شهادة تسجيل النقابة', imagesKey: 'specialist_clinic_fulfillment_syndicate_registration_images' },
+                                { key: 'specialist_clinic_fulfillment_possession_document', label: 'سند الحيازة', imagesKey: 'specialist_clinic_fulfillment_possession_document_images' },
+                                { key: 'specialist_clinic_fulfillment_specialty_certificate', label: 'شهادة تخصص لكل طبيب', imagesKey: 'specialist_clinic_fulfillment_specialty_certificate_images' },
+                                { key: 'specialist_clinic_fulfillment_syndicate_card', label: 'كارنية النقابة', imagesKey: 'specialist_clinic_fulfillment_syndicate_card_images' },
+                                { key: 'specialist_clinic_fulfillment_national_id', label: 'بطاقة رقم قومي', imagesKey: 'specialist_clinic_fulfillment_national_id_images' },
+                                { key: 'specialist_clinic_fulfillment_sketch', label: 'رسم كروكي', imagesKey: 'specialist_clinic_fulfillment_sketch_images' },
+                                { key: 'specialist_clinic_fulfillment_technical_director_specialist', label: 'شهادة اخصائي /استشاري للمدير الفني', imagesKey: 'specialist_clinic_fulfillment_technical_director_specialist_images' },
+                                { key: 'specialist_clinic_fulfillment_license_applicant_contract', label: 'عقد بين طالب الترخيص والمدير الفني', imagesKey: 'specialist_clinic_fulfillment_license_applicant_contract_images' },
+                                { key: 'specialist_clinic_fulfillment_technical_director_doctors_contract', label: 'عقد بين المدير الفني والاطباء', imagesKey: 'specialist_clinic_fulfillment_technical_director_doctors_contract_images' },
+                                { key: 'specialist_clinic_fulfillment_signboard_photo', label: 'صورة اللافتة', imagesKey: 'specialist_clinic_fulfillment_signboard_photo_images' },
+                                { key: 'specialist_clinic_fulfillment_contract_affidavit', label: 'اقرار طالب الترخيص بصحة العقد', imagesKey: 'specialist_clinic_fulfillment_contract_affidavit_images' },
+                                { key: 'specialist_clinic_fulfillment_electricity', label: 'ايصال كهرباء', imagesKey: 'specialist_clinic_fulfillment_electricity_images' },
+                                { key: 'specialist_clinic_fulfillment_center_contents', label: 'بيان محتويات المركز', imagesKey: 'specialist_clinic_fulfillment_center_contents_images' },
+                                { key: 'specialist_clinic_fulfillment_prices_list', label: 'لائحة اسعار الخدمات', imagesKey: 'specialist_clinic_fulfillment_prices_list_images' },
+                                { key: 'specialist_clinic_fulfillment_syndicate_contract', label: 'عقد النقابات', imagesKey: 'specialist_clinic_fulfillment_syndicate_contract_images' },
+                                { key: 'specialist_clinic_fulfillment_environmental_approval', label: 'الموافقة البيئية', imagesKey: 'specialist_clinic_fulfillment_environmental_approval_images' },
+                                { key: 'specialist_clinic_fulfillment_civil_defense', label: 'شهادة الحماية المدنية', imagesKey: 'specialist_clinic_fulfillment_civil_defense_images' },
+                                { key: 'specialist_clinic_fulfillment_investment_authority', label: 'شركات تسجيل هيئة الاستثمار', imagesKey: 'specialist_clinic_fulfillment_investment_authority_images' },
+                              ].map(({ key, label, imagesKey }) => {
+                                const images = Array.isArray(locationData[imagesKey]) ? locationData[imagesKey] : []
+                                return (
+                                  <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
+                                    <label className="flex items-center gap-2 cursor-pointer shrink-0">
+                                      <input name={key} type="checkbox" checked={!!locationData[key]} onChange={handleLocationChange} className="rounded accent-cyan-500" />
+                                      <span className="text-slate-300 text-sm">{label}</span>
+                                    </label>
+                                    <div className="flex-1 min-w-[200px]">
+                                      <input
+                                        type="file"
+                                        accept="image/*"
+                                        multiple
+                                        onChange={(e) => {
+                                          const files = Array.from(e.target.files || [])
+                                          if (!files.length) return
+                                          let completed = 0
+                                          const results = new Array(files.length)
+                                          files.forEach((file, i) => {
+                                            const reader = new FileReader()
+                                            reader.onload = () => {
+                                              results[i] = reader.result
+                                              completed++
+                                              if (completed === files.length) {
+                                                setLocationData((prev) => ({
+                                                  ...prev,
+                                                  [imagesKey]: [...(Array.isArray(prev[imagesKey]) ? prev[imagesKey] : []), ...results],
+                                                }))
+                                              }
+                                            }
+                                            reader.readAsDataURL(file)
+                                          })
+                                          e.target.value = ''
+                                        }}
+                                        className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
+                                      />
+                                      <p className="text-slate-500 text-xs mt-1">يمكنك رفع أكثر من صورة</p>
+                                      {images.length > 0 && (
+                                        <div className="mt-2 flex flex-wrap gap-2">
+                                          {images.map((src, idx) => (
+                                            <div key={idx} className="relative">
+                                              <a href={src} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
+                                                <img src={src} alt={`${label} ${idx + 1}`} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
+                                              </a>
+                                              <button type="button" onClick={() => setLocationData((prev) => ({
+                                                ...prev,
+                                                [imagesKey]: (prev[imagesKey] || []).filter((_, i) => i !== idx),
+                                              }))} className="absolute -top-1 -right-1 bg-rose-500 text-white rounded-full w-5 h-5 text-xs leading-none hover:bg-rose-600">×</button>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          </div>
+                          <div className="border-t border-slate-600/50 pt-6 mt-6">
+                            <h4 className="text-md font-medium text-cyan-200/90 mb-3">المعاينة</h4>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">تاريخ معاينة أولى (mm/dd/yyyy)</label>
+                                <input name="first_inspection_date" type="date" value={locationData.first_inspection_date || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات المعاينة الأولى</label>
+                                <textarea name="first_inspection_notes" value={locationData.first_inspection_notes || ''} onChange={handleLocationChange} rows={2} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">تاريخ معاينة ثانية (mm/dd/yyyy)</label>
+                                <input name="second_inspection_date" type="date" value={locationData.second_inspection_date || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات المعاينة الثانية</label>
+                                <textarea name="second_inspection_notes" value={locationData.second_inspection_notes || ''} onChange={handleLocationChange} rows={2} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                            </div>
+                          </div>
+                        </>
+                      )}
+
+                      {isPrivateClinic() && (
+                        <>
+                          <div className="border-t border-slate-600/50 pt-6 mt-6">
+                            <h4 className="text-md font-medium text-cyan-200/90 mb-3">استيفاء العيادة الخاصة</h4>
+                            <div className="space-y-4">
+                              {[
+                                { key: 'clinic_fulfillment_rent_ownership', label: 'عقد ايجار او تمليك', imagesKey: 'clinic_fulfillment_rent_ownership_images' },
+                                { key: 'clinic_fulfillment_id_photo', label: 'صورة البطاقة', imagesKey: 'clinic_fulfillment_id_photo_images' },
+                                { key: 'clinic_fulfillment_syndicate_card', label: 'صورة كارنيه النقابة للطبيب', imagesKey: 'clinic_fulfillment_syndicate_card_images' },
+                                { key: 'clinic_fulfillment_syndicate_registration', label: 'شهادة التسجيل من النقابة', imagesKey: 'clinic_fulfillment_syndicate_registration_images' },
+                                { key: 'clinic_fulfillment_last_syndicate_receipt', label: 'ايصال سداد اخر اشتراك نقابي', imagesKey: 'clinic_fulfillment_last_syndicate_receipt_images' },
+                                { key: 'clinic_fulfillment_professional_license', label: 'اصل مزاولة المهنة', imagesKey: 'clinic_fulfillment_professional_license_images' },
+                                { key: 'clinic_fulfillment_employment_status', label: 'بيان حالة وظيفية للطبيب او شهادة طبيب حر', imagesKey: 'clinic_fulfillment_employment_status_images' },
+                                { key: 'clinic_fulfillment_clinic_contents', label: 'بيان محتويات العيادة', imagesKey: 'clinic_fulfillment_clinic_contents_images' },
+                                { key: 'clinic_fulfillment_clinic_sketch', label: 'رسم كروكي للعيادة', imagesKey: 'clinic_fulfillment_clinic_sketch_images' },
+                                { key: 'clinic_fulfillment_syndicate_trading_license', label: 'ترخيص تداول النقابات', imagesKey: 'clinic_fulfillment_syndicate_trading_license_images' },
+                                { key: 'clinic_fulfillment_specialist_license', label: 'اصل ترخيص بسجل الاخصائيين / الاستشاريين', imagesKey: 'clinic_fulfillment_specialist_license_images' },
+                                { key: 'clinic_fulfillment_graduation_certificate', label: 'شهادة التخرج في حالة الممارس العام', imagesKey: 'clinic_fulfillment_graduation_certificate_images' },
+                                { key: 'clinic_fulfillment_prescription_form', label: 'روشتة فارغة مدفوعة', imagesKey: 'clinic_fulfillment_prescription_form_images' },
+                                { key: 'clinic_fulfillment_signboard_photo', label: 'صورة اللافتة معلقة علي العيادة', imagesKey: 'clinic_fulfillment_signboard_photo_images' },
+                                { key: 'clinic_fulfillment_electricity_phone', label: 'ايصال كهرباء او تليفون', imagesKey: 'clinic_fulfillment_electricity_phone_images' },
+                                { key: 'clinic_fulfillment_clinic_room_photo', label: 'صورة حجرة الكشف ومدخل العيادة', imagesKey: 'clinic_fulfillment_clinic_room_photo_images' },
+                                { key: 'clinic_fulfillment_civil_defense', label: 'شهادة الحماية المدنية', imagesKey: 'clinic_fulfillment_civil_defense_images' },
+                                { key: 'clinic_fulfillment_district_reply', label: 'جواب الحي / الجهاز (إداري)', imagesKey: 'clinic_fulfillment_district_reply_images' },
+                              ].map(({ key, label, imagesKey }) => {
+                                const images = Array.isArray(locationData[imagesKey]) ? locationData[imagesKey] : []
+                                return (
+                                  <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
+                                    <label className="flex items-center gap-2 cursor-pointer shrink-0">
+                                      <input name={key} type="checkbox" checked={!!locationData[key]} onChange={handleLocationChange} className="rounded accent-cyan-500" />
+                                      <span className="text-slate-300 text-sm">{label}</span>
+                                    </label>
+                                    <div className="flex-1 min-w-[200px]">
+                                      <input
+                                        type="file"
+                                        accept="image/*"
+                                        multiple
+                                        onChange={(e) => {
+                                          const files = Array.from(e.target.files || [])
+                                          if (!files.length) return
+                                          let completed = 0
+                                          const results = new Array(files.length)
+                                          files.forEach((file, i) => {
+                                            const reader = new FileReader()
+                                            reader.onload = () => {
+                                              results[i] = reader.result
+                                              completed++
+                                              if (completed === files.length) {
+                                                setLocationData((prev) => ({
+                                                  ...prev,
+                                                  [imagesKey]: [...(Array.isArray(prev[imagesKey]) ? prev[imagesKey] : []), ...results],
+                                                }))
+                                              }
+                                            }
+                                            reader.readAsDataURL(file)
+                                          })
+                                          e.target.value = ''
+                                        }}
+                                        className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
+                                      />
+                                      <p className="text-slate-500 text-xs mt-1">يمكنك رفع أكثر من صورة</p>
+                                      {images.length > 0 && (
+                                        <div className="mt-2 flex flex-wrap gap-2">
+                                          {images.map((src, idx) => (
+                                            <div key={idx} className="relative">
+                                              <a href={src} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
+                                                <img src={src} alt={`${label} ${idx + 1}`} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
+                                              </a>
+                                              <button type="button" onClick={() => setLocationData((prev) => ({
+                                                ...prev,
+                                                [imagesKey]: (prev[imagesKey] || []).filter((_, i) => i !== idx),
+                                              }))} className="absolute -top-1 -right-1 bg-rose-500 text-white rounded-full w-5 h-5 text-xs leading-none hover:bg-rose-600">×</button>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          </div>
+                          <div className="border-t border-slate-600/50 pt-6 mt-6">
+                            <h4 className="text-md font-medium text-cyan-200/90 mb-3">المعاينة</h4>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">تاريخ معاينة أولى (mm/dd/yyyy)</label>
+                                <input name="first_inspection_date" type="date" value={locationData.first_inspection_date || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات المعاينة الأولى</label>
+                                <textarea name="first_inspection_notes" value={locationData.first_inspection_notes || ''} onChange={handleLocationChange} rows={2} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">تاريخ معاينة ثانية (mm/dd/yyyy)</label>
+                                <input name="second_inspection_date" type="date" value={locationData.second_inspection_date || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات المعاينة الثانية</label>
+                                <textarea name="second_inspection_notes" value={locationData.second_inspection_notes || ''} onChange={handleLocationChange} rows={2} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                            </div>
+                          </div>
+                        </>
+                      )}
+
+                      {isSpecialistClinic() && (
+                        <>
+                          <div className="border-t border-slate-600/50 pt-6 mt-6">
+                            <h4 className="text-md font-medium text-cyan-200/90 mb-3">استيفاء العيادة التخصصية</h4>
+                            <div className="space-y-4">
+                              {[
+                                { key: 'specialist_clinic_fulfillment_name_match', label: 'مطابقة اسم العيادة بالنقابة', imagesKey: 'specialist_clinic_fulfillment_name_match_images' },
+                                { key: 'specialist_clinic_fulfillment_syndicate_registration', label: 'شهادة تسجيل النقابة', imagesKey: 'specialist_clinic_fulfillment_syndicate_registration_images' },
+                                { key: 'specialist_clinic_fulfillment_possession_document', label: 'سند الحيازة', imagesKey: 'specialist_clinic_fulfillment_possession_document_images' },
+                                { key: 'specialist_clinic_fulfillment_specialty_certificate', label: 'شهادة تخصص لكل طبيب', imagesKey: 'specialist_clinic_fulfillment_specialty_certificate_images' },
+                                { key: 'specialist_clinic_fulfillment_syndicate_card', label: 'كارنية النقابة', imagesKey: 'specialist_clinic_fulfillment_syndicate_card_images' },
+                                { key: 'specialist_clinic_fulfillment_national_id', label: 'بطاقة رقم قومي', imagesKey: 'specialist_clinic_fulfillment_national_id_images' },
+                                { key: 'specialist_clinic_fulfillment_sketch', label: 'رسم كروكي', imagesKey: 'specialist_clinic_fulfillment_sketch_images' },
+                                { key: 'specialist_clinic_fulfillment_technical_director_specialist', label: 'شهادة اخصائي /استشاري للمدير الفني', imagesKey: 'specialist_clinic_fulfillment_technical_director_specialist_images' },
+                                { key: 'specialist_clinic_fulfillment_license_applicant_contract', label: 'عقد بين طالب الترخيص والمدير الفني', imagesKey: 'specialist_clinic_fulfillment_license_applicant_contract_images' },
+                                { key: 'specialist_clinic_fulfillment_technical_director_doctors_contract', label: 'عقد بين المدير الفني والاطباء', imagesKey: 'specialist_clinic_fulfillment_technical_director_doctors_contract_images' },
+                                { key: 'specialist_clinic_fulfillment_signboard_photo', label: 'صورة اللافتة', imagesKey: 'specialist_clinic_fulfillment_signboard_photo_images' },
+                                { key: 'specialist_clinic_fulfillment_contract_affidavit', label: 'اقرار طالب الترخيص بصحة العقد', imagesKey: 'specialist_clinic_fulfillment_contract_affidavit_images' },
+                                { key: 'specialist_clinic_fulfillment_electricity', label: 'ايصال كهرباء', imagesKey: 'specialist_clinic_fulfillment_electricity_images' },
+                                { key: 'specialist_clinic_fulfillment_center_contents', label: 'بيان محتويات المركز', imagesKey: 'specialist_clinic_fulfillment_center_contents_images' },
+                                { key: 'specialist_clinic_fulfillment_prices_list', label: 'لائحة اسعار الخدمات', imagesKey: 'specialist_clinic_fulfillment_prices_list_images' },
+                                { key: 'specialist_clinic_fulfillment_syndicate_contract', label: 'عقد النقابات', imagesKey: 'specialist_clinic_fulfillment_syndicate_contract_images' },
+                                { key: 'specialist_clinic_fulfillment_environmental_approval', label: 'الموافقة البيئية', imagesKey: 'specialist_clinic_fulfillment_environmental_approval_images' },
+                                { key: 'specialist_clinic_fulfillment_civil_defense', label: 'شهادة الحماية المدنية', imagesKey: 'specialist_clinic_fulfillment_civil_defense_images' },
+                                { key: 'specialist_clinic_fulfillment_investment_authority', label: 'شركات تسجيل هيئة الاستثمار', imagesKey: 'specialist_clinic_fulfillment_investment_authority_images' },
+                              ].map(({ key, label, imagesKey }) => {
+                                const images = Array.isArray(locationData[imagesKey]) ? locationData[imagesKey] : []
+                                return (
+                                  <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
+                                    <label className="flex items-center gap-2 cursor-pointer shrink-0">
+                                      <input name={key} type="checkbox" checked={!!locationData[key]} onChange={handleLocationChange} className="rounded accent-cyan-500" />
+                                      <span className="text-slate-300 text-sm">{label}</span>
+                                    </label>
+                                    <div className="flex-1 min-w-[200px]">
+                                      <input
+                                        type="file"
+                                        accept="image/*"
+                                        multiple
+                                        onChange={(e) => {
+                                          const files = Array.from(e.target.files || [])
+                                          if (!files.length) return
+                                          let completed = 0
+                                          const results = new Array(files.length)
+                                          files.forEach((file, i) => {
+                                            const reader = new FileReader()
+                                            reader.onload = () => {
+                                              results[i] = reader.result
+                                              completed++
+                                              if (completed === files.length) {
+                                                setLocationData((prev) => ({
+                                                  ...prev,
+                                                  [imagesKey]: [...(Array.isArray(prev[imagesKey]) ? prev[imagesKey] : []), ...results],
+                                                }))
+                                              }
+                                            }
+                                            reader.readAsDataURL(file)
+                                          })
+                                          e.target.value = ''
+                                        }}
+                                        className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
+                                      />
+                                      <p className="text-slate-500 text-xs mt-1">يمكنك رفع أكثر من صورة</p>
+                                      {images.length > 0 && (
+                                        <div className="mt-2 flex flex-wrap gap-2">
+                                          {images.map((src, idx) => (
+                                            <div key={idx} className="relative">
+                                              <a href={src} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
+                                                <img src={src} alt={`${label} ${idx + 1}`} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
+                                              </a>
+                                              <button type="button" onClick={() => setLocationData((prev) => ({
+                                                ...prev,
+                                                [imagesKey]: (prev[imagesKey] || []).filter((_, i) => i !== idx),
+                                              }))} className="absolute -top-1 -right-1 bg-rose-500 text-white rounded-full w-5 h-5 text-xs leading-none hover:bg-rose-600">×</button>
+                                            </div>
+                                          ))}
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+                                )
+                              })}
+                            </div>
+                          </div>
+                          <div className="border-t border-slate-600/50 pt-6 mt-6">
+                            <h4 className="text-md font-medium text-cyan-200/90 mb-3">المعاينة</h4>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">تاريخ معاينة أولى (mm/dd/yyyy)</label>
+                                <input name="first_inspection_date" type="date" value={locationData.first_inspection_date || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات المعاينة الأولى</label>
+                                <textarea name="first_inspection_notes" value={locationData.first_inspection_notes || ''} onChange={handleLocationChange} rows={2} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">تاريخ معاينة ثانية (mm/dd/yyyy)</label>
+                                <input name="second_inspection_date" type="date" value={locationData.second_inspection_date || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات المعاينة الثانية</label>
+                                <textarea name="second_inspection_notes" value={locationData.second_inspection_notes || ''} onChange={handleLocationChange} rows={2} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                            </div>
+                          </div>
+                        </>
+                      )}
+
+                      {isGeneralPharmacy() && !isHospitalPharmacy() && !isPrivateClinic() && !isSpecialistClinic() && (
+                        <>
+                          <div className="border-t border-slate-600/50 pt-6 mt-6">
+                            <h4 className="text-md font-medium text-cyan-200/90 mb-3">استيفاء</h4>
+                            <div className="space-y-4">
+                              {[
+                                { key: 'fulfillment_district_reply', label: 'جواب الحي / الجهاز' },
+                                { key: 'fulfillment_electricity', label: 'ايصال كهرباء' },
+                                ...(isPharmacyStorageBranch() ? [] : [{ key: 'fulfillment_water', label: 'ايصال مياه' }]),
+                                { key: 'fulfillment_central_certificates', label: 'شهادات المركزية' },
+                                { key: 'fulfillment_sub_syndicate_approval', label: 'موافقة النقابة الفرعية علي الاسم التجاري' },
+                                { key: 'fulfillment_general_syndicate_registration', label: 'شهادة القيد من النقابة العامة' },
+                                { key: 'fulfillment_possession_document', label: 'سند الحيازة' },
+                                { key: 'fulfillment_engineering_drawing', label: 'الرسم الهندسي المعتمد من نقابة المهندسين' },
+                              ].map(({ key, label }) => {
+                                const hasAlert = selectedLicense && getAlertsForRecord(selectedLicense).some((a) => a.key === key)
+                                return (
+                                <div key={key} className={`flex flex-wrap items-start gap-3 p-3 rounded-xl border ${hasAlert ? 'bg-rose-500/10 border-rose-500/50' : 'bg-slate-800/50 border-slate-600/30'}`}>
+                                  <label className="flex items-center gap-2 cursor-pointer shrink-0">
+                                    <input
+                                      name={key}
+                                      type="checkbox"
+                                      checked={!!locationData[key]}
+                                      onChange={handleLocationChange}
+                                      className="rounded accent-cyan-500"
+                                    />
+                                    <span className="text-slate-300 text-sm">{label}</span>
+                                  </label>
+                                  <div className="flex-1 min-w-[200px]">
+                                    <input
+                                      type="file"
+                                      accept="image/*"
+                                      onChange={(e) => {
+                                        const file = e.target.files?.[0]
+                                        if (!file) return
+                                        const reader = new FileReader()
+                                        reader.onload = () => setLocationData((prev) => ({ ...prev, [`${key}_image`]: reader.result }))
+                                        reader.readAsDataURL(file)
+                                      }}
+                                      className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
+                                    />
+                                    {hasAlert && (
+                                      <span className="text-rose-400 text-xs font-medium flex items-center gap-1 mt-1">
+                                        <span className="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse" /> متأخر - يرجى التحديث
+                                      </span>
+                                    )}
+                                    {locationData[`${key}_image`] && (
+                                      <div className="mt-2 flex items-center gap-2">
+                                        <a href={locationData[`${key}_image`]} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
+                                          <img src={locationData[`${key}_image`]} alt={label} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
+                                        </a>
+                                        <button type="button" onClick={() => setLocationData((prev) => ({ ...prev, [`${key}_image`]: '' }))} className="text-rose-400 text-xs hover:underline">إزالة</button>
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                                )
+                              })}
+                            </div>
+                          </div>
+                          <div className="border-t border-slate-600/50 pt-6 mt-6">
+                            <h4 className="text-md font-medium text-cyan-200/90 mb-3">المعاينة</h4>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">تاريخ معاينة أولى (mm/dd/yyyy)</label>
+                                <input name="first_inspection_date" type="date" value={locationData.first_inspection_date || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات المعاينة الأولى</label>
+                                <textarea name="first_inspection_notes" value={locationData.first_inspection_notes || ''} onChange={handleLocationChange} rows={2} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">تاريخ معاينة ثانية (mm/dd/yyyy)</label>
+                                <input name="second_inspection_date" type="date" value={locationData.second_inspection_date || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات المعاينة الثانية</label>
+                                <textarea name="second_inspection_notes" value={locationData.second_inspection_notes || ''} onChange={handleLocationChange} rows={2} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                            </div>
+                          </div>
+                        </>
+                      )}
+
+                      {isHospitalPharmacy() && (
+                        <div className="border-t border-slate-600/50 pt-6 mt-6">
+                          <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2 mb-4">
+                            {getHospitalSectionLabel()}
+                          </h3>
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                            <div>
+                              <label className="block text-sm font-medium text-slate-400 mb-1">اسم {getHospitalEntityLabel()}</label>
+                              <input
+                                name="hospital_name"
+                                value={locationData.hospital_name}
+                                onChange={handleLocationChange}
+                                className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-sm font-medium text-slate-400 mb-1">مدير {getHospitalEntityLabel()}</label>
+                              <input
+                                name="hospital_manager"
+                                value={locationData.hospital_manager}
+                                onChange={handleLocationChange}
+                                className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-sm font-medium text-slate-400 mb-1">اسم المفوض</label>
+                              <input
+                                name="authorized_person_name"
+                                value={locationData.authorized_person_name}
+                                onChange={handleLocationChange}
+                                className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                              />
+                            </div>
+                            <div className="md:col-span-2">
+                              <label className="block text-sm font-medium text-slate-400 mb-1">العنوان</label>
+                              <input
+                                name="hospital_address"
+                                value={locationData.hospital_address}
+                                onChange={handleLocationChange}
+                                className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                              />
+                            </div>
+                            <div>
+                              <NeighborhoodSelect
+                                name="hospital_neighborhood"
+                                value={locationData.hospital_neighborhood}
+                                onChange={handleLocationChange}
+                                label={`الحي السكني ل${getHospitalEntityLabel()}`}
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-sm font-medium text-slate-400 mb-1">المحافظة</label>
+                              <input
+                                name="hospital_governorate"
+                                value={locationData.hospital_governorate}
+                                onChange={handleLocationChange}
+                                className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-sm font-medium text-slate-400 mb-1">رقم الترخيص</label>
+                              <input
+                                name="hospital_license_number"
+                                value={locationData.hospital_license_number}
+                                onChange={handleLocationChange}
+                                className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-sm font-medium text-slate-400 mb-1">عدد الاسرة</label>
+                              <input
+                                name="hospital_beds_count"
+                                value={locationData.hospital_beds_count}
+                                onChange={handleLocationChange}
+                                className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                              />
+                            </div>
+                            <div className="md:col-span-2">
+                              <label className="block text-sm font-medium text-slate-400 mb-1">لوكيشن</label>
+                              <input
+                                name="hospital_location"
+                                value={locationData.hospital_location}
+                                onChange={handleLocationChange}
+                                className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  <div>
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50"
+                    >
+                      {loading ? 'جاري الحفظ...' : selectedLicense ? 'حفظ التعديلات' : 'التسجيل'}
+                    </button>
+                  </div>
+                  </>
+                  )}
+                </form>
+              )}
+
+              {activeTab === 'متابعة الطلبات' && (
+                <div className="space-y-6">
+                  <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">طلبات تحتاج متابعة (استيفاء متأخر)</h3>
+                  {followUpFetching ? (
+                    <p className="text-slate-500 py-4">جاري التحميل...</p>
+                  ) : followUpRecords.length === 0 ? (
+                    <p className="text-slate-500 py-4">لا توجد طلبات تحتاج متابعة</p>
+                  ) : (
+                    <div className="space-y-2 max-h-[70vh] overflow-y-auto">
+                      {followUpRecords.map((r) => {
+                        const alerts = getAlertsForRecord(r)
+                        const ld = typeof r.location_data === 'object' ? r.location_data : {}
+                        const name = ld.pharmacy_owner || r.client_name || ld.establishment_name || 'بدون اسم'
+                        return (
+                          <div
+                            key={r.id}
+                            onClick={() => {
+                              setSelectedRecord(r)
+                              setActiveTab('التراخيص')
+                            }}
+                            className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20 cursor-pointer transition-colors"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-medium text-white">{name}</span>
+                              <span className="text-rose-400 text-xs font-bold">{alerts.length} تحذير</span>
+                            </div>
+                            <p className="text-slate-400 text-sm mt-1">النقص: {alerts.map((a) => a.label).join('، ')}</p>
+                            <p className="text-slate-500 text-xs mt-1">اضغط لفتح الطلب وتحديث الاستيفاء</p>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+
+                  <div className="mt-8 pt-6 border-t border-white/10">
+                    <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2 mb-4">العملاء وحساباتهم</h3>
+                    <div className="mb-6 rounded-xl bg-slate-800/50 border border-rose-500/30 p-4">
+                      <h5 className="text-sm font-bold text-rose-400 mb-2">طلب سحب من الخزنة (غير مرتبط بطلب عميل)</h5>
+                      <form onSubmit={handleGeneralWithdrawSubmit} className="flex flex-wrap gap-3 items-end">
+                        <input type="number" step="0.01" min="0" value={generalWithdrawForm.amount} onChange={(e) => setGeneralWithdrawForm((p) => ({ ...p, amount: e.target.value }))} required placeholder="المبلغ" className="w-28 px-3 py-2 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm" />
+                        <input type="text" value={generalWithdrawForm.category} onChange={(e) => setGeneralWithdrawForm((p) => ({ ...p, category: e.target.value }))} required placeholder="السبب / البند" className="w-40 px-3 py-2 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm" />
+                        <div className="flex gap-2">
+                          <label className="flex items-center gap-1 text-slate-300 cursor-pointer text-sm">
+                            <input type="radio" name="gen_wd_pm_list" checked={(generalWithdrawForm.payment_method || 'cash') === 'cash'} onChange={() => setGeneralWithdrawForm((p) => ({ ...p, payment_method: 'cash' }))} /> كاش
+                          </label>
+                          <label className="flex items-center gap-1 text-slate-300 cursor-pointer text-sm">
+                            <input type="radio" name="gen_wd_pm_list" checked={(generalWithdrawForm.payment_method || 'cash') === 'bank'} onChange={() => setGeneralWithdrawForm((p) => ({ ...p, payment_method: 'bank' }))} /> بنك
+                          </label>
+                        </div>
+                        <textarea value={generalWithdrawForm.notes} onChange={(e) => setGeneralWithdrawForm((p) => ({ ...p, notes: e.target.value }))} rows={1} placeholder="ملاحظات" className="w-32 px-3 py-2 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm" />
+                        <button type="submit" className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-sm">إرسال طلب السحب</button>
+                      </form>
+                    </div>
+                    {financeRequestsLoading ? (
+                      <p className="text-slate-500 py-4">جاري التحميل...</p>
+                    ) : !selectedFinanceRequest ? (
+                      <div className="space-y-2 max-h-64 overflow-y-auto">
+                        {financeRequestsList.length === 0 ? (
+                          <p className="text-slate-500 py-4">لا توجد طلبات مالية</p>
+                        ) : (
+                          financeRequestsList.map((r) => (
+                            <div
+                              key={`${r.module_key}-${r.request_id}`}
+                              onClick={() => openFinanceRequestDetails(r)}
+                              className="p-3 rounded-xl bg-slate-700/30 border border-slate-600/50 hover:bg-slate-700/50 cursor-pointer transition-colors"
+                            >
+                              <div className="font-medium text-white">{r.customer_name || 'بدون اسم'}</div>
+                              <p className="text-slate-400 text-sm mt-1">{r.title || '-'}</p>
+                              <p className="text-slate-500 text-xs mt-1">السعر: {Number(r.price || 0).toFixed(2)} | المدفوع: {Number(r.paid_amount || 0).toFixed(2)} | المتبقي للدفع: {Number(r.remaining_amount || 0).toFixed(2)}</p>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-4">
+                        <button type="button" onClick={() => { setSelectedFinanceRequest(null); setSelectedFinanceDetails(null) }} className="text-cyan-400 hover:text-cyan-300 text-sm">
+                          ← رجوع للقائمة
+                        </button>
+                        <div className="rounded-xl bg-slate-800/50 border border-white/10 p-4">
+                          <h4 className="font-bold text-white mb-2">{selectedFinanceDetails?.customer_name || selectedFinanceRequest.customer_name || 'بدون اسم'}</h4>
+                          <p className="text-slate-400 text-sm">{selectedFinanceDetails?.title || selectedFinanceRequest.title || '-'}</p>
+                          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3 text-sm">
+                            <span className="text-slate-400">السعر:</span>
+                            <span className="text-white">{Number(selectedFinanceDetails?.price || selectedFinanceRequest.price || 0).toFixed(2)}</span>
+                            <span className="text-slate-400">المدفوع:</span>
+                            <span className="text-emerald-400">{Number(selectedFinanceDetails?.paid_amount || selectedFinanceRequest.paid_amount || 0).toFixed(2)}</span>
+                            <span className="text-slate-400">المتبقي للدفع:</span>
+                            <span className="text-amber-400">{Number(selectedFinanceDetails?.remaining_amount || selectedFinanceRequest.remaining_amount || 0).toFixed(2)}</span>
+                            <span className="text-slate-400">فلوس العميل المتبقية عندنا:</span>
+                            <span className="text-cyan-400">{Number(financeRequestTransactions?.totals?.client_money_remaining_with_us || 0).toFixed(2)}</span>
+                          </div>
+                          <p className="text-slate-300 text-sm mt-3">العميل متبقي من فلوسه عندنا: {Number(financeRequestTransactions?.totals?.client_money_remaining_with_us || 0).toFixed(2)} | اتصرف منها: {Number(financeRequestTransactions?.totals?.total_expenses || 0).toFixed(2)} | الباقي: {Number(financeRequestTransactions?.totals?.client_money_remaining_with_us || 0).toFixed(2)}</p>
+                        </div>
+
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <div className="rounded-xl bg-slate-800/50 border border-white/10 p-4">
+                            <h5 className="text-sm font-bold text-emerald-400 mb-2">إضافة سداد</h5>
+                            <form onSubmit={handleAddFinancePayment} className="space-y-2">
+                              <input type="number" step="0.01" min="0" value={financePaymentForm.amount} onChange={(e) => setFinancePaymentForm((p) => ({ ...p, amount: e.target.value }))} required placeholder="المبلغ" className="w-full px-3 py-2 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm" />
+                              <input type="date" value={financePaymentForm.payment_date} onChange={(e) => setFinancePaymentForm((p) => ({ ...p, payment_date: e.target.value }))} className="w-full px-3 py-2 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm" />
+                              <div className="flex gap-3">
+                                <label className="flex items-center gap-1 text-slate-400 text-sm cursor-pointer">
+                                  <input type="radio" name="fin_payment_method" checked={(financePaymentForm.payment_method || 'cash') === 'cash'} onChange={() => setFinancePaymentForm((p) => ({ ...p, payment_method: 'cash' }))} /> نقدي
+                                </label>
+                                <label className="flex items-center gap-1 text-slate-400 text-sm cursor-pointer">
+                                  <input type="radio" name="fin_payment_method" checked={(financePaymentForm.payment_method || 'cash') === 'bank'} onChange={() => setFinancePaymentForm((p) => ({ ...p, payment_method: 'bank' }))} /> بنك
+                                </label>
+                              </div>
+                              <button type="submit" disabled={treasurySubmitLoading} className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm disabled:opacity-50">إضافة سداد</button>
+                            </form>
+                          </div>
+                          <div className="rounded-xl bg-slate-800/50 border border-white/10 p-4">
+                            <h5 className="text-sm font-bold text-amber-400 mb-2">إضافة مصروف (من فلوس العميل)</h5>
+                            <form onSubmit={handleAddFinanceExpense} className="space-y-2">
+                              <input type="number" step="0.01" min="0" value={financeExpenseForm.amount} onChange={(e) => setFinanceExpenseForm((p) => ({ ...p, amount: e.target.value }))} required placeholder="المبلغ" className="w-full px-3 py-2 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm" />
+                              <input type="text" value={financeExpenseForm.expense_item} onChange={(e) => setFinanceExpenseForm((p) => ({ ...p, expense_item: e.target.value }))} required placeholder="البند" className="w-full px-3 py-2 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm" />
+                              <input type="date" value={financeExpenseForm.expense_date} onChange={(e) => setFinanceExpenseForm((p) => ({ ...p, expense_date: e.target.value }))} className="w-full px-3 py-2 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm" />
+                              <div className="flex gap-3 text-sm">
+                                <span className="text-slate-400">الخصم من:</span>
+                                <label className="flex items-center gap-1 text-slate-300 cursor-pointer">
+                                  <input type="radio" name="exp_pm" checked={(financeExpenseForm.payment_method || 'cash') === 'cash'} onChange={() => setFinanceExpenseForm((p) => ({ ...p, payment_method: 'cash' }))} /> كاش
+                                </label>
+                                <label className="flex items-center gap-1 text-slate-300 cursor-pointer">
+                                  <input type="radio" name="exp_pm" checked={(financeExpenseForm.payment_method || 'cash') === 'bank'} onChange={() => setFinanceExpenseForm((p) => ({ ...p, payment_method: 'bank' }))} /> حساب بنكي
+                                </label>
+                              </div>
+                              <button type="submit" disabled={treasurySubmitLoading} className="w-full py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-sm disabled:opacity-50">إضافة مصروف</button>
+                            </form>
+                            <p className="text-slate-500 text-xs mt-1">الخصم من الخزنة يحتاج موافقة من الماليات</p>
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl bg-slate-800/50 border border-white/10 p-4">
+                          <h5 className="text-sm font-bold text-slate-300 mb-2">سجل الحركات</h5>
+                          <div className="space-y-1 max-h-48 overflow-y-auto text-sm">
+                            {[...(financeRequestTransactions?.payments || []).map((p) => ({ ...p, _type: 'payment' })), ...(financeRequestTransactions?.expenses || []).map((e) => ({ ...e, _type: 'expense' }))]
+                              .sort((a, b) => (b.payment_date || b.expense_date || b.created_at || '').localeCompare(a.payment_date || a.expense_date || a.created_at || ''))
+                              .map((item) => item._type === 'payment' ? (
+                                <div key={`p-${item.id}`} className="py-1.5 flex justify-between text-emerald-400/90">
+                                  <span>سداد: {Number(item.amount || 0).toFixed(2)} — {item.payment_date || '-'} — {item.payment_method === 'bank' ? 'بنك' : 'كاش'}</span>
+                                </div>
+                              ) : (
+                                <div key={`e-${item.id}`} className="py-1.5 flex justify-between text-amber-400/90">
+                                  <span>مصروف: {Number(item.amount || 0).toFixed(2)} — {item.expense_item || '-'} — {item.expense_date || '-'}</span>
+                                </div>
+                              ))}
+                            {((financeRequestTransactions?.payments?.length || 0) + (financeRequestTransactions?.expenses?.length || 0)) === 0 && (
+                              <p className="text-slate-500 py-2">لا توجد حركات</p>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {activeTab === 'نقل الملكية' && (
+                <form
+                  onSubmit={handleTransferRegister}
+                  className="space-y-6"
+                >
+                  <CollapsibleSection title="بيانات العميل" defaultOpen>
+                  <div className="space-y-4">
+                      <div>
+                        <AutoCompleteInput
+                          label="اسم العميل"
+                          name="client_name"
+                          value={transferData.client_name}
+                          onChange={(val) => setTransferData((p) => ({ ...p, client_name: val }))}
+                          onSearch={(q) => dataApi.getCustomers(q, true)}
+                          onSelect={(c) => setTransferData((p) => ({ ...p, client_name: c.client_name || '', client_address: c.address || '', national_id: c.national_id || '', client_phone: c.phone || '', client_email: c.email || '', client_job: c.job || '', client_role: c.client_classification || '' }))}
+                          displayField="client_name"
+                          subField="phone"
+                          required
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">وظيفة العميل</label>
+                        <input name="client_job" value={transferData.client_job} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">عنوان العميل</label>
+                        <input name="client_address" value={transferData.client_address} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">تليفون العميل<span className="text-red-500 text-xs mr-0.5">*</span></label>
+                        <input name="client_phone" value={transferData.client_phone} onChange={handleTransferChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">الرقم القومي</label>
+                        <input name="national_id" value={transferData.national_id} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input name="tasaheel" type="checkbox" checked={transferData.tasaheel} onChange={handleTransferChange} className="rounded" />
+                        <label className="text-sm text-slate-400">تساهيل</label>
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">ايميل العميل</label>
+                        <input name="client_email" type="email" value={transferData.client_email} onChange={handleTransferChange} placeholder="ايميل العميل" className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">صفة العميل</label>
+                        <input name="client_role" value={transferData.client_role} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">حالة الطلب</label>
+                        <input name="order_status" value={transferData.order_status} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">سعر الخدمة</label>
+                          <input name="service_price" type="number" step="1" value={transferData.service_price} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label>
+                          <input name="amount_paid" type="number" step="1" value={transferData.amount_paid} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">الموعد المقترح لانهاء الخدمة</label>
+                        <input name="proposed_end_date" type="date" value={transferData.proposed_end_date || ''} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
+                        <textarea name="notes" value={transferData.notes} onChange={handleTransferChange} rows={3} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                  </div>
+                  </CollapsibleSection>
+
+                  <CollapsibleSection title="بيانات المنشأة" defaultOpen={false}>
+                  <div className="space-y-4">
+                      <div>
+                        <AutoCompleteInput
+                          label="اسم المنشأة"
+                          name="establishment_name"
+                          value={transferData.establishment_name}
+                          onChange={(val) => setTransferData((p) => ({ ...p, establishment_name: val }))}
+                          onSearch={(q) => dataApi.getEstablishments(q, true)}
+                          onSelect={(e) => setTransferData((p) => ({
+                            ...p,
+                            establishment_name: e.establishment_name || '',
+                            establishment_address: e.address || '',
+                            establishment_neighborhood: e.neighborhood || '',
+                            license_number: e.license_number || '',
+                            license_date: e.license_date || '',
+                            establishment_status: e.establishment_status || '',
+                          }))}
+                          displayField="establishment_name"
+                          subField="address"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">العنوان</label>
+                        <input name="establishment_address" value={transferData.establishment_address} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <NeighborhoodSelect name="establishment_neighborhood" value={transferData.establishment_neighborhood} onChange={handleTransferChange} />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">حالة المنشأة</label>
+                        <input name="establishment_status" value={transferData.establishment_status} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">نوع المنشأة</label>
+                        <select name="establishment_type" value={transferData.establishment_type} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white">
+                          <option value="">-- اختر النوع --</option>
+                          {establishmentTypes.map((t) => (
+                            <option key={t} value={t}>{t}</option>
+                          ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">اسم الصاحب</label>
+                        <input name="owner_name" value={transferData.owner_name} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">مالك العقار</label>
+                        <input name="property_owner" value={transferData.property_owner} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">الترخيص</label>
+                        <div className="flex gap-2">
+                          <input name="license_number" value={transferData.license_number} onChange={handleTransferChange} className="flex-1 px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          <input name="license_date" type="date" value={transferData.license_date || ''} onChange={handleTransferChange} className="flex-1 px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">النقابة الفرعية</label>
+                        <input name="sub_syndicate" value={transferData.sub_syndicate} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">حيازة المحل</label>
+                        <input name="shop_possession" value={transferData.shop_possession} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">لوكيشن</label>
+                        <input name="location_link" value={transferData.location_link} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                  </div>
+
+                  <div className="border-t border-slate-600/50 pt-6">
+                    <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2 mb-4">استيفاء</h3>
+                    <div className="space-y-4">
+                      {fulfillmentDocs.map((doc) => {
+                        const images = (() => {
+                          const val = transferData.fulfillment_images?.[doc]
+                          if (Array.isArray(val)) return val
+                          if (val) return [val]
+                          return []
+                        })()
+                        return (
+                          <div key={doc} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
+                            <label className="flex items-center gap-2 cursor-pointer shrink-0">
+                              <input
+                                type="checkbox"
+                                checked={transferData.fulfillment?.[doc] || false}
+                                onChange={(e) =>
+                                  setTransferData((p) => ({
+                                    ...p,
+                                    fulfillment: { ...p.fulfillment, [doc]: e.target.checked },
+                                  }))
+                                }
+                                className="rounded accent-cyan-500"
+                              />
+                              <span className="text-slate-300 text-sm">{doc}</span>
+                            </label>
+                            <div className="flex-1 min-w-[200px]">
+                              <input
+                                type="file"
+                                accept="image/*"
+                                multiple
+                                onChange={(e) => {
+                                  const files = Array.from(e.target.files || [])
+                                  if (!files.length) return
+                                  let completed = 0
+                                  const results = new Array(files.length)
+                                  files.forEach((file, i) => {
+                                    const reader = new FileReader()
+                                    reader.onload = () => {
+                                      results[i] = reader.result
+                                      completed++
+                                      if (completed === files.length) {
+                                        setTransferData((p) => {
+                                          const existing = (() => {
+                                            const v = p.fulfillment_images?.[doc]
+                                            return Array.isArray(v) ? v : (v ? [v] : [])
+                                          })()
+                                          return {
+                                            ...p,
+                                            fulfillment_images: { ...p.fulfillment_images, [doc]: [...existing, ...results] },
+                                          }
+                                        })
+                                      }
+                                    }
+                                    reader.readAsDataURL(file)
+                                  })
+                                  e.target.value = ''
+                                }}
+                                className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
+                              />
+                              <p className="text-slate-500 text-xs mt-1">يمكنك رفع أكثر من صورة</p>
+                              {images.length > 0 && (
+                                <div className="mt-2 flex flex-wrap gap-2">
+                                  {images.map((src, idx) => (
+                                    <div key={idx} className="relative">
+                                      <a href={src} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
+                                        <img src={src} alt={`${doc} ${idx + 1}`} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
+                                      </a>
+                                      <button type="button" onClick={() => setTransferData((p) => {
+                                        const v = p.fulfillment_images?.[doc]
+                                        const arr = Array.isArray(v) ? v : (v ? [v] : [])
+                                        return {
+                                          ...p,
+                                          fulfillment_images: { ...p.fulfillment_images, [doc]: arr.filter((_, i) => i !== idx) },
+                                        }
+                                      })} className="absolute -top-1 -right-1 bg-rose-500 text-white rounded-full w-5 h-5 text-xs leading-none hover:bg-rose-600">×</button>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </div>
+                  </CollapsibleSection>
+
+                  <CollapsibleSection title="بيانات البائع" defaultOpen={false}>
+                  <div className="space-y-4">
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">اسم الصاحب</label>
+                        <input name="seller_name" value={transferData.seller_name} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">عنوان الصاحب</label>
+                        <input name="seller_address" value={transferData.seller_address} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">رقم قومي للصاحب</label>
+                        <input name="seller_national_id" value={transferData.seller_national_id} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">رقم القيد العام</label>
+                          <input name="seller_general_reg" value={transferData.seller_general_reg} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">رقم القيد الفرعي</label>
+                          <input name="seller_sub_reg" value={transferData.seller_sub_reg} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">رقم الموبايل</label>
+                        <input name="seller_mobile" value={transferData.seller_mobile} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">ملكيات اخرى</label>
+                        <input name="seller_other_props" value={transferData.seller_other_props} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">سنة التخرج</label>
+                        <input name="seller_graduation" value={transferData.seller_graduation} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني</label>
+                        <input name="seller_email" type="email" value={transferData.seller_email} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                  </div>
+                  </CollapsibleSection>
+
+                  <CollapsibleSection title="بيانات المشتري" defaultOpen={false}>
+                  <div className="space-y-4">
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">اسم المشتري</label>
+                        <input name="buyer_name" value={transferData.buyer_name} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">عنوان المشتري</label>
+                        <input name="buyer_address" value={transferData.buyer_address} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">الرقم القومي للمشتري</label>
+                        <input name="buyer_national_id" value={transferData.buyer_national_id} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">رقم القيد العام</label>
+                          <input name="buyer_general_reg" value={transferData.buyer_general_reg} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">رقم القيد الفرعي</label>
+                          <input name="buyer_sub_reg" value={transferData.buyer_sub_reg} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">رقم الموبايل</label>
+                        <input name="buyer_mobile" value={transferData.buyer_mobile} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">ملكيات اخرى</label>
+                        <input name="buyer_other_props" value={transferData.buyer_other_props} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">سنة التخرج</label>
+                        <input name="buyer_graduation" value={transferData.buyer_graduation} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني</label>
+                        <input name="buyer_email" type="email" value={transferData.buyer_email} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input name="buyer_tasaheel" type="checkbox" checked={transferData.buyer_tasaheel} onChange={handleTransferChange} className="rounded" />
+                        <label className="text-sm text-slate-400">تساهيل</label>
+                      </div>
+                  </div>
+                  </CollapsibleSection>
+
+                  <div className="pt-6 border-t border-slate-600/50">
+                    <button
+                      type="submit"
+                      disabled={loading}
+                      className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50"
+                    >
+                      {loading ? 'جاري الحفظ...' : 'التسجيل'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {activeTab === 'تعديل رسم هندسي' && (
+                <div className="space-y-6">
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAreasMode(areasMode === 'add' ? null : 'add')}
+                      className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+                        areasMode === 'add' ? 'bg-cyan-500/30 text-cyan-200 border border-cyan-500/50' : 'bg-slate-600/70 hover:bg-slate-600 text-slate-300'
+                      }`}
+                    >
+                      إضافة
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAreasMode(areasMode === 'delete' ? null : 'delete')}
+                      className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+                        areasMode === 'delete' ? 'bg-cyan-500/30 text-cyan-200 border border-cyan-500/50' : 'bg-slate-600/70 hover:bg-slate-600 text-slate-300'
+                      }`}
+                    >
+                      حذف
+                    </button>
+                  </div>
+
+                  {areasMode === 'add' && (
+                    <form className="space-y-6" onSubmit={handleAreasRegister}>
+                      <div className="space-y-4">
+                        <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">بيانات العميل</h3>
+                        <div>
+                          <AutoCompleteInput
+                            label="اسم العميل"
+                            name="client_name"
+                            value={areasData.client_name}
+                            onChange={(val) => setAreasData((p) => ({ ...p, client_name: val }))}
+                            onSearch={(q) => dataApi.getCustomers(q, true)}
+                            onSelect={(c) => setAreasData((p) => ({ ...p, client_name: c.client_name || '', client_address: c.address || '', national_id: c.national_id || '', client_phone: c.phone || '', client_email: c.email || '', client_job: c.job || '', client_role: c.client_classification || '' }))}
+                            displayField="client_name"
+                            subField="phone"
+                            required
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">وظيفة العميل</label>
+                          <input name="client_job" value={areasData.client_job} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">عنوان العميل</label>
+                          <input name="client_address" value={areasData.client_address} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">ايميل العميل</label>
+                          <input name="client_email" type="email" value={areasData.client_email} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">الرقم القومي</label>
+                          <input name="national_id" value={areasData.national_id} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">تليفون العميل<span className="text-red-500 text-xs mr-0.5">*</span></label>
+                          <input name="client_phone" value={areasData.client_phone} onChange={handleAreasChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">سعر الخدمة</label>
+                            <input name="service_price" type="number" step="1" value={areasData.service_price} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label>
+                            <input name="amount_paid" type="number" step="1" value={areasData.amount_paid} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">حالة الطلب</label>
+                          <input name="order_status" value={areasData.order_status} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">صفة العميل</label>
+                          <input name="client_role" value={areasData.client_role} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">الموعد المقترح لتنفيذ الخدمة</label>
+                          <input name="proposed_end_date" type="date" value={areasData.proposed_end_date || ''} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input name="tasaheel" type="checkbox" checked={areasData.tasaheel} onChange={handleAreasChange} className="rounded" />
+                          <label className="text-sm text-slate-400">تساهيل</label>
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
+                          <textarea name="notes" value={areasData.notes} onChange={handleAreasChange} rows={3} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                      </div>
+
+                      <div className="space-y-4 border-t border-slate-600/50 pt-6">
+                        <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">بيانات المنشأة</h3>
+                        <div>
+                          <AutoCompleteInput
+                            label="اسم المنشأة"
+                            name="establishment_name"
+                            value={areasData.establishment_name}
+                            onChange={(val) => setAreasData((p) => ({ ...p, establishment_name: val }))}
+                            onSearch={(q) => dataApi.getEstablishments(q, true)}
+                            onSelect={(e) => setAreasData((p) => ({
+                              ...p,
+                              establishment_name: e.establishment_name || '',
+                              establishment_address: e.address || '',
+                              establishment_neighborhood: e.neighborhood || '',
+                              license_number: e.license_number || '',
+                              establishment_status: e.establishment_status || '',
+                            }))}
+                            displayField="establishment_name"
+                            subField="address"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">العنوان</label>
+                          <input name="establishment_address" value={areasData.establishment_address} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <NeighborhoodSelect name="establishment_neighborhood" value={areasData.establishment_neighborhood} onChange={handleAreasChange} />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">حالة المنشأة</label>
+                          <input name="establishment_status" value={areasData.establishment_status} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">اسم الصاحب</label>
+                          <input name="owner_name" value={areasData.owner_name} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">الترخيص</label>
+                          <input name="license_number" value={areasData.license_number} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">المساحة الحالية</label>
+                          <input name="current_area" value={areasData.current_area} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">ترخيص العقار</label>
+                          <input name="property_license" value={areasData.property_license} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">حيازة الجزء المضاف</label>
+                          <input name="added_part_possession" value={areasData.added_part_possession} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div className="border-t border-slate-600/50 pt-6">
+                          <h4 className="text-md font-medium text-cyan-200/90 mb-3">المستندات</h4>
+                          <div className="space-y-4">
+                            {[
+                              { key: 'license_photo', label: 'صورة الرخصة', imgKey: 'license_photo_image' },
+                              { key: 'district_reply', label: 'جواب الحي / الجهاز', imgKey: 'district_reply_image' },
+                              { key: 'engineering_drawing', label: 'الرسم الهندسي', imgKey: 'engineering_drawing_image' },
+                            ].map(({ key, label, imgKey }) => (
+                              <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
+                                <label className="flex items-center gap-2 cursor-pointer shrink-0">
+                                  <input name={key} type="checkbox" checked={!!areasData[key]} onChange={handleAreasChange} className="rounded w-4 h-4 accent-cyan-500" />
+                                  <span className="text-slate-300 text-sm">{label}</span>
+                                </label>
+                                <div className="flex-1 min-w-[200px]">
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    onChange={(e) => {
+                                      const file = e.target.files?.[0]
+                                      if (!file) return
+                                      const reader = new FileReader()
+                                      reader.onload = () => setAreasData((prev) => ({ ...prev, [imgKey]: reader.result }))
+                                      reader.readAsDataURL(file)
+                                    }}
+                                    className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
+                                  />
+                                  {areasData[imgKey] && (
+                                    <div className="mt-2 flex items-center gap-2">
+                                      <a href={areasData[imgKey]} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
+                                        <img src={areasData[imgKey]} alt={label} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
+                                      </a>
+                                      <button type="button" onClick={() => setAreasData((prev) => ({ ...prev, [imgKey]: '' }))} className="text-rose-400 text-xs hover:underline">إزالة</button>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">المساحة المراد اضافتها</label>
+                          <input name="area_to_add" value={areasData.area_to_add} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">ارتفاع الصيدلية</label>
+                          <input name="pharmacy_height" value={areasData.pharmacy_height} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">لوكيشن</label>
+                          <input name="location_link" value={areasData.location_link} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input name="modify_pharmacy_door" type="checkbox" checked={areasData.modify_pharmacy_door} onChange={handleAreasChange} className="rounded" />
+                          <label className="text-sm text-slate-400">تعديل باب الصيدلية</label>
+                        </div>
+                      </div>
+
+                      <div className="pt-6 border-t border-slate-600/50">
+                        <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
+                          {loading ? 'جاري الحفظ...' : 'التسجيل'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {areasMode === 'delete' && (
+                    <form className="space-y-6" onSubmit={handleAreasRegister}>
+                      <div className="space-y-4">
+                        <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">بيانات العميل</h3>
+                        <div>
+                          <AutoCompleteInput
+                            label="اسم العميل"
+                            name="client_name"
+                            value={areasData.client_name}
+                            onChange={(val) => setAreasData((p) => ({ ...p, client_name: val }))}
+                            onSearch={(q) => dataApi.getCustomers(q, true)}
+                            onSelect={(c) => setAreasData((p) => ({ ...p, client_name: c.client_name || '', client_address: c.address || '', national_id: c.national_id || '', client_phone: c.phone || '', client_email: c.email || '', client_job: c.job || '', client_role: c.client_classification || '' }))}
+                            displayField="client_name"
+                            subField="phone"
+                            required
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">وظيفة العميل</label>
+                          <input name="client_job" value={areasData.client_job} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">عنوان العميل</label>
+                          <input name="client_address" value={areasData.client_address} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">ايميل العميل</label>
+                          <input name="client_email" type="email" value={areasData.client_email} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">الرقم القومي</label>
+                          <input name="national_id" value={areasData.national_id} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">تليفون العميل<span className="text-red-500 text-xs mr-0.5">*</span></label>
+                          <input name="client_phone" value={areasData.client_phone} onChange={handleAreasChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">سعر الخدمة</label>
+                            <input name="service_price" type="number" step="1" value={areasData.service_price} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label>
+                            <input name="amount_paid" type="number" step="1" value={areasData.amount_paid} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">حالة الطلب</label>
+                          <input name="order_status" value={areasData.order_status} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">صفة العميل</label>
+                          <input name="client_role" value={areasData.client_role} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">الموعد المقترح لتنفيذ الخدمة</label>
+                          <input name="proposed_end_date" type="date" value={areasData.proposed_end_date || ''} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input name="tasaheel" type="checkbox" checked={areasData.tasaheel} onChange={handleAreasChange} className="rounded" />
+                          <label className="text-sm text-slate-400">تساهيل</label>
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
+                          <textarea name="notes" value={areasData.notes} onChange={handleAreasChange} rows={3} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                      </div>
+
+                      <div className="space-y-4 border-t border-slate-600/50 pt-6">
+                        <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">بيانات المنشأة</h3>
+                        <div>
+                          <AutoCompleteInput
+                            label="اسم المنشأة"
+                            name="establishment_name"
+                            value={areasData.establishment_name}
+                            onChange={(val) => setAreasData((p) => ({ ...p, establishment_name: val }))}
+                            onSearch={(q) => dataApi.getEstablishments(q, true)}
+                            onSelect={(e) => setAreasData((p) => ({
+                              ...p,
+                              establishment_name: e.establishment_name || '',
+                              establishment_address: e.address || '',
+                              establishment_neighborhood: e.neighborhood || '',
+                              license_number: e.license_number || '',
+                              establishment_status: e.establishment_status || '',
+                            }))}
+                            displayField="establishment_name"
+                            subField="address"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">العنوان</label>
+                          <input name="establishment_address" value={areasData.establishment_address} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <NeighborhoodSelect name="establishment_neighborhood" value={areasData.establishment_neighborhood} onChange={handleAreasChange} />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">حالة المنشأة</label>
+                          <input name="establishment_status" value={areasData.establishment_status} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">اسم الصاحب</label>
+                          <input name="owner_name" value={areasData.owner_name} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">الترخيص</label>
+                          <input name="license_number" value={areasData.license_number} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">المساحة الحالية</label>
+                          <input name="current_area" value={areasData.current_area} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">ترخيص العقار</label>
+                          <input name="property_license" value={areasData.property_license} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">حيازة الجزء المضاف</label>
+                          <input name="added_part_possession" value={areasData.added_part_possession} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">المساحة المراد حذفها</label>
+                          <input name="area_to_delete" value={areasData.area_to_delete} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">ارتفاع الصيدلية</label>
+                          <input name="pharmacy_height" value={areasData.pharmacy_height} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">لوكيشن</label>
+                          <input name="location_link" value={areasData.location_link} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div className="border-t border-slate-600/50 pt-6">
+                          <h4 className="text-md font-medium text-cyan-200/90 mb-3">المستندات</h4>
+                          <div className="space-y-4">
+                            {[
+                              { key: 'license_photo', label: 'صورة الرخصة', imgKey: 'license_photo_image' },
+                              { key: 'district_reply', label: 'جواب الحي / الجهاز', imgKey: 'district_reply_image' },
+                              { key: 'engineering_drawing', label: 'الرسم الهندسي', imgKey: 'engineering_drawing_image' },
+                            ].map(({ key, label, imgKey }) => (
+                              <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
+                                <label className="flex items-center gap-2 cursor-pointer shrink-0">
+                                  <input name={key} type="checkbox" checked={!!areasData[key]} onChange={handleAreasChange} className="rounded w-4 h-4 accent-cyan-500" />
+                                  <span className="text-slate-300 text-sm">{label}</span>
+                                </label>
+                                <div className="flex-1 min-w-[200px]">
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    onChange={(e) => {
+                                      const file = e.target.files?.[0]
+                                      if (!file) return
+                                      const reader = new FileReader()
+                                      reader.onload = () => setAreasData((prev) => ({ ...prev, [imgKey]: reader.result }))
+                                      reader.readAsDataURL(file)
+                                    }}
+                                    className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
+                                  />
+                                  {areasData[imgKey] && (
+                                    <div className="mt-2 flex items-center gap-2">
+                                      <a href={areasData[imgKey]} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
+                                        <img src={areasData[imgKey]} alt={label} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
+                                      </a>
+                                      <button type="button" onClick={() => setAreasData((prev) => ({ ...prev, [imgKey]: '' }))} className="text-rose-400 text-xs hover:underline">إزالة</button>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <input name="modify_pharmacy_door" type="checkbox" checked={areasData.modify_pharmacy_door} onChange={handleAreasChange} className="rounded" />
+                          <label className="text-sm text-slate-400">تعديل باب الصيدلية</label>
+                        </div>
+                      </div>
+
+                      <div className="pt-6 border-t border-slate-600/50">
+                        <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
+                          {loading ? 'جاري الحفظ...' : 'التسجيل'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+              )}
+
+              {activeTab !== 'التراخيص' && activeTab !== 'متابعة الطلبات' && activeTab !== 'نقل الملكية' && activeTab !== 'تعديل رسم هندسي' && activeTab !== 'استشارات قانونية' && (
+                <div className="text-center py-12 text-slate-500">
+                  <p>هذا القسم قيد التطوير</p>
+                  <p className="text-sm mt-2">{activeTab}</p>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </div>
+      <ConfirmDialog
+        open={confirmOpen}
+        message={confirmMessage}
+        onConfirm={() => { setConfirmOpen(false); if (confirmAction) confirmAction() }}
+        onCancel={() => setConfirmOpen(false)}
+      />
+    </div>
+  )
+}
+
+export default PharmacyLicenses

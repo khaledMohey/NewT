@@ -1,0 +1,1015 @@
+import { useState, useEffect, useRef, useMemo, memo } from 'react'
+import * as dataApi from '../api/dataApi'
+import { useAuth } from '../contexts/AuthContext'
+import ConfirmDialog from '../components/ConfirmDialog'
+import LogoImg from '../components/LogoImg'
+import NeighborhoodSelect from '../components/NeighborhoodSelect'
+import BranchFilter from '../components/BranchFilter'
+
+const CustomerRow = memo(({ c, isSelected, onSelect, onDetails, onPrint, onDelete }) => (
+  <div
+    onClick={() => onSelect(c)}
+    className={`p-3 rounded-xl cursor-pointer transition-all ${
+      isSelected ? 'bg-cyan-500/20 border border-cyan-500/40' : 'bg-slate-700/30 hover:bg-slate-700/50 border border-transparent'
+    }`}
+  >
+    <p className="font-medium text-white">{c.client_name || 'بدون اسم'}</p>
+    <p className="text-sm text-slate-400">{c.phone || c.national_id || '-'}</p>
+    <div className="flex gap-2 mt-2 flex-wrap">
+      <button onClick={(e) => { e.stopPropagation(); onDetails(c) }} className="px-2 py-1 rounded-lg bg-cyan-600/50 hover:bg-cyan-600/70 text-cyan-200 text-xs font-medium">تفاصيل</button>
+      <button onClick={(e) => { e.stopPropagation(); onPrint(c) }} className="px-2 py-1 rounded-lg bg-slate-500/50 hover:bg-slate-500/70 text-slate-200 text-xs font-medium">اطبع</button>
+      <button onClick={(e) => { e.stopPropagation(); onDelete(c) }} className="px-2 py-1 rounded-lg bg-red-600/50 hover:bg-red-600/70 text-red-200 text-xs font-medium">حذف</button>
+    </div>
+  </div>
+))
+CustomerRow.displayName = 'CustomerRow'
+
+const generateUUID = () => {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0
+    const v = c === 'x' ? r : (r & 0x3) | 0x8
+    return v.toString(16)
+  })
+}
+
+const initialFormData = {
+  client_name: '',
+  national_id: '',
+  phone: '',
+  email: '',
+  job: '',
+  address: '',
+  neighborhood: '',
+  region: '',
+  area1: '',
+  area2: '',
+  professional_license: '',
+  general_syndicate_registration: '',
+  branch_syndicate: '',
+  branch_syndicate_registration: '',
+  client_classification: '',
+  graduation_year: '',
+  appointment_position: '',
+  manager_record_before: false,
+  tasaheel_client: false,
+  intrusion_committee: false,
+  notes: '',
+  total_amount: 0,
+  paid_amount: 0,
+}
+
+const CustomersList = () => {
+  const { logout } = useAuth()
+  const [customers, setCustomers] = useState([])
+  const [formData, setFormData] = useState(initialFormData)
+  const [selectedCustomer, setSelectedCustomer] = useState(null)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchByName, setSearchByName] = useState(false)
+  const [branchFilter, setBranchFilter] = useState(null)
+  const [loading, setLoading] = useState(false)
+  const [fetching, setFetching] = useState(true)
+  const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
+  const [showDetailsModal, setShowDetailsModal] = useState(false)
+  const [detailsCustomer, setDetailsCustomer] = useState(null)
+  const [paymentHistory, setPaymentHistory] = useState([])
+  const [showAccountsModal, setShowAccountsModal] = useState(false)
+  const [accountsList, setAccountsList] = useState([])
+  const [accountsTotal, setAccountsTotal] = useState(0)
+  const [showTotalModal, setShowTotalModal] = useState(false)
+  const [allCustomersTotal, setAllCustomersTotal] = useState([])
+  const [importing, setImporting] = useState(false)
+  const fileInputRef = useRef(null)
+  const [confirmOpen, setConfirmOpen] = useState(false)
+  const [confirmMessage, setConfirmMessage] = useState('')
+  const [confirmAction, setConfirmAction] = useState(null)
+  const [sortOrder, setSortOrder] = useState('newest_first') // newest_first | oldest_first
+  const [hasSearched, setHasSearched] = useState(false)
+  const [page, setPage] = useState(0)
+  const [totalCount, setTotalCount] = useState(0)
+  const PAGE_SIZE = 100
+
+  const sortedCustomers = useMemo(() => {
+    const dateKey = (c) => (c.updated_at || c.created_at || c.id || '').toString()
+    const sorted = [...customers].sort((a, b) => dateKey(b).localeCompare(dateKey(a)))
+    return sortOrder === 'oldest_first' ? sorted.reverse() : sorted
+  }, [customers, sortOrder])
+
+  const showConfirm = (message, action) => {
+    setConfirmMessage(message)
+    setConfirmAction(() => action)
+    setConfirmOpen(true)
+  }
+
+  const fetchCustomers = async (opts = {}) => {
+    const q = opts.searchQuery !== undefined ? opts.searchQuery : searchQuery
+    const byName = opts.searchByName !== undefined ? opts.searchByName : searchByName
+    const branch = opts.branchFilter !== undefined ? opts.branchFilter : branchFilter
+    const pageNum = opts.page !== undefined ? opts.page : page
+    const offset = pageNum * PAGE_SIZE
+    try {
+      setFetching(true)
+      setHasSearched(true)
+      const result = await dataApi.getCustomers(q, byName, branch, { limit: PAGE_SIZE, offset, paginated: true })
+      const items = result?.items || []
+      setCustomers(items)
+      setTotalCount(result?.total ?? 0)
+      setPage(pageNum)
+      setError('')
+    } catch (err) {
+      if (err?.response?.status === 401) {
+        logout()
+        setError('انتهت الجلسة. يرجى تسجيل الدخول مرة أخرى')
+      } else if (err?.message === 'Network Error' || err?.code === 'ERR_NETWORK') {
+        setError('لا يمكن الاتصال بالخادم. تأكد من تشغيل الباكند ثم أعد تحميل الصفحة')
+      } else {
+        setError(err?.response?.data?.error || 'فشل في جلب قائمة العملاء')
+      }
+      setCustomers([])
+    } finally {
+      setFetching(false)
+    }
+  }
+
+  useEffect(() => {
+    setCustomers([])
+    setHasSearched(false)
+    setPage(0)
+  }, [branchFilter])
+
+  useEffect(() => {
+    if (selectedCustomer) {
+      setFormData({
+        client_name: selectedCustomer.client_name || '',
+        national_id: selectedCustomer.national_id || '',
+        phone: selectedCustomer.phone || '',
+        email: selectedCustomer.email || '',
+        job: selectedCustomer.job || '',
+        address: selectedCustomer.address || '',
+        neighborhood: selectedCustomer.neighborhood || '',
+        region: selectedCustomer.region || '',
+        area1: selectedCustomer.area1 || '',
+        area2: selectedCustomer.area2 || '',
+        professional_license: selectedCustomer.professional_license || '',
+        general_syndicate_registration: selectedCustomer.general_syndicate_registration || '',
+        branch_syndicate: selectedCustomer.branch_syndicate || '',
+        branch_syndicate_registration: selectedCustomer.branch_syndicate_registration || '',
+        client_classification: selectedCustomer.client_classification || '',
+        graduation_year: selectedCustomer.graduation_year || '',
+        appointment_position: selectedCustomer.appointment_position || '',
+        manager_record_before: selectedCustomer.manager_record_before || false,
+        tasaheel_client: selectedCustomer.tasaheel_client || false,
+        intrusion_committee: selectedCustomer.intrusion_committee || false,
+        notes: selectedCustomer.notes || '',
+        total_amount: selectedCustomer.total_amount || 0,
+        paid_amount: selectedCustomer.paid_amount || 0,
+      })
+    } else {
+      setFormData(initialFormData)
+    }
+  }, [selectedCustomer])
+
+  const handleSearch = () => {
+    setPage(0)
+    fetchCustomers({ page: 0 })
+  }
+
+  const validateRequired = () => {
+    if (!(formData.client_name || '').trim()) {
+      setError('اسم العميل مطلوب')
+      return false
+    }
+    if (!(formData.phone || '').trim()) {
+      setError('تليفون العميل مطلوب')
+      return false
+    }
+    return true
+  }
+
+  const handleRegister = async (e) => {
+    e.preventDefault()
+    setError('')
+    setSuccess('')
+    if (!validateRequired()) return
+    setLoading(true)
+
+    try {
+      const customerData = {
+        id: generateUUID(),
+        client_name: (formData.client_name || '').trim(),
+        national_id: (formData.national_id || '').trim(),
+        phone: (formData.phone || '').trim(),
+        email: (formData.email || '').trim(),
+        job: (formData.job || '').trim(),
+        address: (formData.address || '').trim(),
+        neighborhood: (formData.neighborhood || '').trim(),
+        region: (formData.region || '').trim(),
+        area1: (formData.area1 || '').trim(),
+        area2: (formData.area2 || '').trim(),
+        professional_license: (formData.professional_license || '').trim(),
+        general_syndicate_registration: (formData.general_syndicate_registration || '').trim(),
+        branch_syndicate: (formData.branch_syndicate || '').trim(),
+        branch_syndicate_registration: (formData.branch_syndicate_registration || '').trim(),
+        client_classification: (formData.client_classification || '').trim(),
+        graduation_year: (formData.graduation_year || '').trim(),
+        appointment_position: (formData.appointment_position || '').trim(),
+        manager_record_before: !!formData.manager_record_before,
+        tasaheel_client: !!formData.tasaheel_client,
+        intrusion_committee: !!formData.intrusion_committee,
+        notes: (formData.notes || '').trim(),
+        total_amount: parseFloat(formData.total_amount) || 0,
+        paid_amount: parseFloat(formData.paid_amount) || 0,
+      }
+
+      const result = await dataApi.createCustomer(customerData)
+      if (result?.success) {
+        setSuccess('تم تسجيل العميل بنجاح')
+        setFormData(initialFormData)
+        setSelectedCustomer(null)
+        if (hasSearched) fetchCustomers()
+      } else {
+        setError(result?.error || 'فشل في التسجيل')
+      }
+    } catch (err) {
+      const msg = err?.response?.data?.error || err?.message || 'فشل في تسجيل العميل'
+      setError(msg)
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const SKIP_HEADERS = new Set(['id', 'whatsapp', 'mobile', 'facebook', 'email'].map((h) => h.toLowerCase().trim()))
+  const HEADER_MAP = {
+    'الاسم': 'client_name',
+    'اسم العميل': 'client_name',
+    'اسم': 'client_name',
+    'name': 'client_name',
+    'رقم قومي': 'national_id',
+    'الرقم القومي': 'national_id',
+    'قومي': 'national_id',
+    'national_id': 'national_id',
+    'تليفون': 'phone',
+    'تلفون': 'phone',
+    'هاتف': 'phone',
+    'موبايل': 'phone',
+    'phone': 'phone',
+    'telephone': 'phone',
+    'بريد': 'email',
+    'وظيفة': 'job',
+    'عنوان': 'address',
+    'address': 'address',
+    'حي': 'neighborhood',
+    'neighborhood': 'neighborhood',
+    'المحافظة': 'region',
+    'محافظة': 'region',
+    'region': 'region',
+    'area1': 'area1',
+    'area2': 'area2',
+    'منطقة 1': 'area1',
+    'منطقة 2': 'area2',
+    'تصنيف': 'client_classification',
+    'سنة تخرج': 'graduation_year',
+    'ترخيص مزاولة': 'professional_license',
+    'قيد نقابة عامة': 'general_syndicate_registration',
+    'قيد نقابة فرعي': 'branch_syndicate_registration',
+    'موقف تكليف': 'appointment_position',
+    'إجمالي': 'total_amount',
+    'مدفوع': 'paid_amount',
+    'ملاحظات': 'notes',
+  }
+
+  const DEFAULT_INDEX_MAP = { 0: 'client_name', 1: 'phone', 2: 'national_id', 3: 'email', 4: 'address', 5: 'notes' }
+  const rowToCustomer = (row, headers) => {
+    const c = { ...initialFormData, id: generateUUID(), payments: [] }
+    headers.forEach((h, i) => {
+      const hStr = String(h || '').trim().toLowerCase()
+      if (SKIP_HEADERS.has(hStr)) return
+      let key = HEADER_MAP[hStr] || HEADER_MAP[Object.keys(HEADER_MAP).find((k) => hStr.includes(k))]
+      if (!key && DEFAULT_INDEX_MAP[i]) key = DEFAULT_INDEX_MAP[i]
+      if (key && row[i] !== undefined && row[i] !== null) {
+        const raw = String(row[i]).trim()
+        if (raw === '' || raw === '\\N') return
+        if (key === 'total_amount' || key === 'paid_amount') c[key] = parseFloat(String(raw).replace(/,/g, '')) || 0
+        else c[key] = raw
+      }
+    })
+    return c
+  }
+
+  const handleImportExcel = async (e) => {
+    const file = e?.target?.files?.[0]
+    if (!file) return
+    const name = (file.name || '').toLowerCase()
+    const isXlsx = name.endsWith('.xlsx') || name.endsWith('.xls')
+    const isCsv = name.endsWith('.csv')
+    if (!isXlsx && !isCsv) {
+      setError('يرجى اختيار ملف Excel (.xlsx) أو CSV')
+      return
+    }
+    setImporting(true)
+    setError('')
+    setSuccess('')
+    try {
+      let rows = []
+      if (isXlsx && typeof window.XLSX !== 'undefined') {
+        const buf = await new Promise((resolve, reject) => {
+          const r = new FileReader()
+          r.onload = () => resolve(r.result)
+          r.onerror = reject
+          r.readAsArrayBuffer(file)
+        })
+        const wb = window.XLSX.read(buf, { type: 'array' })
+        const ws = wb.Sheets[wb.SheetNames[0]]
+        rows = window.XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' })
+      } else if (isCsv) {
+        const text = await new Promise((resolve, reject) => {
+          const r = new FileReader()
+          r.onload = () => resolve(r.result)
+          r.onerror = reject
+          r.readAsText(file, 'UTF-8')
+        })
+        const lines = String(text).split(/\r?\n/).filter((l) => l.trim())
+        if (lines.length < 2) throw new Error('الملف فارغ أو غير صالح')
+        rows = lines.map((line) => {
+          const out = []
+          let cur = ''
+          let inQ = false
+          for (let i = 0; i < line.length; i++) {
+            const ch = line[i]
+            if (ch === '"') inQ = !inQ
+            else if ((ch === ',' || ch === ';' || ch === '\t') && !inQ) {
+              out.push(cur.replace(/^"|"$/g, '').trim())
+              cur = ''
+            } else cur += ch
+          }
+          out.push(cur.replace(/^"|"$/g, '').trim())
+          return out
+        })
+      } else {
+        setError('للاستيراد من Excel حمّل الصفحة مع الاتصال بالإنترنت أولاً')
+        setImporting(false)
+        return
+      }
+      if (rows.length < 2) throw new Error('لا توجد بيانات في الملف')
+      const headers = rows[0].map((h) => String(h || '').trim())
+      const dataRows = rows.slice(1).filter((r) => Array.isArray(r) && r.some((c) => c !== '' && c != null))
+      const DB_COLUMNS = ['id', 'client_name', 'national_id', 'phone', 'email', 'job', 'address', 'neighborhood',
+        'region', 'area1', 'area2',
+        'professional_license', 'general_syndicate_registration', 'branch_syndicate', 'branch_syndicate_registration',
+        'client_classification', 'graduation_year', 'appointment_position', 'manager_record_before', 'tasaheel_client',
+        'intrusion_committee', 'notes', 'total_amount', 'paid_amount']
+      const toDbCustomer = (c) => {
+        const out = {}
+        DB_COLUMNS.forEach((k) => { if (c[k] !== undefined && c[k] !== null) out[k] = c[k] })
+        return out
+      }
+      let saved = 0
+      let failed = 0
+      let lastError = ''
+      let skipped = 0
+      for (const row of dataRows) {
+        const customer = rowToCustomer(row, headers)
+        if (!(customer.client_name || '').trim() && !(customer.phone || '').trim()) { skipped++; continue }
+          const dbData = toDbCustomer(customer)
+        if (!dbData.client_name && !dbData.phone) { skipped++; continue }
+        const result = await dataApi.createCustomer(dbData)
+        if (result?.success) saved++
+        else { failed++; lastError = result?.error || '' }
+      }
+      if (hasSearched) fetchCustomers()
+      const all = await fetchAllCustomersForExport()
+      setAllCustomersTotal(all)
+      if (saved === 0 && failed === 0 && (skipped > 0 || dataRows.length > 0)) {
+        setError(`لم يُستورد أي عميل. تأكد أن الملف يحتوي على عمود "الاسم" أو "التليفون" في الصف الأول.${skipped ? ` تم تخطي ${skipped} صف.` : ''}`)
+      } else if (saved === 0 && failed > 0) {
+        setError(`فشل الاستيراد: ${lastError || `فشل ${failed} سجل`}`)
+      } else {
+        setSuccess(`تم استيراد ${saved} عميل بنجاح${failed ? ` (فشل ${failed}${lastError ? `: ${lastError}` : ''})` : ''}`)
+      }
+      if (fileInputRef.current) fileInputRef.current.value = ''
+    } catch (err) {
+      setError(err?.message || 'فشل في استيراد الملف')
+    } finally {
+      setImporting(false)
+    }
+  }
+
+  const fetchAllCustomersForExport = async () => {
+    try {
+      const all = []
+      const chunk = 2000
+      let offset = 0
+      let hasMore = true
+      while (hasMore) {
+        const res = await dataApi.getCustomers('', false, branchFilter, { limit: chunk, offset, paginated: true })
+        const items = res?.items || []
+        all.push(...items)
+        hasMore = items.length === chunk && (offset + chunk) < (res?.total ?? 0)
+        offset += chunk
+      }
+      return all
+    } catch {
+      return []
+    }
+  }
+
+  const handleDelete = (customer) => {
+    const c = customer || selectedCustomer
+    if (!c) return
+    showConfirm(`هل أنت متأكد من حذف العميل "${c.client_name || 'بدون اسم'}"؟`, async () => {
+      setError('')
+      setSuccess('')
+      setLoading(true)
+      try {
+        const result = await dataApi.deleteCustomer(c.id)
+        if (result?.success) {
+          setSuccess('تم حذف العميل بنجاح')
+          setFormData(initialFormData)
+          setSelectedCustomer(null)
+          fetchCustomers()
+        } else {
+          setError(result?.error || 'فشل في الحذف')
+        }
+      } catch (err) {
+        setError('فشل في حذف العميل')
+      } finally {
+        setLoading(false)
+      }
+    })
+  }
+
+  const handleUpdate = async (e) => {
+    e.preventDefault()
+    if (!selectedCustomer) return
+    setError('')
+    setSuccess('')
+    if (!validateRequired()) return
+    setLoading(true)
+    try {
+      const result = await dataApi.updateCustomer(selectedCustomer.id, formData)
+      if (result?.success) {
+        setSuccess('تم تحديث البيانات بنجاح')
+        setFormData(initialFormData)
+        setSelectedCustomer(null)
+        fetchCustomers()
+      } else {
+        setError(result?.error || 'فشل في التحديث')
+      }
+    } catch (err) {
+      setError('فشل في التحديث')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleChange = (e) => {
+    const { name, value, type, checked } = e.target
+    setFormData((prev) => ({
+      ...prev,
+      [name]: type === 'checkbox' ? checked : type === 'number' ? (value === '' ? 0 : parseFloat(value)) : value,
+    }))
+  }
+
+  const openDetailsModal = async (customer) => {
+    setDetailsCustomer(customer)
+    const payments = await dataApi.getCustomerPayments(customer.id)
+    if (payments) {
+      setPaymentHistory(payments || [])
+    } else {
+      setPaymentHistory(customer.payments || [])
+    }
+    setShowDetailsModal(true)
+  }
+
+  const printCustomerDetails = async (customer) => {
+    let payList = await dataApi.getCustomerPayments(customer.id) || []
+    if (!payList?.length) payList = customer.payments || []
+    const c = customer
+    const payRows = payList.map((p) => `<tr><td>${parseFloat(p.amount).toFixed(2)}</td><td>${(p.details || '-').replace(/</g, '&lt;')}</td><td>${new Date(p.payment_date || p.paymentDate).toLocaleString('ar-SA')}</td></tr>`).join('')
+    const html = `<!DOCTYPE html><html dir="rtl"><head><meta charset="utf-8"><title>تفاصيل العميل - ${(c.client_name || '').replace(/</g, '&lt;')}</title>
+<style>body{font-family:Arial;padding:24px;direction:rtl}h2{margin-bottom:16px}table{width:100%;border-collapse:collapse;margin:12px 0}.row{margin:8px 0}.l{color:#666;width:140px;display:inline-block}.t{font-weight:bold;margin-bottom:12px}table td,table th{border:1px solid #ccc;padding:8px}th{background:#f0f0f0}</style></head><body>
+<h2>تفاصيل العميل: ${(c.client_name || '-').replace(/</g, '&lt;')}</h2>
+<div class="row"><span class="l">اسم العميل:</span>${(c.client_name || '-').replace(/</g, '&lt;')}</div>
+<div class="row"><span class="l">رقم قومي:</span>${(c.national_id || '-').replace(/</g, '&lt;')}</div>
+<div class="row"><span class="l">تليفون:</span>${(c.phone || '-').replace(/</g, '&lt;')}</div>
+<div class="row"><span class="l">بريد:</span>${(c.email || '-').replace(/</g, '&lt;')}</div>
+<div class="row"><span class="l">وظيفة:</span>${(c.job || '-').replace(/</g, '&lt;')}</div>
+<div class="row"><span class="l">عنوان:</span>${(c.address || '-').replace(/</g, '&lt;')}</div>
+<div class="row"><span class="l">إجمالي المبلغ:</span>${parseFloat(c.total_amount || 0).toFixed(2)} جنيه</div>
+<div class="row"><span class="l">المدفوع:</span>${parseFloat(c.paid_amount || 0).toFixed(2)} جنيه</div>
+<div class="row"><span class="l">المتبقى:</span>${getRemainingAmount(c).toFixed(2)} جنيه</div>
+<h3 class="t">سجل المدفوعات</h3>
+<table><tr><th>المبلغ</th><th>التفاصيل</th><th>التاريخ</th></tr>${payRows || '<tr><td colspan="3">لا توجد مدفوعات</td></tr>'}</table>
+</body></html>`
+    const w = window.open('', '_blank')
+    w.document.write(html)
+    w.document.close()
+    w.print()
+    w.close()
+  }
+
+  const openAccountsModal = async () => {
+    const all = await fetchAllCustomersForExport()
+    const withBalance = all.filter((c) => getRemainingAmount(c) > 0)
+    const total = withBalance.reduce((sum, c) => sum + getRemainingAmount(c), 0)
+    setAccountsList(withBalance)
+    setAccountsTotal(total)
+    setShowAccountsModal(true)
+  }
+
+  const openTotalModal = async () => {
+    const all = await fetchAllCustomersForExport()
+    setAllCustomersTotal(all)
+    setShowTotalModal(true)
+  }
+
+  const getRemainingAmount = (c) => {
+    const total = parseFloat(c.total_amount) || 0
+    const paid = parseFloat(c.paid_amount) || 0
+    return total - paid
+  }
+
+  const isFullyPaid = (c) => getRemainingAmount(c) <= 0
+
+  const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE))
+  const fromItem = totalCount === 0 ? 0 : page * PAGE_SIZE + 1
+  const toItem = Math.min((page + 1) * PAGE_SIZE, totalCount)
+
+  return (
+    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900">
+      {/* Header */}
+      <div className="bg-blue-900/80 border-b border-white/10 py-4 px-6">
+        <div className="max-w-7xl mx-auto flex items-center justify-between">
+          <div className="flex items-center gap-4">
+            <LogoImg className="h-16 w-auto object-contain" alt="تساهيل" />
+            <div>
+              <h1 className="text-2xl font-bold text-white">شاشة العملاء</h1>
+              <p className="text-slate-400 text-sm">للصيدليات ومخازن الأدوية</p>
+            </div>
+          </div>
+          <LogoImg className="h-16 w-auto object-contain" alt="تساهيل" />
+        </div>
+      </div>
+
+      <div className="max-w-7xl mx-auto p-6">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+          {/* Left Panel - Search & List */}
+          <div className="lg:col-span-1 space-y-4">
+            <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-4">
+              <p className="text-slate-400 text-xs mb-3">ابحث بالاسم، التليفون، الرقم القومي، البريد، العنوان، أو المهنة</p>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:flex-wrap">
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && handleSearch()}
+                  placeholder="نص البحث..."
+                  className="flex-1 min-w-[180px] px-4 py-2.5 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500 text-sm"
+                />
+                <div className="flex items-center gap-2 flex-wrap">
+                  <BranchFilter value={branchFilter} onChange={setBranchFilter} inline className="shrink-0" />
+                  <button
+                    type="button"
+                    onClick={handleSearch}
+                    className="px-4 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-medium text-sm shrink-0"
+                  >
+                    بحث
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setPage(0); fetchCustomers({ searchQuery: '', searchByName: false, page: 0 }) }}
+                    className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm shrink-0 font-medium"
+                  >
+                    عرض الكل
+                  </button>
+                </div>
+              </div>
+              <div className="mt-2">
+                <select value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} className="w-full border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2 text-sm">
+                  <option value="newest_first">من الأحدث للأقدم</option>
+                  <option value="oldest_first">من الأقدم للأحدث</option>
+                </select>
+              </div>
+            </div>
+            <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-4 min-h-[400px] max-h-[500px] overflow-y-auto">
+              {fetching ? (
+                <div className="text-center py-12 text-slate-400">جاري التحميل...</div>
+              ) : !hasSearched ? (
+                <div className="text-center py-12 text-slate-500">
+                  <p className="mb-2">لا يتم تحميل العملاء تلقائياً</p>
+                  <p className="text-sm">ابحث عن عميل معيّن أو اضغط &quot;عرض الكل&quot; لرؤية القائمة</p>
+                </div>
+              ) : sortedCustomers.length === 0 ? (
+                <div className="text-center py-12 text-slate-500">لا توجد نتائج</div>
+              ) : (
+                <div className="space-y-2">
+                  {sortedCustomers.map((c) => (
+                    <CustomerRow
+                      key={c.id}
+                      c={c}
+                      isSelected={selectedCustomer?.id === c.id}
+                      onSelect={setSelectedCustomer}
+                      onDetails={openDetailsModal}
+                      onPrint={printCustomerDetails}
+                      onDelete={handleDelete}
+                    />
+                  ))}
+                </div>
+              )}
+              {hasSearched && totalCount > PAGE_SIZE && (
+                <div className="flex items-center justify-between gap-2 pt-3 mt-3 border-t border-white/10">
+                  <span className="text-slate-400 text-xs">
+                    {fromItem}-{toItem} من {totalCount}
+                  </span>
+                  <div className="flex gap-1">
+                    <button
+                      type="button"
+                      onClick={() => { setPage((p) => Math.max(0, p - 1)); fetchCustomers({ page: Math.max(0, page - 1) }) }}
+                      disabled={page === 0 || fetching}
+                      className="px-2 py-1 rounded-lg bg-slate-600 hover:bg-slate-500 disabled:opacity-50 text-white text-xs"
+                    >
+                      السابق
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setPage((p) => p + 1); fetchCustomers({ page: page + 1 }) }}
+                      disabled={page >= totalPages - 1 || fetching}
+                      className="px-2 py-1 rounded-lg bg-slate-600 hover:bg-slate-500 disabled:opacity-50 text-white text-xs"
+                    >
+                      التالي
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                onClick={openAccountsModal}
+                className="flex-1 py-2 rounded-xl bg-amber-600/70 hover:bg-amber-600 text-amber-200 text-sm font-medium"
+              >
+                الحسابات
+              </button>
+              <button
+                onClick={openTotalModal}
+                className="flex-1 py-2 rounded-xl bg-cyan-600/70 hover:bg-cyan-600 text-cyan-200 text-sm font-medium"
+              >
+                إجمالي العملاء
+              </button>
+            </div>
+          </div>
+
+          {/* Right Panel - Form */}
+          <div className="lg:col-span-2">
+            <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-6">
+              {error && (
+                <div className="mb-4 p-3 rounded-xl bg-red-500/20 border border-red-500/30 text-red-200 text-sm">
+                  {error}
+                </div>
+              )}
+              {success && (
+                <div className="mb-4 p-3 rounded-xl bg-green-500/20 border border-green-500/30 text-green-200 text-sm">
+                  {success}
+                </div>
+              )}
+
+              <form onSubmit={selectedCustomer ? handleUpdate : handleRegister} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div>
+                  <label className="block text-sm font-medium text-slate-400 mb-1">اسم العميل<span className="text-red-500 text-xs mr-0.5">*</span></label>
+                  <input name="client_name" value={formData.client_name} onChange={handleChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white placeholder-slate-500" placeholder="أدخل اسم العميل" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-400 mb-1">رقم قومي</label>
+                  <input name="national_id" value={formData.national_id} onChange={handleChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-400 mb-1">تليفون العميل<span className="text-red-500 text-xs mr-0.5">*</span></label>
+                  <input name="phone" value={formData.phone} onChange={handleChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white placeholder-slate-500" placeholder="أدخل رقم التليفون" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني</label>
+                  <input name="email" type="email" value={formData.email} onChange={handleChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-400 mb-1">وظيفة العميل</label>
+                  <input name="job" value={formData.job} onChange={handleChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-400 mb-1">تصنيف العميل</label>
+                  <input name="client_classification" value={formData.client_classification} onChange={handleChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-400 mb-1">عنوان العميل</label>
+                  <input name="address" value={formData.address} onChange={handleChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-400 mb-1">المحافظة</label>
+                  <input name="region" value={formData.region} onChange={handleChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="مثال: الإسكندرية" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-400 mb-1">المنطقة 1</label>
+                  <input name="area1" value={formData.area1} onChange={handleChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-400 mb-1">المنطقة 2</label>
+                  <input name="area2" value={formData.area2} onChange={handleChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-400 mb-1">سنة التخرج</label>
+                  <input name="graduation_year" value={formData.graduation_year} onChange={handleChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                </div>
+                <div>
+                  <NeighborhoodSelect name="neighborhood" value={formData.neighborhood} onChange={handleChange} />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-400 mb-1">قيد نقابة فرعي</label>
+                  <input name="branch_syndicate_registration" value={formData.branch_syndicate_registration} onChange={handleChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-400 mb-1">ترخيص مزاولة مهنة</label>
+                  <input name="professional_license" value={formData.professional_license} onChange={handleChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-400 mb-1">قيد نقابة عامة</label>
+                  <input name="general_syndicate_registration" value={formData.general_syndicate_registration} onChange={handleChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-400 mb-1">الموقف من التكليف</label>
+                  <input name="appointment_position" value={formData.appointment_position} onChange={handleChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                </div>
+                <div className="flex flex-wrap items-end gap-6">
+                  <div>
+                    <label className="block text-sm font-medium text-slate-400 mb-1">سجل مدير من قبل ؟</label>
+                    <input name="manager_record_before" type="checkbox" checked={formData.manager_record_before} onChange={handleChange} className="mr-2" />
+                  </div>
+                  <div>
+                    <label className="block text-sm font-medium text-slate-400 mb-1">لجنة دخلاء</label>
+                    <input name="intrusion_committee" type="checkbox" checked={formData.intrusion_committee} onChange={handleChange} className="mr-2" />
+                  </div>
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-400 mb-1">النقابة الفرعية</label>
+                  <input name="branch_syndicate" value={formData.branch_syndicate} onChange={handleChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                </div>
+                <div>
+                  <label className="block text-sm font-medium text-slate-400 mb-1">عميل تساهيل</label>
+                  <input name="tasaheel_client" type="checkbox" checked={formData.tasaheel_client} onChange={handleChange} className="mr-2" />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
+                  <textarea name="notes" value={formData.notes} onChange={handleChange} rows={3} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                </div>
+                <div className="md:col-span-2">
+                  <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
+                    {loading ? 'جاري الحفظ...' : selectedCustomer ? 'حفظ التعديلات' : 'التسجيل'}
+                  </button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Details Modal */}
+      {showDetailsModal && detailsCustomer && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
+          <div className="bg-slate-800 rounded-2xl border border-white/10 p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto">
+            <h3 className="text-xl font-bold text-white mb-4">تفاصيل - {detailsCustomer.client_name}</h3>
+            <div id="details-print-area" className="space-y-4 text-sm">
+              <div className="grid grid-cols-2 gap-3 text-slate-300">
+                {[
+                  ['اسم العميل', detailsCustomer.client_name],
+                  ['رقم قومي', detailsCustomer.national_id],
+                  ['تليفون', detailsCustomer.phone],
+                  ['بريد إلكتروني', detailsCustomer.email],
+                  ['وظيفة', detailsCustomer.job],
+                  ['تصنيف العميل', detailsCustomer.client_classification],
+                  ['عنوان', detailsCustomer.address],
+                  ['الحي السكني', detailsCustomer.neighborhood],
+                  ['المحافظة', detailsCustomer.region],
+                  ['المنطقة 1', detailsCustomer.area1],
+                  ['المنطقة 2', detailsCustomer.area2],
+                  ['سنة التخرج', detailsCustomer.graduation_year],
+                  ['ترخيص مزاولة مهنة', detailsCustomer.professional_license],
+                  ['قيد نقابة عامة', detailsCustomer.general_syndicate_registration],
+                  ['قيد نقابة فرعي', detailsCustomer.branch_syndicate_registration],
+                  ['النقابة الفرعية', detailsCustomer.branch_syndicate],
+                  ['الموقف من التكليف', detailsCustomer.appointment_position],
+                  ['سجل مدير من قبل', detailsCustomer.manager_record_before ? 'نعم' : 'لا'],
+                  ['عميل تساهيل', detailsCustomer.tasaheel_client ? 'نعم' : 'لا'],
+                  ['لجنة دخلاء', detailsCustomer.intrusion_committee ? 'نعم' : 'لا'],
+                  ['ملاحظات', detailsCustomer.notes],
+                ].map(([label, val]) => (
+                  <div key={label}><span className="text-slate-500">{label}:</span> <span className="text-white">{val || '-'}</span></div>
+                ))}
+              </div>
+              <div className="border-t border-white/10 pt-4">
+                <div className="grid grid-cols-2 gap-2 mb-2">
+                  <div><span className="text-slate-500">إجمالي المبلغ:</span> <span className="text-white">{parseFloat(detailsCustomer.total_amount || 0).toFixed(2)} جنيه</span></div>
+                  <div><span className="text-slate-500">المبلغ المدفوع:</span> <span className="text-green-400">{parseFloat(detailsCustomer.paid_amount || 0).toFixed(2)} جنيه</span></div>
+                  <div><span className="text-slate-500">المبلغ المتبقى:</span> <span className={isFullyPaid(detailsCustomer) ? 'text-green-400' : 'text-amber-400'}>{getRemainingAmount(detailsCustomer).toFixed(2)} جنيه</span></div>
+                  <div><span className="text-slate-500">الحالة:</span> <span className={isFullyPaid(detailsCustomer) ? 'text-green-400 font-bold' : 'text-amber-400'}>{isFullyPaid(detailsCustomer) ? 'تم تحصيل المبلغ' : 'متبقى'}</span></div>
+                </div>
+                <h4 className="font-bold text-white mb-2">سجل المدفوعات</h4>
+                <div className="space-y-2">
+                  {paymentHistory.length === 0 ? (
+                    <p className="text-slate-500">لا توجد مدفوعات</p>
+                  ) : (
+                    paymentHistory.map((p, i) => (
+                      <div key={i} className="p-3 rounded-xl bg-slate-700/50 flex justify-between items-center">
+                        <div>
+                          <span className="text-cyan-300 font-medium">{parseFloat(p.amount).toFixed(2)} جنيه</span>
+                          {p.details && <p className="text-slate-400 text-xs mt-1">{p.details}</p>}
+                        </div>
+                        <span className="text-slate-400 text-sm">{new Date(p.payment_date || p.paymentDate).toLocaleString('ar-SA')}</span>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="flex gap-2 mt-4">
+              <button
+                onClick={() => {
+                  const c = detailsCustomer
+                  const payRows = paymentHistory.map((p) => `<tr><td>${parseFloat(p.amount).toFixed(2)}</td><td>${p.details || '-'}</td><td>${new Date(p.payment_date || p.paymentDate).toLocaleString('ar-SA')}</td></tr>`).join('')
+                  const html = `<!DOCTYPE html><html dir="rtl"><head><meta charset="utf-8"><title>تفاصيل العميل - ${c.client_name}</title>
+<style>body{font-family:Arial;padding:24px;direction:rtl}h2{margin-bottom:16px}table{width:100%;border-collapse:collapse;margin:12px 0}.row{margin:8px 0}.l{color:#666;width:140px;display:inline-block}.t{font-weight:bold;margin-bottom:12px}table td,table th{border:1px solid #ccc;padding:8px}th{background:#f0f0f0}</style></head><body>
+<h2>تفاصيل العميل: ${c.client_name || '-'}</h2>
+<div class="row"><span class="l">اسم العميل:</span>${c.client_name || '-'}</div>
+<div class="row"><span class="l">رقم قومي:</span>${c.national_id || '-'}</div>
+<div class="row"><span class="l">تليفون:</span>${c.phone || '-'}</div>
+<div class="row"><span class="l">بريد:</span>${c.email || '-'}</div>
+<div class="row"><span class="l">وظيفة:</span>${c.job || '-'}</div>
+<div class="row"><span class="l">عنوان:</span>${c.address || '-'}</div>
+<div class="row"><span class="l">تصنيف:</span>${c.client_classification || '-'}</div>
+<div class="row"><span class="l">إجمالي المبلغ:</span>${parseFloat(c.total_amount || 0).toFixed(2)} جنيه</div>
+<div class="row"><span class="l">المدفوع:</span>${parseFloat(c.paid_amount || 0).toFixed(2)} جنيه</div>
+<div class="row"><span class="l">المتبقى:</span>${getRemainingAmount(c).toFixed(2)} جنيه</div>
+<h3 class="t">سجل المدفوعات</h3>
+<table><tr><th>المبلغ</th><th>التفاصيل</th><th>التاريخ</th></tr>${payRows || '<tr><td colspan="3">لا توجد مدفوعات</td></tr>'}</table>
+</body></html>`
+                  const w = window.open('', '_blank')
+                  w.document.write(html)
+                  w.document.close()
+                  w.print()
+                  w.close()
+                }}
+                className="flex-1 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-medium"
+              >
+                اطبع
+              </button>
+              <button onClick={() => setShowDetailsModal(false)} className="flex-1 py-2 rounded-xl bg-slate-600 hover:bg-slate-500 text-white">
+                إغلاق
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Accounts Modal - العملاء الذين عليهم دفعة متبقية */}
+      {showAccountsModal && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
+          <div className="bg-slate-800 rounded-2xl border border-white/10 p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto">
+            <h3 className="text-xl font-bold text-white mb-4">الحسابات - العملاء الذين عليهم دفعة متبقية</h3>
+            <div className="rounded-xl bg-amber-500/20 border border-amber-500/40 p-4 mb-4">
+              <p className="text-slate-400 text-sm">إجمالي المبالغ المتبقية للتحصيل</p>
+              <p className="text-2xl font-bold text-amber-300 mt-1">{accountsTotal.toFixed(2)} جنيه</p>
+            </div>
+            <div className="space-y-2 max-h-[50vh] overflow-y-auto">
+              {accountsList.length === 0 ? (
+                <p className="text-slate-500 text-center py-6">لا يوجد عملاء عليهم دفعة متبقية</p>
+              ) : (
+                accountsList.map((c) => (
+                  <div key={c.id} className="p-3 rounded-xl bg-slate-700/50 flex justify-between items-center gap-2">
+                    <div className="flex-1">
+                      <p className="font-medium text-white">{c.client_name || 'بدون اسم'}</p>
+                      <p className="text-slate-400 text-xs">{c.phone || c.national_id || '-'}</p>
+                    </div>
+                    <span className="text-amber-400 font-bold">{getRemainingAmount(c).toFixed(2)} جنيه</span>
+                  </div>
+                ))
+              )}
+            </div>
+            <button onClick={() => setShowAccountsModal(false)} className="mt-4 w-full py-2 rounded-xl bg-slate-600 hover:bg-slate-500 text-white">
+              إغلاق
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* إجمالي العملاء - عدد كل العملاء وكل البيانات */}
+      {showTotalModal && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
+          <div className="bg-slate-800 rounded-2xl border border-white/10 p-6 max-w-4xl w-full max-h-[90vh] overflow-y-auto">
+            <h3 className="text-xl font-bold text-white mb-4">إجمالي العملاء</h3>
+            <div className="space-y-2 mb-4">
+              <div className="flex gap-2 items-center">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept=".csv,.xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel,text/csv,*/*"
+                  className="hidden"
+                  onChange={handleImportExcel}
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={importing}
+                  className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-medium text-sm"
+                >
+                  {importing ? 'جاري الاستيراد...' : 'إضافة بيانات'}
+                </button>
+                <p className="text-slate-500 text-xs">اختر ملف Excel (.xlsx) - تُضاف كل البيانات وتُخزن في قاعدة البيانات</p>
+              </div>
+            </div>
+            <div className="rounded-xl bg-cyan-500/20 border border-cyan-500/40 p-4 mb-4">
+              <p className="font-bold text-cyan-300 text-xl">عدد كل العملاء: {allCustomersTotal.length}</p>
+              <p className="text-slate-400 text-sm mt-1">كل البيانات المسجلة في الفورم</p>
+            </div>
+            <div id="total-print-area" className="overflow-x-auto max-h-[50vh] overflow-y-auto">
+              {allCustomersTotal.length === 0 ? (
+                <p className="text-slate-500 text-center py-6">لا يوجد عملاء</p>
+              ) : (
+                <div className="space-y-3">
+                  {allCustomersTotal.map((c, idx) => (
+                    <div key={c.id} className="p-4 rounded-xl bg-slate-700/50 border border-slate-600/50 text-sm">
+                      <p className="font-bold text-cyan-300 mb-2">#{idx + 1} - {c.client_name || 'بدون اسم'}</p>
+                      <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-slate-300">
+                        {[
+                          ['رقم قومي', c.national_id], ['تليفون', c.phone], ['بريد', c.email], ['وظيفة', c.job],
+                          ['عنوان', c.address], ['حي', c.neighborhood], ['تصنيف', c.client_classification],
+                          ['سنة تخرج', c.graduation_year], ['ترخيص مزاولة', c.professional_license],
+                          ['قيد نقابة عامة', c.general_syndicate_registration], ['قيد نقابة فرعي', c.branch_syndicate_registration],
+                          ['إجمالي', parseFloat(c.total_amount || 0).toFixed(2)], ['مدفوع', parseFloat(c.paid_amount || 0).toFixed(2)],
+                          ['ملاحظات', (c.notes || '').slice(0, 50)],
+                        ].map(([l, v]) => (
+                          <div key={l}><span className="text-slate-500">{l}:</span> {v || '-'}</div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div className="flex gap-2 mt-4">
+              <button
+                onClick={() => {
+                  const c = allCustomersTotal
+                  const rows = c.map((cust, i) => `
+                    <tr><td>${i + 1}</td><td>${(cust.client_name || '-').replace(/</g, '&lt;')}</td><td>${(cust.national_id || '-').replace(/</g, '&lt;')}</td>
+                    <td>${(cust.phone || '-').replace(/</g, '&lt;')}</td><td>${(cust.email || '-').replace(/</g, '&lt;')}</td><td>${(cust.job || '-').replace(/</g, '&lt;')}</td>
+                    <td>${(cust.address || '-').replace(/</g, '&lt;')}</td><td>${cust.total_amount || 0}</td><td>${cust.paid_amount || 0}</td></tr>`).join('')
+                  const html = `<!DOCTYPE html><html dir="rtl"><head><meta charset="utf-8"><title>إجمالي العملاء</title>
+<style>body{font-family:Arial;padding:20px;direction:rtl}table{width:100%;border-collapse:collapse}td,th{border:1px solid #ccc;padding:8px}th{background:#f0f0f0}</style></head>
+<body><h2>إجمالي العملاء - العدد: ${c.length}</h2>
+<table><tr><th>#</th><th>الاسم</th><th>رقم قومي</th><th>تليفون</th><th>بريد</th><th>وظيفة</th><th>عنوان</th><th>إجمالي</th><th>مدفوع</th></tr>${rows}</table></body></html>`
+                  const w = window.open('', '_blank')
+                  w.document.write(html)
+                  w.document.close()
+                  w.print()
+                  w.close()
+                }}
+                className="flex-1 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-medium"
+              >
+                اطبع
+              </button>
+              <button
+                onClick={() => {
+                  const c = allCustomersTotal
+                  const rows = c.map((cust, i) => `
+                    <tr><td>${i + 1}</td><td>${(cust.client_name || '-').replace(/</g, '&lt;')}</td><td>${(cust.national_id || '-').replace(/</g, '&lt;')}</td>
+                    <td>${(cust.phone || '-').replace(/</g, '&lt;')}</td><td>${(cust.email || '-').replace(/</g, '&lt;')}</td><td>${(cust.job || '-').replace(/</g, '&lt;')}</td>
+                    <td>${(cust.address || '-').replace(/</g, '&lt;')}</td><td>${cust.total_amount || 0}</td><td>${cust.paid_amount || 0}</td></tr>`).join('')
+                  const html = `<!DOCTYPE html><html dir="rtl"><head><meta charset="utf-8"><title>إجمالي العملاء</title>
+<style>body{font-family:Arial;padding:20px;direction:rtl}table{width:100%;border-collapse:collapse}td,th{border:1px solid #ccc;padding:8px}th{background:#f0f0f0}</style></head>
+<body><h2>إجمالي العملاء - العدد: ${c.length}</h2>
+<table><tr><th>#</th><th>الاسم</th><th>رقم قومي</th><th>تليفون</th><th>بريد</th><th>وظيفة</th><th>عنوان</th><th>إجمالي</th><th>مدفوع</th></tr>${rows}</table></body></html>`
+                  const w = window.open('', '_blank')
+                  w.document.write(html)
+                  w.document.close()
+                  w.print()
+                  w.close()
+                }}
+                className="flex-1 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-medium"
+              >
+                تصدير PDF
+              </button>
+              <button onClick={() => setShowTotalModal(false)} className="flex-1 py-2 rounded-xl bg-slate-600 hover:bg-slate-500 text-white">
+                إغلاق
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      <ConfirmDialog
+        open={confirmOpen}
+        message={confirmMessage}
+        onConfirm={() => { setConfirmOpen(false); if (confirmAction) confirmAction() }}
+        onCancel={() => setConfirmOpen(false)}
+      />
+    </div>
+  )
+}
+
+export default CustomersList

@@ -1,0 +1,3661 @@
+"""
+API views for core data - customers, establishments, pharmacy licenses.
+Uses the same PostgreSQL database as the Desktop app for real-time sync.
+"""
+import json
+import uuid
+from datetime import datetime, timedelta
+from django.utils import timezone
+from rest_framework import status
+from rest_framework.decorators import api_view, permission_classes
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from django.db import connection
+from django.db.models import Q, Sum
+
+from .models import Customer, CustomerPayment, Establishment, EstablishmentType, PharmacyLicense, PharmacyLicenseType, PharmacyMarketingSale, PreliminaryInspectionSale, LicensedWarehouseMarketing, PlaceWarehouseMarketing, ClinicMedicalCenterMarketing, PharmacistRegistration, EngineeringDrawingRequest, FacilitySearchRequest, MarketingOrder, Certificate, LegalConsultation, EmployeeAccountsProfile, EmployeeAttendanceLog, EmployeeCompensation, EmployeeHoliday, EmployeePayrollCycle, EmployeePayrollLine, TreasuryTransaction, PendingTreasuryRequest, FinanceRequestIndex, FinancePaymentTransaction, FinanceExpenseTransaction
+
+
+# ============ Customers ============
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def customer_list(request):
+    search = request.query_params.get('search', '').strip()
+    by_name = request.query_params.get('byName', 'false').lower() == 'true'
+    branch = request.query_params.get('branch', '').strip() or None
+    limitParam = request.query_params.get('limit', '150')
+    limit = min(max(int(limitParam or 150), 1), 100000)
+    offset = max(0, int(request.query_params.get('offset', 0) or 0))
+    qs = Customer.objects.all().order_by('-created_at')
+    if branch and branch in ('tagamoa', 'faisal'):
+        qs = qs.filter(branch=branch)
+    if search:
+        if by_name:
+            qs = qs.filter(client_name__icontains=search)
+        else:
+            qs = qs.filter(
+                Q(client_name__icontains=search) |
+                Q(national_id__icontains=search) |
+                Q(phone__icontains=search) |
+                Q(email__icontains=search) |
+                Q(address__icontains=search) |
+                Q(job__icontains=search) |
+                Q(neighborhood__icontains=search)
+            )
+    total = qs.count()
+    data = list(qs[offset:offset + limit].values())
+    for c in data:
+        c['paid_amount'] = float(c['paid_amount'] or 0)
+        c['total_amount'] = float(c['total_amount'] or 0)
+    return Response({'items': data, 'total': total})
+
+
+def _branch_from_data(data):
+    b = (data.get('branch') or '').strip() or None
+    return b if b in ('tagamoa', 'faisal') else None
+
+def _user_context_from_data(data):
+    return {
+        'branch': _branch_from_data(data),
+        'created_by_user_id': (data.get('created_by_user_id') or '').strip() or None,
+        'created_by_username': (data.get('created_by_username') or '').strip() or None,
+    }
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def customer_create(request):
+    data = dict(request.data)
+    data['id'] = data.get('id') or str(uuid.uuid4())
+    now = timezone.now()
+    data['created_at'] = now
+    data['updated_at'] = now
+    ctx = _user_context_from_data(data)
+    allowed = ['id', 'client_name', 'national_id', 'phone', 'email', 'job', 'address', 'neighborhood',
+               'region', 'area1', 'area2',
+               'professional_license', 'general_syndicate_registration', 'branch_syndicate', 'branch_syndicate_registration',
+               'client_classification', 'graduation_year', 'appointment_position', 'manager_record_before', 'tasaheel_client',
+               'intrusion_committee', 'notes', 'total_amount', 'paid_amount', 'created_at', 'updated_at']
+    row = {k: data[k] for k in allowed if k in data and data[k] is not None}
+    row['branch'] = ctx['branch']
+    row['created_by_user_id'] = ctx['created_by_user_id']
+    row['created_by_username'] = ctx['created_by_username']
+    # Ensure only model fields - avoid "30 values for 29 columns" from extra keys
+    model_fields = {f.name for f in Customer._meta.fields}
+    row = {k: v for k, v in row.items() if k in model_fields}
+    try:
+        Customer.objects.create(**row)
+        return Response({'success': True, 'id': row['id']}, status=status.HTTP_201_CREATED)
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['PUT', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def customer_update(request, pk):
+    data = dict(request.data)
+    allowed = ['client_name', 'national_id', 'phone', 'email', 'job', 'address', 'neighborhood',
+               'region', 'area1', 'area2',
+               'professional_license', 'general_syndicate_registration', 'branch_syndicate', 'branch_syndicate_registration',
+               'client_classification', 'graduation_year', 'appointment_position', 'manager_record_before', 'tasaheel_client',
+               'intrusion_committee', 'notes', 'total_amount', 'paid_amount']
+    updates = {k: data[k] for k in allowed if k in data}
+    if not updates:
+        return Response({'success': True})
+    updates['updated_at'] = timezone.now()
+    try:
+        Customer.objects.filter(id=pk).update(**updates)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['DELETE'])
+@permission_classes([IsAuthenticated])
+def customer_delete(request, pk):
+    try:
+        Customer.objects.filter(id=pk).delete()
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def customer_add_payment(request, pk):
+    amount = request.data.get('amount')
+    details = request.data.get('details', '')
+    if amount is None:
+        return Response({'success': False, 'error': 'المبلغ مطلوب'}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        now = timezone.now()
+        CustomerPayment.objects.create(customer_id=pk, amount=amount, payment_date=now, details=details, created_at=now)
+        cust = Customer.objects.get(id=pk)
+        new_paid = float(cust.paid_amount or 0) + float(amount)
+        Customer.objects.filter(id=pk).update(paid_amount=new_paid, updated_at=now)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def customer_payments(request, pk):
+    payments = list(CustomerPayment.objects.filter(customer_id=pk).order_by('-payment_date').values())
+    for p in payments:
+        p['amount'] = float(p['amount'] or 0)
+    return Response(payments)
+
+
+# ============ Establishments ============
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def establishment_types_list(request):
+    types = list(EstablishmentType.objects.order_by('sort_order', 'id').values_list('name', flat=True))
+    return Response(types)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def establishment_list(request):
+    search = request.query_params.get('search', '').strip()
+    by_name = request.query_params.get('byName', 'false').lower() == 'true'
+    branch = request.query_params.get('branch', '').strip() or None
+    qs = Establishment.objects.all().order_by('-created_at')
+    if branch and branch in ('tagamoa', 'faisal'):
+        qs = qs.filter(branch=branch)
+    if search:
+        if by_name:
+            qs = qs.filter(establishment_name__icontains=search)
+        else:
+            qs = qs.filter(
+                Q(establishment_name__icontains=search) |
+                Q(address__icontains=search) |
+                Q(license_number__icontains=search) |
+                Q(establishment_type__icontains=search) |
+                Q(neighborhood__icontains=search) |
+                Q(license_holder__icontains=search) |
+                Q(establishment_manager__icontains=search) |
+                Q(establishment_status__icontains=search)
+            )
+    return Response(list(qs.values()))
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def establishment_create(request):
+    data = dict(request.data)
+    data['id'] = data.get('id') or str(uuid.uuid4())
+    now = timezone.now()
+    data['created_at'] = now
+    data['updated_at'] = now
+    ctx = _user_context_from_data(data)
+    allowed = ['id', 'establishment_name', 'address', 'location', 'establishment_type', 'establishment_status', 'status_date',
+               'license_date', 'license_number', 'neighborhood', 'property_owner', 'shop_possession', 'license_holder',
+               'establishment_manager', 'management_registration_date', 'notes', 'clients_count', 'tasaheel_client', 'created_at', 'updated_at']
+    row = {k: data[k] for k in allowed if k in data and data[k] is not None}
+    row['branch'] = ctx['branch']
+    row['created_by_user_id'] = ctx['created_by_user_id']
+    row['created_by_username'] = ctx['created_by_username']
+    try:
+        Establishment.objects.create(**row)
+        return Response({'success': True, 'id': row['id']}, status=status.HTTP_201_CREATED)
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['PUT', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def establishment_update(request, pk):
+    data = dict(request.data)
+    allowed = ['establishment_name', 'address', 'location', 'establishment_type', 'establishment_status', 'status_date',
+               'license_date', 'license_number', 'neighborhood', 'property_owner', 'shop_possession', 'license_holder',
+               'establishment_manager', 'management_registration_date', 'notes', 'clients_count', 'tasaheel_client']
+    updates = {k: data[k] for k in allowed if k in data}
+    if not updates:
+        return Response({'success': True})
+    updates['updated_at'] = timezone.now()
+    try:
+        Establishment.objects.filter(id=pk).update(**updates)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['DELETE'])
+@permission_classes([IsAuthenticated])
+def establishment_delete(request, pk):
+    try:
+        Establishment.objects.filter(id=pk).delete()
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def establishment_type_add(request):
+    name = request.data.get('name', '').strip()
+    if not name:
+        return Response({'success': False, 'error': 'الاسم مطلوب'}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        EstablishmentType.objects.create(name=name, sort_order=9999)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['DELETE'])
+@permission_classes([IsAuthenticated])
+def establishment_type_delete(request, name):
+    try:
+        EstablishmentType.objects.filter(name=name).delete()
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def establishment_types_order(request):
+    names = request.data.get('order', [])
+    if not isinstance(names, list):
+        return Response({'success': False, 'error': 'ترتيب غير صالح'}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        for i, n in enumerate(names):
+            EstablishmentType.objects.filter(name=n).update(sort_order=i)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+# ============ Pharmacy Licenses ============
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def pharmacy_license_types_list(request):
+    types = list(PharmacyLicenseType.objects.order_by('sort_order', 'id').values_list('name', flat=True))
+    return Response(types)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def pharmacy_license_type_add(request):
+    name = request.data.get('name', '').strip()
+    if not name:
+        return Response({'success': False, 'error': 'الاسم مطلوب'}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        PharmacyLicenseType.objects.create(name=name, sort_order=9999)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['DELETE'])
+@permission_classes([IsAuthenticated])
+def pharmacy_license_type_delete(request, name):
+    try:
+        PharmacyLicenseType.objects.filter(name=name).delete()
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def pharmacy_license_types_order(request):
+    names = request.data.get('order', [])
+    if not isinstance(names, list):
+        return Response({'success': False, 'error': 'ترتيب غير صالح'}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        for i, n in enumerate(names):
+            PharmacyLicenseType.objects.filter(name=n).update(sort_order=i)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def pharmacy_license_list(request):
+    search = request.query_params.get('search', '').strip()
+    branch = request.query_params.get('branch', '').strip() or None
+    license_type = request.query_params.get('license_type', '').strip() or None
+    qs = PharmacyLicense.objects.all().order_by('-updated_at')
+    if branch and branch in ('tagamoa', 'faisal'):
+        qs = qs.filter(branch=branch)
+    if license_type:
+        qs = qs.filter(license_type=license_type)
+    if search:
+        qs = qs.filter(
+            Q(client_name__icontains=search) |
+            Q(establishment_id__icontains=search) |
+            Q(license_type__icontains=search) |
+            Q(client_national_id__icontains=search) |
+            Q(client_mobile__icontains=search) |
+            Q(location_data__icontains=search)
+        )
+    out = []
+    for lic in qs:
+        out.append({
+            'id': lic.id, 'establishment_id': lic.establishment_id, 'license_type': lic.license_type,
+            'client_name': lic.client_name, 'client_address': lic.client_address, 'client_national_id': lic.client_national_id,
+            'client_mobile': lic.client_mobile, 'client_email': lic.client_email, 'client_job': lic.client_job, 'client_role': lic.client_role,
+            'service_value': float(lic.service_value or 0), 'amount_paid': float(lic.amount_paid or 0),
+            'proposed_end_date': lic.proposed_end_date, 'location_data': lic.location_data,
+            'branch': getattr(lic, 'branch', None), 'created_by_user_id': getattr(lic, 'created_by_user_id', None), 'created_by_username': getattr(lic, 'created_by_username', None),
+            'created_at': lic.created_at, 'updated_at': lic.updated_at,
+        })
+    return Response(out)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def pharmacy_license_by_establishment(request, establishment_id):
+    lic = PharmacyLicense.objects.filter(establishment_id=establishment_id).order_by('-created_at').first()
+    if not lic:
+        return Response(None)
+    d = {
+        'id': lic.id, 'establishment_id': lic.establishment_id, 'license_type': lic.license_type,
+        'client_name': lic.client_name, 'client_address': lic.client_address, 'client_national_id': lic.client_national_id,
+        'client_mobile': lic.client_mobile, 'client_email': lic.client_email, 'client_job': lic.client_job, 'client_role': lic.client_role,
+        'service_value': float(lic.service_value or 0), 'amount_paid': float(lic.amount_paid or 0),
+        'proposed_end_date': lic.proposed_end_date, 'location_data': lic.location_data,
+        'created_at': lic.created_at, 'updated_at': lic.updated_at,
+    }
+    return Response(d)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def pharmacy_license_create(request):
+    data = dict(request.data)
+    data['id'] = data.get('id') or str(uuid.uuid4())
+    now = timezone.now()
+    data['created_at'] = now
+    data['updated_at'] = now
+    ctx = _user_context_from_data(data)
+    allowed = ['id', 'establishment_id', 'license_type', 'client_name', 'client_address', 'client_national_id', 'client_mobile',
+               'client_email', 'client_job', 'client_role', 'service_value', 'amount_paid', 'proposed_end_date', 'location_data', 'created_at', 'updated_at']
+    row = {k: data[k] for k in allowed if k in data and data[k] is not None}
+    row['branch'] = ctx['branch']
+    row['created_by_user_id'] = ctx['created_by_user_id']
+    row['created_by_username'] = ctx['created_by_username']
+    try:
+        PharmacyLicense.objects.create(**row)
+        return Response({'success': True, 'id': row['id']}, status=status.HTTP_201_CREATED)
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['PUT', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def pharmacy_license_update(request, pk):
+    data = dict(request.data)
+    allowed = ['establishment_id', 'license_type', 'client_name', 'client_address', 'client_national_id', 'client_mobile',
+               'client_email', 'client_job', 'client_role', 'service_value', 'amount_paid', 'proposed_end_date', 'location_data']
+    updates = {k: data[k] for k in allowed if k in data}
+    if not updates:
+        return Response({'success': True})
+    updates['updated_at'] = timezone.now()
+    try:
+        PharmacyLicense.objects.filter(id=pk).update(**updates)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+# ============ Alerts (التنبيهات) ============
+
+def _parse_date_safe(s):
+    """Parse date string (YYYY-MM-DD or DD/MM/YYYY) to date object or None."""
+    if not s or not isinstance(s, str):
+        return None
+    s = s.strip()
+    for fmt in ('%Y-%m-%d', '%d/%m/%Y', '%d-%m-%Y'):
+        try:
+            return datetime.strptime(s, fmt).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _json_get(obj, *keys):
+    """Get nested value from dict/JSON. obj can be str or dict."""
+    if obj is None:
+        return None
+    if isinstance(obj, str):
+        try:
+            obj = json.loads(obj) if obj.strip() else {}
+        except Exception:
+            return None
+    if not isinstance(obj, dict):
+        return None
+    for k in keys:
+        obj = obj.get(k) if isinstance(obj, dict) else None
+        if obj is None:
+            return None
+    return obj
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def alerts_due(request):
+    """Return due items (proposed_end_date / proposed_service_date) within days_ahead, excluding dismissed."""
+    days_ahead = int(request.query_params.get('days', 90))
+    branch = request.query_params.get('branch', '').strip() or None
+    today = timezone.now().date()
+    end_date = today + timedelta(days=days_ahead)
+    out = {
+        'pharmacy_licenses': [],
+        'marketing_orders': [],
+        'marketing_offers': [],
+        'pharmacists': [],
+        'facilities': [],
+        'certificates': [],
+        'legal_consultations': [],
+    }
+
+    with connection.cursor() as cursor:
+        cursor.execute('SELECT module_key, record_id FROM alerts_dismissed')
+        dismissed = {(r[0], r[1]) for r in cursor.fetchall()}
+
+    def _branch_filter(qs):
+        if branch and branch in ('tagamoa', 'faisal'):
+            return qs.filter(branch=branch)
+        return qs
+
+    # 1. Pharmacy Licenses
+    for lic in _branch_filter(PharmacyLicense.objects.all()):
+        if ('pharmacy_licenses', lic.id) in dismissed:
+            continue
+        d = _parse_date_safe(lic.proposed_end_date)
+        if not d or d < today or d > end_date:
+            continue
+        out['pharmacy_licenses'].append({
+            'id': lic.id, 'establishment_id': lic.establishment_id, 'license_type': lic.license_type,
+            'client_name': lic.client_name or '', 'client_address': lic.client_address or '',
+            'client_national_id': lic.client_national_id or '', 'client_mobile': lic.client_mobile or '',
+            'client_email': lic.client_email or '', 'client_job': lic.client_job or '',
+            'client_role': lic.client_role or '', 'service_value': float(lic.service_value or 0),
+            'amount_paid': float(lic.amount_paid or 0), 'proposed_end_date': lic.proposed_end_date,
+            'location_data': lic.location_data, 'branch': getattr(lic, 'branch', None),
+            'created_at': lic.created_at, 'updated_at': lic.updated_at,
+        })
+    out['pharmacy_licenses'].sort(key=lambda x: x['proposed_end_date'] or '')
+
+    # 2. Marketing Orders
+    for rec in _branch_filter(MarketingOrder.objects.all()):
+        if ('marketing_orders', rec.id) in dismissed:
+            continue
+        dt = _json_get(rec.client_data, 'proposed_end_date')
+        d = _parse_date_safe(dt)
+        if not d or d < today or d > end_date:
+            continue
+        cd = _json_get(rec.client_data) or {}
+        out['marketing_orders'].append({
+            'id': rec.id, 'order_type': rec.order_type, 'client_data': rec.client_data,
+            'establishment_data': rec.establishment_data, 'order_data': rec.order_data,
+            'client_name': cd.get('client_name') or '', 'proposed_end_date': dt,
+            'branch': getattr(rec, 'branch', None),
+        })
+    out['marketing_orders'].sort(key=lambda x: x['proposed_end_date'] or '')
+
+    # 3. Marketing Offers (pharmacy_marketing, preliminary_inspection, licensed_warehouse, place_warehouse)
+    for model, module_key, label in [
+        (PharmacyMarketingSale, 'pharmacy_marketing_sale', 'تسويق صيدلية'),
+        (PreliminaryInspectionSale, 'preliminary_inspection_sale', 'معاينة أولية'),
+        (LicensedWarehouseMarketing, 'licensed_warehouse_marketing', 'تسويق مخزن مرخص'),
+        (PlaceWarehouseMarketing, 'place_warehouse_marketing', 'مكان يصلح مخزن'),
+        (ClinicMedicalCenterMarketing, 'clinic_medical_center_marketing', 'تسويق عيادة / مركز طبي'),
+    ]:
+        for rec in _branch_filter(model.objects.all()):
+            if (module_key, rec.id) in dismissed:
+                continue
+            dt = _json_get(rec.client_data, 'proposed_service_date')
+            d = _parse_date_safe(dt)
+            if not d or d < today or d > end_date:
+                continue
+            cd = _json_get(rec.client_data) or {}
+            out['marketing_offers'].append({
+                'id': rec.id, 'module_key': module_key, 'sub_label': label,
+                'client_data': rec.client_data, 'client_name': cd.get('client_name') or '',
+                'proposed_end_date': dt, 'branch': getattr(rec, 'branch', None),
+            })
+    out['marketing_offers'].sort(key=lambda x: x['proposed_end_date'] or '')
+
+    # 4. Pharmacists (engineering_drawing_request has proposed_service_date; pharmacist_registration - try request_data)
+    for rec in _branch_filter(EngineeringDrawingRequest.objects.all()):
+        if ('engineering_drawing_request', rec.id) in dismissed:
+            continue
+        dt = _json_get(rec.client_data, 'proposed_service_date')
+        d = _parse_date_safe(dt)
+        if not d or d < today or d > end_date:
+            continue
+        cd = _json_get(rec.client_data) or {}
+        out['pharmacists'].append({
+            'id': rec.id, 'module_key': 'engineering_drawing_request', 'sub_label': 'رسم هندسي',
+            'client_data': rec.client_data, 'store_data': rec.store_data, 'owner_data': rec.owner_data,
+            'client_name': cd.get('client_name') or '', 'proposed_end_date': dt,
+            'branch': getattr(rec, 'branch', None),
+        })
+    for rec in _branch_filter(PharmacistRegistration.objects.all()):
+        if ('pharmacist_registration', rec.id) in dismissed:
+            continue
+        dt = _json_get(rec.request_data, 'proposed_service_date') or _json_get(rec.pharmacist_data, 'proposed_service_date')
+        d = _parse_date_safe(dt)
+        if not d or d < today or d > end_date:
+            continue
+        pd = _json_get(rec.pharmacist_data) or {}
+        out['pharmacists'].append({
+            'id': rec.id, 'module_key': 'pharmacist_registration', 'sub_label': 'تسجيل صيدلي',
+            'pharmacist_data': rec.pharmacist_data, 'request_data': rec.request_data,
+            'client_name': pd.get('name') or pd.get('pharmacist_name') or '',
+            'proposed_end_date': dt, 'branch': getattr(rec, 'branch', None),
+        })
+    out['pharmacists'].sort(key=lambda x: x['proposed_end_date'] or '')
+
+    # 5. Facilities (facility_search_request - store_data.required_registration_date)
+    for rec in _branch_filter(FacilitySearchRequest.objects.all()):
+        if ('facility_search_request', rec.id) in dismissed:
+            continue
+        dt = _json_get(rec.client_data, 'required_registration_date') or _json_get(rec.store_data, 'required_registration_date') or _json_get(rec.store_data, 'last_opening_date')
+        d = _parse_date_safe(dt)
+        if not d or d < today or d > end_date:
+            continue
+        cd = _json_get(rec.client_data) or {}
+        sd = _json_get(rec.store_data) or {}
+        out['facilities'].append({
+            'id': rec.id, 'module_key': 'facility_search_request', 'search_type': rec.search_type,
+            'client_data': rec.client_data, 'store_data': rec.store_data, 'holder_data': rec.holder_data,
+            'client_name': cd.get('client_name') or sd.get('owner_name') or sd.get('establishment_name') or '',
+            'proposed_end_date': dt, 'branch': getattr(rec, 'branch', None),
+        })
+    out['facilities'].sort(key=lambda x: x['proposed_end_date'] or '')
+
+    # 6. Certificates (client_data.proposed_end_date)
+    for rec in _branch_filter(Certificate.objects.all()):
+        if ('certificates', rec.id) in dismissed:
+            continue
+        dt = _json_get(rec.client_data, 'proposed_end_date') or _json_get(rec.form_data, 'proposed_end_date')
+        d = _parse_date_safe(dt)
+        if not d or d < today or d > end_date:
+            continue
+        cd = _json_get(rec.client_data) or {}
+        out['certificates'].append({
+            'id': rec.id, 'module_key': 'certificates', 'certificate_type': rec.certificate_type,
+            'client_data': rec.client_data, 'establishment_data': rec.establishment_data, 'form_data': rec.form_data,
+            'client_name': cd.get('client_name') or '', 'proposed_end_date': dt,
+            'branch': getattr(rec, 'branch', None),
+        })
+    out['certificates'].sort(key=lambda x: x['proposed_end_date'] or '')
+
+    # 7. Legal Consultations (client_data.proposed_end_date)
+    for rec in _branch_filter(LegalConsultation.objects.all()):
+        if ('legal_consultations', rec.id) in dismissed:
+            continue
+        dt = _json_get(rec.client_data, 'proposed_end_date') or _json_get(rec.form_data, 'proposed_end_date')
+        d = _parse_date_safe(dt)
+        if not d or d < today or d > end_date:
+            continue
+        cd = _json_get(rec.client_data) or {}
+        out['legal_consultations'].append({
+            'id': rec.id, 'module_key': 'legal_consultations', 'consultation_type': rec.consultation_type,
+            'client_data': rec.client_data, 'establishment_data': rec.establishment_data, 'form_data': rec.form_data,
+            'client_name': cd.get('client_name') or '', 'proposed_end_date': dt,
+            'branch': getattr(rec, 'branch', None),
+        })
+    out['legal_consultations'].sort(key=lambda x: x['proposed_end_date'] or '')
+
+    return Response(out)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def alerts_dismiss(request):
+    """Mark an alert as done (dismissed)."""
+    module_key = (request.data.get('module_key') or '').strip()
+    record_id = (request.data.get('record_id') or '').strip()
+    if not module_key or not record_id:
+        return Response({'success': False, 'error': 'module_key and record_id required'}, status=status.HTTP_400_BAD_REQUEST)
+    allowed = {
+        'pharmacy_licenses', 'marketing_orders', 'pharmacy_marketing_sale', 'preliminary_inspection_sale',
+        'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing',
+        'engineering_drawing_request', 'pharmacist_registration', 'facility_search_request',
+        'certificates', 'legal_consultations',
+    }
+    if module_key not in allowed:
+        return Response({'success': False, 'error': f'Invalid module_key: {module_key}'}, status=status.HTTP_400_BAD_REQUEST)
+    now = timezone.now()
+    with connection.cursor() as cursor:
+        try:
+            if connection.vendor == 'sqlite':
+                cursor.execute(
+                    'INSERT OR IGNORE INTO alerts_dismissed (module_key, record_id, dismissed_at) VALUES (?, ?, ?)',
+                    [module_key, record_id, now]
+                )
+            else:
+                cursor.execute(
+                    'INSERT INTO alerts_dismissed (module_key, record_id, dismissed_at) VALUES (%s, %s, %s) ON CONFLICT (module_key, record_id) DO NOTHING',
+                    [module_key, record_id, now]
+                )
+        except Exception as e:
+            return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+    return Response({'success': True})
+
+
+# ============ Marketing Orders ============
+
+def _mo_to_dict(rec):
+    d = {
+        'id': rec.id,
+        'order_type': rec.order_type,
+        'price': float(rec.price or 0),
+        'paid_amount': float(rec.paid_amount or 0),
+        'created_at': rec.created_at,
+        'updated_at': rec.updated_at,
+    }
+    for key in ['client_data', 'establishment_data', 'order_data']:
+        val = getattr(rec, key, None)
+        if isinstance(val, str) and val:
+            try:
+                d[key] = json.loads(val)
+            except Exception:
+                d[key] = {}
+        else:
+            d[key] = val if val else {}
+    return d
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def marketing_orders_list(request):
+    search = request.query_params.get('search', '').strip()
+    branch = request.query_params.get('branch', '').strip() or None
+    qs = MarketingOrder.objects.all().order_by('-updated_at')
+    if branch and branch in ('tagamoa', 'faisal'):
+        qs = qs.filter(branch=branch)
+    if search:
+        search_escaped = _search_escape_ascii(search)
+        q = Q(client_data__icontains=search) | Q(establishment_data__icontains=search) | Q(order_data__icontains=search)
+        if search_escaped and search_escaped != search:
+            q |= Q(client_data__icontains=search_escaped) | Q(establishment_data__icontains=search_escaped) | Q(order_data__icontains=search_escaped)
+        qs = qs.filter(q)
+    return Response([_mo_to_dict(r) for r in qs])
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def marketing_orders_create(request):
+    data = dict(request.data)
+    data['id'] = data.get('id') or str(uuid.uuid4())
+    now = timezone.now()
+    data['created_at'] = now
+    data['updated_at'] = now
+    ctx = _user_context_from_data(data)
+    client_data = data.get('client_data') or {}
+    establishment_data = data.get('establishment_data') or {}
+    order_data = data.get('order_data') or {}
+    row = {
+        'id': data['id'],
+        'order_type': data.get('order_type', ''),
+        'client_data': json.dumps(client_data, ensure_ascii=False) if isinstance(client_data, dict) else json.dumps({}, ensure_ascii=False),
+        'establishment_data': json.dumps(establishment_data, ensure_ascii=False) if isinstance(establishment_data, dict) else json.dumps({}, ensure_ascii=False),
+        'order_data': json.dumps(order_data, ensure_ascii=False) if isinstance(order_data, dict) else json.dumps({}, ensure_ascii=False),
+        'price': _safe_float(data.get('price', 0)),
+        'paid_amount': _safe_float(data.get('paid_amount', 0)),
+        'branch': ctx['branch'],
+        'created_by_user_id': ctx['created_by_user_id'],
+        'created_by_username': ctx['created_by_username'],
+        'created_at': now,
+        'updated_at': now,
+    }
+    try:
+        MarketingOrder.objects.create(**row)
+        return Response({'success': True, 'id': row['id']}, status=status.HTTP_201_CREATED)
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['GET', 'PUT', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def marketing_orders_detail(request, pk):
+    if request.method == 'GET':
+        try:
+            rec = MarketingOrder.objects.get(id=pk)
+            return Response(_mo_to_dict(rec))
+        except MarketingOrder.DoesNotExist:
+            return Response(None)
+    # PUT, PATCH
+    data = dict(request.data)
+    updates = {}
+    if 'order_type' in data:
+        updates['order_type'] = data['order_type']
+    if 'client_data' in data:
+        cd = data['client_data']
+        updates['client_data'] = json.dumps(cd, ensure_ascii=False) if isinstance(cd, dict) else json.dumps({}, ensure_ascii=False)
+    if 'establishment_data' in data:
+        ed = data['establishment_data']
+        updates['establishment_data'] = json.dumps(ed, ensure_ascii=False) if isinstance(ed, dict) else json.dumps({}, ensure_ascii=False)
+    if 'order_data' in data:
+        od = data['order_data']
+        updates['order_data'] = json.dumps(od, ensure_ascii=False) if isinstance(od, dict) else json.dumps({}, ensure_ascii=False)
+    if 'price' in data:
+        updates['price'] = _safe_float(data.get('price', 0))
+    if 'paid_amount' in data:
+        updates['paid_amount'] = _safe_float(data.get('paid_amount', 0))
+    if not updates:
+        return Response({'success': True})
+    updates['updated_at'] = timezone.now()
+    try:
+        MarketingOrder.objects.filter(id=pk).update(**updates)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+# ============ Certificates ============
+
+def _cert_to_dict(rec):
+    d = {'id': rec.id, 'certificate_type': getattr(rec, 'certificate_type', None), 'price': _safe_float(getattr(rec, 'price', 0)), 'paid_amount': _safe_float(getattr(rec, 'paid_amount', 0)), 'created_at': rec.created_at, 'updated_at': rec.updated_at}
+    for key in ['client_data', 'establishment_data', 'form_data']:
+        val = getattr(rec, key, None)
+        if isinstance(val, str) and val:
+            try:
+                d[key] = json.loads(val)
+            except Exception:
+                d[key] = {}
+        else:
+            d[key] = val if val else {}
+    return d
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def certificates_list(request):
+    search = request.query_params.get('search', '').strip()
+    branch = request.query_params.get('branch', '').strip() or None
+    qs = Certificate.objects.all().order_by('-updated_at')
+    if branch and branch in ('tagamoa', 'faisal'):
+        qs = qs.filter(branch=branch)
+    if search:
+        qs = qs.filter(Q(client_data__icontains=search) | Q(establishment_data__icontains=search) | Q(form_data__icontains=search) | Q(certificate_type__icontains=search))
+    return Response([_cert_to_dict(r) for r in qs])
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def certificates_create(request):
+    data = dict(request.data)
+    data['id'] = data.get('id') or str(uuid.uuid4())
+    now = timezone.now()
+    data['created_at'] = now
+    data['updated_at'] = now
+    ctx = _user_context_from_data(data)
+    client_data = data.get('client_data') or {}
+    establishment_data = data.get('establishment_data') or {}
+    form_data = data.get('form_data') or {}
+    row = {
+        'id': data['id'],
+        'certificate_type': (data.get('certificate_type') or '').strip(),
+        'client_data': json.dumps(client_data, ensure_ascii=False) if isinstance(client_data, dict) else json.dumps({}, ensure_ascii=False),
+        'establishment_data': json.dumps(establishment_data, ensure_ascii=False) if isinstance(establishment_data, dict) else json.dumps({}, ensure_ascii=False),
+        'form_data': json.dumps(form_data, ensure_ascii=False) if isinstance(form_data, dict) else json.dumps({}, ensure_ascii=False),
+        'price': _safe_float(data.get('price', 0)),
+        'paid_amount': _safe_float(data.get('paid_amount', 0)),
+        'branch': ctx['branch'],
+        'created_by_user_id': ctx['created_by_user_id'],
+        'created_by_username': ctx['created_by_username'],
+        'created_at': now,
+        'updated_at': now,
+    }
+    try:
+        Certificate.objects.create(**row)
+        return Response({'success': True, 'id': row['id']}, status=status.HTTP_201_CREATED)
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['GET', 'PUT', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def certificate_detail(request, pk):
+    if request.method == 'GET':
+        try:
+            rec = Certificate.objects.get(id=pk)
+            return Response(_cert_to_dict(rec))
+        except Certificate.DoesNotExist:
+            return Response(None)
+    data = dict(request.data)
+    updates = {}
+    if 'certificate_type' in data:
+        updates['certificate_type'] = (data.get('certificate_type') or '').strip()
+    for key in ['client_data', 'establishment_data', 'form_data']:
+        if key in data:
+            val = data[key]
+            updates[key] = json.dumps(val, ensure_ascii=False) if isinstance(val, dict) else json.dumps({}, ensure_ascii=False)
+    if 'price' in data:
+        updates['price'] = _safe_float(data.get('price', 0))
+    if 'paid_amount' in data:
+        updates['paid_amount'] = _safe_float(data.get('paid_amount', 0))
+    if not updates:
+        return Response({'success': True})
+    updates['updated_at'] = timezone.now()
+    try:
+        Certificate.objects.filter(id=pk).update(**updates)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+# ============ Legal Consultations ============
+
+def _legal_to_dict(rec):
+    d = {'id': rec.id, 'consultation_type': getattr(rec, 'consultation_type', None), 'price': _safe_float(getattr(rec, 'price', 0)), 'paid_amount': _safe_float(getattr(rec, 'paid_amount', 0)), 'created_at': rec.created_at, 'updated_at': rec.updated_at}
+    for key in ['client_data', 'establishment_data', 'form_data']:
+        val = getattr(rec, key, None)
+        if isinstance(val, str) and val:
+            try:
+                d[key] = json.loads(val)
+            except Exception:
+                d[key] = {}
+        else:
+            d[key] = val if val else {}
+    return d
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def legal_consultations_list(request):
+    search = request.query_params.get('search', '').strip()
+    branch = request.query_params.get('branch', '').strip() or None
+    qs = LegalConsultation.objects.all().order_by('-updated_at')
+    if branch and branch in ('tagamoa', 'faisal'):
+        qs = qs.filter(branch=branch)
+    if search:
+        qs = qs.filter(Q(client_data__icontains=search) | Q(establishment_data__icontains=search) | Q(form_data__icontains=search) | Q(consultation_type__icontains=search))
+    return Response([_legal_to_dict(r) for r in qs])
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def legal_consultations_create(request):
+    data = dict(request.data)
+    data['id'] = data.get('id') or str(uuid.uuid4())
+    now = timezone.now()
+    data['created_at'] = now
+    data['updated_at'] = now
+    ctx = _user_context_from_data(data)
+    client_data = data.get('client_data') or {}
+    establishment_data = data.get('establishment_data') or {}
+    form_data = data.get('form_data') or {}
+    row = {
+        'id': data['id'],
+        'consultation_type': (data.get('consultation_type') or '').strip(),
+        'client_data': json.dumps(client_data, ensure_ascii=False) if isinstance(client_data, dict) else json.dumps({}, ensure_ascii=False),
+        'establishment_data': json.dumps(establishment_data, ensure_ascii=False) if isinstance(establishment_data, dict) else json.dumps({}, ensure_ascii=False),
+        'form_data': json.dumps(form_data, ensure_ascii=False) if isinstance(form_data, dict) else json.dumps({}, ensure_ascii=False),
+        'price': _safe_float(data.get('price', 0)),
+        'paid_amount': _safe_float(data.get('paid_amount', 0)),
+        'branch': ctx['branch'],
+        'created_by_user_id': ctx['created_by_user_id'],
+        'created_by_username': ctx['created_by_username'],
+        'created_at': now,
+        'updated_at': now,
+    }
+    try:
+        LegalConsultation.objects.create(**row)
+        return Response({'success': True, 'id': row['id']}, status=status.HTTP_201_CREATED)
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['GET', 'PUT', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def legal_consultation_detail(request, pk):
+    if request.method == 'GET':
+        try:
+            rec = LegalConsultation.objects.get(id=pk)
+            return Response(_legal_to_dict(rec))
+        except LegalConsultation.DoesNotExist:
+            return Response(None)
+    data = dict(request.data)
+    updates = {}
+    if 'consultation_type' in data:
+        updates['consultation_type'] = (data.get('consultation_type') or '').strip()
+    for key in ['client_data', 'establishment_data', 'form_data']:
+        if key in data:
+            val = data[key]
+            updates[key] = json.dumps(val, ensure_ascii=False) if isinstance(val, dict) else json.dumps({}, ensure_ascii=False)
+    if 'price' in data:
+        updates['price'] = _safe_float(data.get('price', 0))
+    if 'paid_amount' in data:
+        updates['paid_amount'] = _safe_float(data.get('paid_amount', 0))
+    if not updates:
+        return Response({'success': True})
+    updates['updated_at'] = timezone.now()
+    try:
+        LegalConsultation.objects.filter(id=pk).update(**updates)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+# ============ Pharmacy Marketing Sale ============
+
+def _pms_to_dict(rec):
+    d = {'id': rec.id, 'customer_id': rec.customer_id, 'establishment_id': rec.establishment_id, 'price': _safe_float(getattr(rec, 'price', 0)), 'paid_amount': _safe_float(getattr(rec, 'paid_amount', 0)), 'created_at': rec.created_at, 'updated_at': rec.updated_at}
+    for key in ['client_data', 'establishment_data', 'marketing_data', 'media_json']:
+        val = getattr(rec, key, None)
+        if isinstance(val, str) and val:
+            try:
+                d[key] = json.loads(val)
+            except Exception:
+                d[key] = {}
+        else:
+            d[key] = val if val else {}
+    return d
+
+
+def _search_escape_ascii(s):
+    """Return ASCII-escaped form for Unicode (matches json.dumps with ensure_ascii=True)."""
+    if not s:
+        return ''
+    return ''.join(c if ord(c) < 128 else '\\u%04x' % ord(c) for c in s)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def pharmacy_marketing_sale_list(request):
+    search = request.query_params.get('search', '').strip()
+    branch = request.query_params.get('branch', '').strip() or None
+    qs = PharmacyMarketingSale.objects.all().order_by('-updated_at')
+    if branch and branch in ('tagamoa', 'faisal'):
+        qs = qs.filter(branch=branch)
+    if search:
+        # Match both raw UTF-8 and ASCII-escaped (legacy) encoding
+        search_escaped = _search_escape_ascii(search)
+        q = Q(client_data__icontains=search) | Q(establishment_data__icontains=search)
+        if search_escaped and search_escaped != search:
+            q |= Q(client_data__icontains=search_escaped) | Q(establishment_data__icontains=search_escaped)
+        qs = qs.filter(q)
+    return Response([_pms_to_dict(r) for r in qs])
+
+
+@api_view(['GET', 'PUT', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def pharmacy_marketing_sale_detail(request, pk):
+    if request.method == 'GET':
+        try:
+            rec = PharmacyMarketingSale.objects.get(id=pk)
+            return Response(_pms_to_dict(rec))
+        except PharmacyMarketingSale.DoesNotExist:
+            return Response(None)
+    # PUT, PATCH
+    data = dict(request.data)
+    updates = {}
+    if 'customer_id' in data:
+        updates['customer_id'] = data['customer_id']
+    if 'establishment_id' in data:
+        updates['establishment_id'] = data['establishment_id']
+    if 'client_data' in data:
+        cd = data['client_data']
+        updates['client_data'] = json.dumps(cd, ensure_ascii=False) if isinstance(cd, dict) else json.dumps({}, ensure_ascii=False)
+    if 'establishment_data' in data:
+        ed = data['establishment_data']
+        updates['establishment_data'] = json.dumps(ed, ensure_ascii=False) if isinstance(ed, dict) else json.dumps({}, ensure_ascii=False)
+    if 'marketing_data' in data:
+        md = data['marketing_data']
+        updates['marketing_data'] = json.dumps(md, ensure_ascii=False) if isinstance(md, dict) else json.dumps({}, ensure_ascii=False)
+    if 'media_json' in data:
+        mj = data['media_json']
+        updates['media_json'] = json.dumps(mj, ensure_ascii=False) if isinstance(mj, dict) else json.dumps({}, ensure_ascii=False)
+    if 'price' in data:
+        updates['price'] = _safe_float(data.get('price', 0))
+    if 'paid_amount' in data:
+        updates['paid_amount'] = _safe_float(data.get('paid_amount', 0))
+    if not updates:
+        return Response({'success': True})
+    updates['updated_at'] = timezone.now()
+    try:
+        PharmacyMarketingSale.objects.filter(id=pk).update(**updates)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def pharmacy_marketing_sale_create(request):
+    data = dict(request.data)
+    data['id'] = data.get('id') or str(uuid.uuid4())
+    now = timezone.now()
+    data['created_at'] = now
+    data['updated_at'] = now
+    ctx = _user_context_from_data(data)
+    client_data = data.get('client_data') or {}
+    establishment_data = data.get('establishment_data') or {}
+    marketing_data = data.get('marketing_data') or {}
+    media_json = data.get('media_json') or {}
+    row = {
+        'id': data['id'],
+        'customer_id': data.get('customer_id'),
+        'establishment_id': data.get('establishment_id'),
+        'client_data': json.dumps(client_data, ensure_ascii=False) if isinstance(client_data, dict) else json.dumps({}, ensure_ascii=False),
+        'establishment_data': json.dumps(establishment_data, ensure_ascii=False) if isinstance(establishment_data, dict) else json.dumps({}, ensure_ascii=False),
+        'marketing_data': json.dumps(marketing_data, ensure_ascii=False) if isinstance(marketing_data, dict) else json.dumps({}, ensure_ascii=False),
+        'media_json': json.dumps(media_json, ensure_ascii=False) if isinstance(media_json, dict) else json.dumps({}, ensure_ascii=False),
+        'price': _safe_float(data.get('price', 0)),
+        'paid_amount': _safe_float(data.get('paid_amount', 0)),
+        'branch': ctx['branch'],
+        'created_by_user_id': ctx['created_by_user_id'],
+        'created_by_username': ctx['created_by_username'],
+        'created_at': now,
+        'updated_at': now,
+    }
+    try:
+        PharmacyMarketingSale.objects.create(**row)
+        return Response({'success': True, 'id': row['id']}, status=status.HTTP_201_CREATED)
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+# ============ Preliminary Inspection Sale ============
+
+def _pis_to_dict(rec):
+    d = {'id': rec.id, 'price': _safe_float(getattr(rec, 'price', 0)), 'paid_amount': _safe_float(getattr(rec, 'paid_amount', 0)), 'created_at': rec.created_at, 'updated_at': rec.updated_at}
+    for key in ['client_data', 'pharmacist_data', 'marketing_data', 'media_json']:
+        val = getattr(rec, key, None)
+        if isinstance(val, str) and val:
+            try:
+                d[key] = json.loads(val)
+            except Exception:
+                d[key] = {}
+        else:
+            d[key] = val if val else {}
+    return d
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def preliminary_inspection_list(request):
+    search = request.query_params.get('search', '').strip()
+    branch = request.query_params.get('branch', '').strip() or None
+    qs = PreliminaryInspectionSale.objects.all().order_by('-updated_at')
+    if branch and branch in ('tagamoa', 'faisal'):
+        qs = qs.filter(branch=branch)
+    if search:
+        search_escaped = _search_escape_ascii(search)
+        q = Q(client_data__icontains=search) | Q(pharmacist_data__icontains=search) | Q(marketing_data__icontains=search)
+        if search_escaped and search_escaped != search:
+            q |= Q(client_data__icontains=search_escaped) | Q(pharmacist_data__icontains=search_escaped) | Q(marketing_data__icontains=search_escaped)
+        qs = qs.filter(q)
+    return Response([_pis_to_dict(r) for r in qs])
+
+
+@api_view(['GET', 'PUT', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def preliminary_inspection_detail(request, pk):
+    if request.method == 'GET':
+        try:
+            rec = PreliminaryInspectionSale.objects.get(id=pk)
+            return Response(_pis_to_dict(rec))
+        except PreliminaryInspectionSale.DoesNotExist:
+            return Response(None)
+    data = dict(request.data)
+    updates = {}
+    for key in ['client_data', 'pharmacist_data', 'marketing_data', 'media_json']:
+        if key in data:
+            val = data[key]
+            updates[key] = json.dumps(val, ensure_ascii=False) if isinstance(val, dict) else json.dumps({}, ensure_ascii=False)
+    if 'price' in data:
+        updates['price'] = _safe_float(data.get('price', 0))
+    if 'paid_amount' in data:
+        updates['paid_amount'] = _safe_float(data.get('paid_amount', 0))
+    if not updates:
+        return Response({'success': True})
+    updates['updated_at'] = timezone.now()
+    try:
+        PreliminaryInspectionSale.objects.filter(id=pk).update(**updates)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def preliminary_inspection_create(request):
+    data = dict(request.data)
+    data['id'] = data.get('id') or str(uuid.uuid4())
+    now = timezone.now()
+    ctx = _user_context_from_data(data)
+    row = {
+        'id': data['id'],
+        'client_data': json.dumps(data.get('client_data') or {}, ensure_ascii=False),
+        'pharmacist_data': json.dumps(data.get('pharmacist_data') or {}, ensure_ascii=False),
+        'marketing_data': json.dumps(data.get('marketing_data') or {}, ensure_ascii=False),
+        'media_json': json.dumps(data.get('media_json') or {}, ensure_ascii=False),
+        'price': _safe_float(data.get('price', 0)),
+        'paid_amount': _safe_float(data.get('paid_amount', 0)),
+        'branch': ctx['branch'],
+        'created_by_user_id': ctx['created_by_user_id'],
+        'created_by_username': ctx['created_by_username'],
+        'created_at': now,
+        'updated_at': now,
+    }
+    try:
+        PreliminaryInspectionSale.objects.create(**row)
+        return Response({'success': True, 'id': row['id']}, status=status.HTTP_201_CREATED)
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+# ============ Licensed Warehouse Marketing ============
+
+def _lwm_to_dict(rec):
+    d = {'id': rec.id, 'customer_id': rec.customer_id, 'establishment_id': rec.establishment_id, 'price': _safe_float(getattr(rec, 'price', 0)), 'paid_amount': _safe_float(getattr(rec, 'paid_amount', 0)), 'created_at': rec.created_at, 'updated_at': rec.updated_at}
+    for key in ['client_data', 'establishment_data', 'marketing_data', 'media_json']:
+        val = getattr(rec, key, None)
+        if isinstance(val, str) and val:
+            try:
+                d[key] = json.loads(val)
+            except Exception:
+                d[key] = {}
+        else:
+            d[key] = val if val else {}
+    return d
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def licensed_warehouse_marketing_list(request):
+    search = request.query_params.get('search', '').strip()
+    branch = request.query_params.get('branch', '').strip() or None
+    qs = LicensedWarehouseMarketing.objects.all().order_by('-updated_at')
+    if branch and branch in ('tagamoa', 'faisal'):
+        qs = qs.filter(branch=branch)
+    if search:
+        search_escaped = _search_escape_ascii(search)
+        q = Q(client_data__icontains=search) | Q(establishment_data__icontains=search)
+        if search_escaped and search_escaped != search:
+            q |= Q(client_data__icontains=search_escaped) | Q(establishment_data__icontains=search_escaped)
+        qs = qs.filter(q)
+    return Response([_lwm_to_dict(r) for r in qs])
+
+
+@api_view(['GET', 'PUT', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def licensed_warehouse_marketing_detail(request, pk):
+    if request.method == 'GET':
+        try:
+            rec = LicensedWarehouseMarketing.objects.get(id=pk)
+            return Response(_lwm_to_dict(rec))
+        except LicensedWarehouseMarketing.DoesNotExist:
+            return Response(None)
+    data = dict(request.data)
+    updates = {}
+    for key in ['customer_id', 'establishment_id', 'client_data', 'establishment_data', 'marketing_data', 'media_json']:
+        if key in data:
+            val = data[key]
+            if key in ['client_data', 'establishment_data', 'marketing_data', 'media_json']:
+                updates[key] = json.dumps(val, ensure_ascii=False) if isinstance(val, dict) else json.dumps({}, ensure_ascii=False)
+            else:
+                updates[key] = val
+    if 'price' in data:
+        updates['price'] = _safe_float(data.get('price', 0))
+    if 'paid_amount' in data:
+        updates['paid_amount'] = _safe_float(data.get('paid_amount', 0))
+    if not updates:
+        return Response({'success': True})
+    updates['updated_at'] = timezone.now()
+    try:
+        LicensedWarehouseMarketing.objects.filter(id=pk).update(**updates)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def licensed_warehouse_marketing_create(request):
+    data = dict(request.data)
+    data['id'] = data.get('id') or str(uuid.uuid4())
+    now = timezone.now()
+    ctx = _user_context_from_data(data)
+    client_data = data.get('client_data') or {}
+    establishment_data = data.get('establishment_data') or {}
+    marketing_data = data.get('marketing_data') or {}
+    media_json = data.get('media_json') or {}
+    row = {
+        'id': data['id'],
+        'customer_id': data.get('customer_id'),
+        'establishment_id': data.get('establishment_id'),
+        'client_data': json.dumps(client_data, ensure_ascii=False) if isinstance(client_data, dict) else json.dumps({}, ensure_ascii=False),
+        'establishment_data': json.dumps(establishment_data, ensure_ascii=False) if isinstance(establishment_data, dict) else json.dumps({}, ensure_ascii=False),
+        'marketing_data': json.dumps(marketing_data, ensure_ascii=False) if isinstance(marketing_data, dict) else json.dumps({}, ensure_ascii=False),
+        'media_json': json.dumps(media_json, ensure_ascii=False) if isinstance(media_json, dict) else json.dumps({}, ensure_ascii=False),
+        'price': _safe_float(data.get('price', 0)),
+        'paid_amount': _safe_float(data.get('paid_amount', 0)),
+        'branch': ctx['branch'],
+        'created_by_user_id': ctx['created_by_user_id'],
+        'created_by_username': ctx['created_by_username'],
+        'created_at': now,
+        'updated_at': now,
+    }
+    try:
+        LicensedWarehouseMarketing.objects.create(**row)
+        return Response({'success': True, 'id': row['id']}, status=status.HTTP_201_CREATED)
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+# ============ Place Warehouse Marketing ============
+
+def _pwm_to_dict(rec):
+    d = {'id': rec.id, 'price': _safe_float(getattr(rec, 'price', 0)), 'paid_amount': _safe_float(getattr(rec, 'paid_amount', 0)), 'created_at': rec.created_at, 'updated_at': rec.updated_at}
+    for key in ['client_data', 'marketing_data', 'media_json']:
+        val = getattr(rec, key, None)
+        if isinstance(val, str) and val:
+            try:
+                d[key] = json.loads(val)
+            except Exception:
+                d[key] = {}
+        else:
+            d[key] = val if val else {}
+    return d
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def place_warehouse_marketing_list(request):
+    search = request.query_params.get('search', '').strip()
+    branch = request.query_params.get('branch', '').strip() or None
+    qs = PlaceWarehouseMarketing.objects.all().order_by('-updated_at')
+    if branch and branch in ('tagamoa', 'faisal'):
+        qs = qs.filter(branch=branch)
+    if search:
+        search_escaped = _search_escape_ascii(search)
+        q = Q(client_data__icontains=search) | Q(marketing_data__icontains=search)
+        if search_escaped and search_escaped != search:
+            q |= Q(client_data__icontains=search_escaped) | Q(marketing_data__icontains=search_escaped)
+        qs = qs.filter(q)
+    return Response([_pwm_to_dict(r) for r in qs])
+
+
+@api_view(['GET', 'PUT', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def place_warehouse_marketing_detail(request, pk):
+    if request.method == 'GET':
+        try:
+            rec = PlaceWarehouseMarketing.objects.get(id=pk)
+            return Response(_pwm_to_dict(rec))
+        except PlaceWarehouseMarketing.DoesNotExist:
+            return Response(None)
+    data = dict(request.data)
+    updates = {}
+    for key in ['client_data', 'marketing_data', 'media_json']:
+        if key in data:
+            val = data[key]
+            updates[key] = json.dumps(val, ensure_ascii=False) if isinstance(val, dict) else json.dumps({}, ensure_ascii=False)
+    if 'price' in data:
+        updates['price'] = _safe_float(data.get('price', 0))
+    if 'paid_amount' in data:
+        updates['paid_amount'] = _safe_float(data.get('paid_amount', 0))
+    if not updates:
+        return Response({'success': True})
+    updates['updated_at'] = timezone.now()
+    try:
+        PlaceWarehouseMarketing.objects.filter(id=pk).update(**updates)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def place_warehouse_marketing_create(request):
+    data = dict(request.data)
+    data['id'] = data.get('id') or str(uuid.uuid4())
+    now = timezone.now()
+    ctx = _user_context_from_data(data)
+    row = {
+        'id': data['id'],
+        'client_data': json.dumps(data.get('client_data') or {}, ensure_ascii=False),
+        'marketing_data': json.dumps(data.get('marketing_data') or {}, ensure_ascii=False),
+        'media_json': json.dumps(data.get('media_json') or {}, ensure_ascii=False),
+        'price': _safe_float(data.get('price', 0)),
+        'paid_amount': _safe_float(data.get('paid_amount', 0)),
+        'branch': ctx['branch'],
+        'created_by_user_id': ctx['created_by_user_id'],
+        'created_by_username': ctx['created_by_username'],
+        'created_at': now,
+        'updated_at': now,
+    }
+    try:
+        PlaceWarehouseMarketing.objects.create(**row)
+        return Response({'success': True, 'id': row['id']}, status=status.HTTP_201_CREATED)
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+# ============ Clinic Medical Center Marketing ============
+
+def _cmcm_to_dict(rec):
+    d = {'id': rec.id, 'price': _safe_float(getattr(rec, 'price', 0)), 'paid_amount': _safe_float(getattr(rec, 'paid_amount', 0)), 'created_at': rec.created_at, 'updated_at': rec.updated_at}
+    for key in ['client_data', 'marketing_data', 'media_json']:
+        val = getattr(rec, key, None)
+        if isinstance(val, str) and val:
+            try:
+                d[key] = json.loads(val)
+            except Exception:
+                d[key] = {}
+        else:
+            d[key] = val if val else {}
+    return d
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def clinic_medical_center_marketing_list(request):
+    search = request.query_params.get('search', '').strip()
+    branch = request.query_params.get('branch', '').strip() or None
+    qs = ClinicMedicalCenterMarketing.objects.all().order_by('-updated_at')
+    if branch and branch in ('tagamoa', 'faisal'):
+        qs = qs.filter(branch=branch)
+    if search:
+        search_escaped = _search_escape_ascii(search)
+        q = Q(client_data__icontains=search) | Q(marketing_data__icontains=search)
+        if search_escaped and search_escaped != search:
+            q |= Q(client_data__icontains=search_escaped) | Q(marketing_data__icontains=search_escaped)
+        qs = qs.filter(q)
+    return Response([_cmcm_to_dict(r) for r in qs])
+
+
+@api_view(['GET', 'PUT', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def clinic_medical_center_marketing_detail(request, pk):
+    if request.method == 'GET':
+        try:
+            rec = ClinicMedicalCenterMarketing.objects.get(id=pk)
+            return Response(_cmcm_to_dict(rec))
+        except ClinicMedicalCenterMarketing.DoesNotExist:
+            return Response(None)
+    data = dict(request.data)
+    updates = {}
+    for key in ['client_data', 'marketing_data', 'media_json']:
+        if key in data:
+            val = data[key]
+            updates[key] = json.dumps(val, ensure_ascii=False) if isinstance(val, (dict, list)) else json.dumps({}, ensure_ascii=False)
+    if 'price' in data:
+        updates['price'] = _safe_float(data.get('price', 0))
+    if 'paid_amount' in data:
+        updates['paid_amount'] = _safe_float(data.get('paid_amount', 0))
+    if not updates:
+        return Response({'success': True})
+    updates['updated_at'] = timezone.now()
+    try:
+        ClinicMedicalCenterMarketing.objects.filter(id=pk).update(**updates)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def clinic_medical_center_marketing_create(request):
+    data = dict(request.data)
+    data['id'] = data.get('id') or str(uuid.uuid4())
+    now = timezone.now()
+    ctx = _user_context_from_data(data)
+    row = {
+        'id': data['id'],
+        'client_data': json.dumps(data.get('client_data') or {}, ensure_ascii=False),
+        'marketing_data': json.dumps(data.get('marketing_data') or {}, ensure_ascii=False),
+        'media_json': json.dumps(data.get('media_json') or {}, ensure_ascii=False),
+        'price': _safe_float(data.get('price', 0)),
+        'paid_amount': _safe_float(data.get('paid_amount', 0)),
+        'branch': ctx['branch'],
+        'created_by_user_id': ctx['created_by_user_id'],
+        'created_by_username': ctx['created_by_username'],
+        'created_at': now,
+        'updated_at': now,
+    }
+    try:
+        ClinicMedicalCenterMarketing.objects.create(**row)
+        return Response({'success': True, 'id': row['id']}, status=status.HTTP_201_CREATED)
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+# ============ Pharmacist Registration ============
+
+def _pr_to_dict(rec):
+    d = {'id': rec.id, 'registration_type': rec.registration_type, 'price': _safe_float(getattr(rec, 'price', 0)), 'paid_amount': _safe_float(getattr(rec, 'paid_amount', 0)), 'created_at': rec.created_at, 'updated_at': rec.updated_at}
+    for key in ['pharmacist_data', 'request_data', 'ownership_data']:
+        val = getattr(rec, key, None)
+        if isinstance(val, str) and val:
+            try:
+                d[key] = json.loads(val)
+            except Exception:
+                d[key] = {}
+        else:
+            d[key] = val if val else {}
+    return d
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def pharmacist_registration_list(request):
+    search = request.query_params.get('search', '').strip()
+    branch = request.query_params.get('branch', '').strip() or None
+    qs = PharmacistRegistration.objects.all().order_by('-updated_at')
+    if branch and branch in ('tagamoa', 'faisal'):
+        qs = qs.filter(branch=branch)
+    if search:
+        search_escaped = _search_escape_ascii(search)
+        q = Q(pharmacist_data__icontains=search) | Q(request_data__icontains=search) | Q(ownership_data__icontains=search)
+        if search_escaped and search_escaped != search:
+            q |= Q(pharmacist_data__icontains=search_escaped) | Q(request_data__icontains=search_escaped) | Q(ownership_data__icontains=search_escaped)
+        qs = qs.filter(q)
+    return Response([_pr_to_dict(r) for r in qs])
+
+
+@api_view(['GET', 'PUT', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def pharmacist_registration_detail(request, pk):
+    if request.method == 'GET':
+        try:
+            rec = PharmacistRegistration.objects.get(id=pk)
+            return Response(_pr_to_dict(rec))
+        except PharmacistRegistration.DoesNotExist:
+            return Response(None)
+    data = dict(request.data)
+    updates = {}
+    for key in ['pharmacist_data', 'request_data', 'ownership_data']:
+        if key in data:
+            val = data[key]
+            updates[key] = json.dumps(val, ensure_ascii=False) if isinstance(val, dict) else json.dumps({}, ensure_ascii=False)
+    if 'registration_type' in data:
+        updates['registration_type'] = data['registration_type']
+    if 'price' in data:
+        updates['price'] = _safe_float(data.get('price', 0))
+    if 'paid_amount' in data:
+        updates['paid_amount'] = _safe_float(data.get('paid_amount', 0))
+    if not updates:
+        return Response({'success': True})
+    updates['updated_at'] = timezone.now()
+    try:
+        PharmacistRegistration.objects.filter(id=pk).update(**updates)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def pharmacist_registration_create(request):
+    data = dict(request.data)
+    data['id'] = data.get('id') or str(uuid.uuid4())
+    now = timezone.now()
+    ctx = _user_context_from_data(data)
+    row = {
+        'id': data['id'],
+        'registration_type': data.get('registration_type', ''),
+        'pharmacist_data': json.dumps(data.get('pharmacist_data') or {}, ensure_ascii=False),
+        'request_data': json.dumps(data.get('request_data') or {}, ensure_ascii=False),
+        'ownership_data': json.dumps(data.get('ownership_data') or {}, ensure_ascii=False),
+        'price': _safe_float(data.get('price', 0)),
+        'paid_amount': _safe_float(data.get('paid_amount', 0)),
+        'branch': ctx['branch'],
+        'created_by_user_id': ctx['created_by_user_id'],
+        'created_by_username': ctx['created_by_username'],
+        'created_at': now,
+        'updated_at': now,
+    }
+    try:
+        PharmacistRegistration.objects.create(**row)
+        return Response({'success': True, 'id': row['id']}, status=status.HTTP_201_CREATED)
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+# ============ Engineering Drawing Request ============
+
+def _edr_to_dict(rec):
+    d = {'id': rec.id, 'price': _safe_float(getattr(rec, 'price', 0)), 'paid_amount': _safe_float(getattr(rec, 'paid_amount', 0)), 'created_at': rec.created_at, 'updated_at': rec.updated_at}
+    for key in ['client_data', 'store_data', 'owner_data', 'media_json']:
+        val = getattr(rec, key, None)
+        if isinstance(val, str) and val:
+            try:
+                d[key] = json.loads(val)
+            except Exception:
+                d[key] = {}
+        else:
+            d[key] = val if val else {}
+    return d
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def engineering_drawing_request_list(request):
+    search = request.query_params.get('search', '').strip()
+    branch = request.query_params.get('branch', '').strip() or None
+    qs = EngineeringDrawingRequest.objects.all().order_by('-updated_at')
+    if branch and branch in ('tagamoa', 'faisal'):
+        qs = qs.filter(branch=branch)
+    if search:
+        search_escaped = _search_escape_ascii(search)
+        q = Q(client_data__icontains=search) | Q(store_data__icontains=search) | Q(owner_data__icontains=search)
+        if search_escaped and search_escaped != search:
+            q |= Q(client_data__icontains=search_escaped) | Q(store_data__icontains=search_escaped) | Q(owner_data__icontains=search_escaped)
+        qs = qs.filter(q)
+    return Response([_edr_to_dict(r) for r in qs])
+
+
+@api_view(['GET', 'PUT', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def engineering_drawing_request_detail(request, pk):
+    if request.method == 'GET':
+        try:
+            rec = EngineeringDrawingRequest.objects.get(id=pk)
+            return Response(_edr_to_dict(rec))
+        except EngineeringDrawingRequest.DoesNotExist:
+            return Response(None)
+    data = dict(request.data)
+    updates = {}
+    for key in ['client_data', 'store_data', 'owner_data', 'media_json']:
+        if key in data:
+            val = data[key]
+            updates[key] = json.dumps(val, ensure_ascii=False) if isinstance(val, dict) else json.dumps({}, ensure_ascii=False)
+    if 'price' in data:
+        updates['price'] = _safe_float(data.get('price', 0))
+    if 'paid_amount' in data:
+        updates['paid_amount'] = _safe_float(data.get('paid_amount', 0))
+    if not updates:
+        return Response({'success': True})
+    updates['updated_at'] = timezone.now()
+    try:
+        EngineeringDrawingRequest.objects.filter(id=pk).update(**updates)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def engineering_drawing_request_create(request):
+    data = dict(request.data)
+    data['id'] = data.get('id') or str(uuid.uuid4())
+    now = timezone.now()
+    ctx = _user_context_from_data(data)
+    row = {
+        'id': data['id'],
+        'client_data': json.dumps(data.get('client_data') or {}, ensure_ascii=False),
+        'store_data': json.dumps(data.get('store_data') or {}, ensure_ascii=False),
+        'owner_data': json.dumps(data.get('owner_data') or {}, ensure_ascii=False),
+        'media_json': json.dumps(data.get('media_json') or {}, ensure_ascii=False),
+        'price': _safe_float(data.get('price', 0)),
+        'paid_amount': _safe_float(data.get('paid_amount', 0)),
+        'branch': ctx['branch'],
+        'created_by_user_id': ctx['created_by_user_id'],
+        'created_by_username': ctx['created_by_username'],
+        'created_at': now,
+        'updated_at': now,
+    }
+    try:
+        EngineeringDrawingRequest.objects.create(**row)
+        return Response({'success': True, 'id': row['id']}, status=status.HTTP_201_CREATED)
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+# ============ Facility Search Request ============
+
+def _fsr_to_dict(rec):
+    d = {'id': rec.id, 'search_type': rec.search_type, 'price': _safe_float(getattr(rec, 'price', 0)), 'paid_amount': _safe_float(getattr(rec, 'paid_amount', 0)), 'created_at': rec.created_at, 'updated_at': rec.updated_at}
+    for key in ['client_data', 'store_data', 'holder_data']:
+        val = getattr(rec, key, None)
+        if isinstance(val, str) and val:
+            try:
+                d[key] = json.loads(val)
+            except Exception:
+                d[key] = {}
+        else:
+            d[key] = val if val else {}
+    return d
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def facility_search_request_list(request):
+    search = request.query_params.get('search', '').strip()
+    search_type = request.query_params.get('search_type', '').strip()
+    branch = request.query_params.get('branch', '').strip() or None
+    qs = FacilitySearchRequest.objects.all().order_by('-updated_at')
+    if branch and branch in ('tagamoa', 'faisal'):
+        qs = qs.filter(branch=branch)
+    if search_type:
+        qs = qs.filter(search_type=search_type)
+    if search:
+        search_escaped = _search_escape_ascii(search)
+        q = Q(client_data__icontains=search) | Q(store_data__icontains=search) | Q(holder_data__icontains=search)
+        if search_escaped and search_escaped != search:
+            q |= Q(client_data__icontains=search_escaped) | Q(store_data__icontains=search_escaped) | Q(holder_data__icontains=search_escaped)
+        qs = qs.filter(q)
+    return Response([_fsr_to_dict(r) for r in qs])
+
+
+@api_view(['GET', 'PUT', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def facility_search_request_detail(request, pk):
+    if request.method == 'GET':
+        try:
+            rec = FacilitySearchRequest.objects.get(id=pk)
+            return Response(_fsr_to_dict(rec))
+        except FacilitySearchRequest.DoesNotExist:
+            return Response(None)
+    data = dict(request.data)
+    updates = {}
+    for key in ['client_data', 'store_data', 'holder_data']:
+        if key in data:
+            val = data[key]
+            updates[key] = json.dumps(val, ensure_ascii=False) if isinstance(val, dict) else json.dumps({}, ensure_ascii=False)
+    if 'search_type' in data:
+        updates['search_type'] = data['search_type']
+    if 'price' in data:
+        updates['price'] = _safe_float(data.get('price', 0))
+    if 'paid_amount' in data:
+        updates['paid_amount'] = _safe_float(data.get('paid_amount', 0))
+    if not updates:
+        return Response({'success': True})
+    updates['updated_at'] = timezone.now()
+    try:
+        FacilitySearchRequest.objects.filter(id=pk).update(**updates)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def facility_search_request_create(request):
+    data = dict(request.data)
+    data['id'] = data.get('id') or str(uuid.uuid4())
+    now = timezone.now()
+    ctx = _user_context_from_data(data)
+    row = {
+        'id': data['id'],
+        'search_type': data.get('search_type', ''),
+        'client_data': json.dumps(data.get('client_data') or {}, ensure_ascii=False),
+        'store_data': json.dumps(data.get('store_data') or {}, ensure_ascii=False),
+        'holder_data': json.dumps(data.get('holder_data') or {}, ensure_ascii=False),
+        'price': _safe_float(data.get('price', 0)),
+        'paid_amount': _safe_float(data.get('paid_amount', 0)),
+        'branch': ctx['branch'],
+        'created_by_user_id': ctx['created_by_user_id'],
+        'created_by_username': ctx['created_by_username'],
+        'created_at': now,
+        'updated_at': now,
+    }
+    try:
+        FacilitySearchRequest.objects.create(**row)
+        return Response({'success': True, 'id': row['id']}, status=status.HTTP_201_CREATED)
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+# ============ Employee Accounts ============
+
+DEFAULT_SHIFT_START_MINUTES = 9 * 60
+DEFAULT_DAY_MINUTES = 8 * 60
+
+
+def _safe_float(v, default=0.0):
+    try:
+        return float(v)
+    except Exception:
+        return default
+
+
+def _parse_hhmm_to_minutes(s):
+    if not s:
+        return None
+    try:
+        h, m = str(s).strip().split(':')
+        return int(h) * 60 + int(m)
+    except Exception:
+        return None
+
+
+def _date_range_from_payload(cycle_month, period_start, period_end):
+    if period_start and period_end:
+        return period_start, period_end
+    if cycle_month:
+        first = datetime.strptime(f"{cycle_month}-01", "%Y-%m-%d").date()
+        if first.month == 12:
+            next_month = datetime(first.year + 1, 1, 1).date()
+        else:
+            next_month = datetime(first.year, first.month + 1, 1).date()
+        last = next_month - timedelta(days=1)
+        return first.isoformat(), last.isoformat()
+    today = timezone.now().date()
+    first = today.replace(day=1)
+    return first.isoformat(), today.isoformat()
+
+
+def _profile_to_dict(rec):
+    return {
+        'id': rec.id,
+        'employee_id': rec.employee_id,
+        'employee_name': rec.employee_name,
+        'hourly_rate': _safe_float(rec.hourly_rate),
+        'monthly_hours': rec.monthly_hours or 176,
+        'grace_minutes': rec.grace_minutes or 15,
+        'overtime_normal_multiplier': _safe_float(rec.overtime_normal_multiplier, 1.25),
+        'overtime_holiday_multiplier': _safe_float(rec.overtime_holiday_multiplier, 1.5),
+        'is_active': bool(rec.is_active),
+        'created_at': rec.created_at,
+        'updated_at': rec.updated_at,
+    }
+
+
+def _attendance_to_dict(rec):
+    return {
+        'id': rec.id,
+        'employee_profile_id': rec.employee_profile_id,
+        'employee_id': rec.employee_id,
+        'employee_name': rec.employee_name,
+        'work_date': rec.work_date,
+        'check_in_time': rec.check_in_time,
+        'check_out_time': rec.check_out_time,
+        'worked_minutes': rec.worked_minutes or 0,
+        'late_minutes': rec.late_minutes or 0,
+        'overtime_minutes_normal': rec.overtime_minutes_normal or 0,
+        'overtime_minutes_holiday': rec.overtime_minutes_holiday or 0,
+        'absent_days': _safe_float(rec.absent_days),
+        'notes': rec.notes or '',
+        'created_at': rec.created_at,
+        'updated_at': rec.updated_at,
+    }
+
+
+def _comp_to_dict(rec):
+    return {
+        'id': rec.id,
+        'employee_profile_id': rec.employee_profile_id,
+        'employee_id': rec.employee_id,
+        'employee_name': rec.employee_name,
+        'comp_date': rec.comp_date,
+        'comp_type': rec.comp_type,
+        'amount': _safe_float(rec.amount),
+        'notes': rec.notes or '',
+        'created_at': rec.created_at,
+        'updated_at': rec.updated_at,
+    }
+
+
+def _holiday_to_dict(rec):
+    return {
+        'id': rec.id,
+        'holiday_date': rec.holiday_date,
+        'name': rec.name,
+        'is_weekly_off': bool(rec.is_weekly_off),
+        'weekday': rec.weekday,
+        'created_at': rec.created_at,
+        'updated_at': rec.updated_at,
+    }
+
+
+def _payroll_line_to_dict(rec):
+    summary = {}
+    if rec.summary_json:
+        try:
+            summary = json.loads(rec.summary_json)
+        except Exception:
+            summary = {}
+    return {
+        'id': rec.id,
+        'payroll_cycle_id': rec.payroll_cycle_id,
+        'employee_profile_id': rec.employee_profile_id,
+        'employee_id': rec.employee_id,
+        'employee_name': rec.employee_name,
+        'base_salary': _safe_float(rec.base_salary),
+        'overtime_normal': _safe_float(rec.overtime_normal),
+        'overtime_holiday': _safe_float(rec.overtime_holiday),
+        'late_deduction': _safe_float(rec.late_deduction),
+        'absence_deduction': _safe_float(rec.absence_deduction),
+        'manual_additions': _safe_float(rec.manual_additions),
+        'manual_deductions': _safe_float(rec.manual_deductions),
+        'advances': _safe_float(rec.advances),
+        'net_salary': _safe_float(rec.net_salary),
+        'summary': summary,
+        'created_at': rec.created_at,
+        'updated_at': rec.updated_at,
+    }
+
+
+def _payroll_cycle_to_dict(rec):
+    return {
+        'id': rec.id,
+        'cycle_month': rec.cycle_month,
+        'period_start': rec.period_start,
+        'period_end': rec.period_end,
+        'is_finalized': bool(rec.is_finalized),
+        'total_net': _safe_float(rec.total_net),
+        'computed_at': rec.computed_at,
+        'created_at': rec.created_at,
+        'updated_at': rec.updated_at,
+    }
+
+
+def _compute_attendance_metrics(profile, work_date, check_in_time, check_out_time, holiday_dates, weekly_off_days):
+    in_min = _parse_hhmm_to_minutes(check_in_time)
+    out_min = _parse_hhmm_to_minutes(check_out_time)
+    if in_min is not None and out_min is None:
+        # Check-in only: pending checkout, no absence yet.
+        grace = int(profile.get('grace_minutes') or 15)
+        late = max(0, in_min - DEFAULT_SHIFT_START_MINUTES - grace)
+        return {'worked_minutes': 0, 'late_minutes': late, 'overtime_minutes_normal': 0, 'overtime_minutes_holiday': 0, 'absent_days': 0}
+    if in_min is None or out_min is None or out_min <= in_min:
+        return {'worked_minutes': 0, 'late_minutes': 0, 'overtime_minutes_normal': 0, 'overtime_minutes_holiday': 0, 'absent_days': 1}
+
+    worked = max(0, out_min - in_min)
+    grace = int(profile.get('grace_minutes') or 15)
+    late = max(0, in_min - DEFAULT_SHIFT_START_MINUTES - grace)
+    overtime_minutes = max(0, worked - DEFAULT_DAY_MINUTES)
+
+    weekday = None
+    try:
+        weekday = datetime.strptime(work_date, "%Y-%m-%d").weekday()
+    except Exception:
+        pass
+    is_holiday = (work_date in holiday_dates) or (weekday is not None and weekday in weekly_off_days)
+    overtime_normal = 0 if is_holiday else overtime_minutes
+    overtime_holiday = overtime_minutes if is_holiday else 0
+
+    absent_days = 0
+    if worked == 0:
+        absent_days = 1
+    elif worked < (DEFAULT_DAY_MINUTES // 2):
+        absent_days = 0.5
+
+    return {
+        'worked_minutes': worked,
+        'late_minutes': late,
+        'overtime_minutes_normal': overtime_normal,
+        'overtime_minutes_holiday': overtime_holiday,
+        'absent_days': absent_days,
+    }
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+def employee_profiles(request):
+    if request.method == 'GET':
+        search = request.query_params.get('search', '').strip()
+        qs = EmployeeAccountsProfile.objects.all().order_by('-updated_at')
+        if search:
+            qs = qs.filter(Q(employee_name__icontains=search) | Q(employee_id__icontains=search))
+        return Response([_profile_to_dict(r) for r in qs])
+
+    data = dict(request.data)
+    data_id = data.get('id') or str(uuid.uuid4())
+    now = timezone.now()
+    row = {
+        'id': data_id,
+        'employee_id': data.get('employee_id', ''),
+        'employee_name': data.get('employee_name', ''),
+        'hourly_rate': _safe_float(data.get('hourly_rate', 0)),
+        'monthly_hours': int(data.get('monthly_hours') or 176),
+        'grace_minutes': int(data.get('grace_minutes') or 15),
+        'overtime_normal_multiplier': _safe_float(data.get('overtime_normal_multiplier', 1.25), 1.25),
+        'overtime_holiday_multiplier': _safe_float(data.get('overtime_holiday_multiplier', 1.5), 1.5),
+        'is_active': bool(data.get('is_active', True)),
+        'created_at': now,
+        'updated_at': now,
+    }
+    try:
+        EmployeeAccountsProfile.objects.create(**row)
+        return Response({'success': True, 'id': data_id}, status=status.HTTP_201_CREATED)
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['GET', 'PATCH', 'PUT'])
+@permission_classes([IsAuthenticated])
+def employee_profile_detail(request, pk):
+    if request.method == 'GET':
+        try:
+            return Response(_profile_to_dict(EmployeeAccountsProfile.objects.get(id=pk)))
+        except EmployeeAccountsProfile.DoesNotExist:
+            return Response(None)
+    data = dict(request.data)
+    updates = {'updated_at': timezone.now()}
+    if 'employee_id' in data: updates['employee_id'] = data.get('employee_id', '')
+    if 'employee_name' in data: updates['employee_name'] = data.get('employee_name', '')
+    if 'hourly_rate' in data: updates['hourly_rate'] = _safe_float(data.get('hourly_rate', 0))
+    if 'monthly_hours' in data: updates['monthly_hours'] = int(data.get('monthly_hours') or 176)
+    if 'grace_minutes' in data: updates['grace_minutes'] = int(data.get('grace_minutes') or 15)
+    if 'overtime_normal_multiplier' in data: updates['overtime_normal_multiplier'] = _safe_float(data.get('overtime_normal_multiplier', 1.25), 1.25)
+    if 'overtime_holiday_multiplier' in data: updates['overtime_holiday_multiplier'] = _safe_float(data.get('overtime_holiday_multiplier', 1.5), 1.5)
+    if 'is_active' in data: updates['is_active'] = bool(data.get('is_active'))
+    try:
+        EmployeeAccountsProfile.objects.filter(id=pk).update(**updates)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+def employee_attendance_logs(request):
+    if request.method == 'GET':
+        search = request.query_params.get('search', '').strip()
+        qs = EmployeeAttendanceLog.objects.all().order_by('-work_date', '-updated_at')
+        if search:
+            qs = qs.filter(Q(employee_name__icontains=search) | Q(employee_id__icontains=search) | Q(work_date__icontains=search))
+        return Response([_attendance_to_dict(r) for r in qs])
+
+    data = dict(request.data)
+    data_id = data.get('id') or str(uuid.uuid4())
+    profile_id = data.get('employee_profile_id')
+    employee_id = data.get('employee_id', '')
+    work_date = data.get('work_date', '')
+    if work_date and (profile_id or employee_id):
+        duplicate_qs = EmployeeAttendanceLog.objects.filter(work_date=work_date)
+        if profile_id:
+            duplicate_qs = duplicate_qs.filter(employee_profile_id=profile_id)
+        else:
+            duplicate_qs = duplicate_qs.filter(employee_id=employee_id)
+        if duplicate_qs.exists():
+            return Response({'success': False, 'error': 'يوجد سجل حضور بنفس التاريخ لهذا الموظف بالفعل'}, status=status.HTTP_400_BAD_REQUEST)
+
+    in_min = _parse_hhmm_to_minutes(data.get('check_in_time', ''))
+    out_min = _parse_hhmm_to_minutes(data.get('check_out_time', ''))
+    if out_min is not None and in_min is None:
+        return Response({'success': False, 'error': 'لا يمكن إدخال وقت الانصراف بدون وقت حضور'}, status=status.HTTP_400_BAD_REQUEST)
+    if in_min is not None and out_min is not None and out_min <= in_min:
+        return Response({'success': False, 'error': 'وقت الانصراف يجب أن يكون بعد وقت الحضور'}, status=status.HTTP_400_BAD_REQUEST)
+
+    profile = None
+    if profile_id:
+        try:
+            p = EmployeeAccountsProfile.objects.get(id=profile_id)
+            profile = _profile_to_dict(p)
+        except Exception:
+            profile = None
+    if not profile:
+        profile = {'grace_minutes': 15}
+    holiday_dates = set(EmployeeHoliday.objects.filter(is_weekly_off=False).values_list('holiday_date', flat=True))
+    weekly_off_days = set(EmployeeHoliday.objects.filter(is_weekly_off=True).values_list('weekday', flat=True))
+    metrics = _compute_attendance_metrics(profile, data.get('work_date', ''), data.get('check_in_time', ''), data.get('check_out_time', ''), holiday_dates, weekly_off_days)
+    now = timezone.now()
+    row = {
+        'id': data_id,
+        'employee_profile_id': profile_id or '',
+        'employee_id': data.get('employee_id', ''),
+        'employee_name': data.get('employee_name', ''),
+        'work_date': data.get('work_date', ''),
+        'check_in_time': data.get('check_in_time', ''),
+        'check_out_time': data.get('check_out_time', ''),
+        'worked_minutes': metrics['worked_minutes'],
+        'late_minutes': metrics['late_minutes'],
+        'overtime_minutes_normal': metrics['overtime_minutes_normal'],
+        'overtime_minutes_holiday': metrics['overtime_minutes_holiday'],
+        'absent_days': metrics['absent_days'],
+        'notes': data.get('notes', ''),
+        'created_at': now,
+        'updated_at': now,
+    }
+    try:
+        EmployeeAttendanceLog.objects.create(**row)
+        return Response({'success': True, 'id': data_id}, status=status.HTTP_201_CREATED)
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['GET', 'PATCH', 'PUT'])
+@permission_classes([IsAuthenticated])
+def employee_attendance_log_detail(request, pk):
+    if request.method == 'GET':
+        try:
+            return Response(_attendance_to_dict(EmployeeAttendanceLog.objects.get(id=pk)))
+        except EmployeeAttendanceLog.DoesNotExist:
+            return Response(None)
+    data = dict(request.data)
+    updates = {'updated_at': timezone.now()}
+    editable = ['employee_profile_id', 'employee_id', 'employee_name', 'work_date', 'check_in_time', 'check_out_time', 'notes']
+    for k in editable:
+        if k in data:
+            updates[k] = data.get(k, '')
+    profile = {'grace_minutes': 15}
+    if updates.get('employee_profile_id'):
+        try:
+            profile = _profile_to_dict(EmployeeAccountsProfile.objects.get(id=updates.get('employee_profile_id')))
+        except Exception:
+            pass
+    work_date = updates.get('work_date')
+    check_in = updates.get('check_in_time')
+    check_out = updates.get('check_out_time')
+    existing = EmployeeAttendanceLog.objects.filter(id=pk).first()
+    if existing:
+        in_min = _parse_hhmm_to_minutes(check_in if check_in is not None else existing.check_in_time)
+        out_min = _parse_hhmm_to_minutes(check_out if check_out is not None else existing.check_out_time)
+        if out_min is not None and in_min is None:
+            return Response({'success': False, 'error': 'لا يمكن إدخال وقت الانصراف بدون وقت حضور'}, status=status.HTTP_400_BAD_REQUEST)
+        if in_min is not None and out_min is not None and out_min <= in_min:
+            return Response({'success': False, 'error': 'وقت الانصراف يجب أن يكون بعد وقت الحضور'}, status=status.HTTP_400_BAD_REQUEST)
+        metrics = _compute_attendance_metrics(
+            profile,
+            work_date if work_date is not None else existing.work_date,
+            check_in if check_in is not None else existing.check_in_time,
+            check_out if check_out is not None else existing.check_out_time,
+            set(EmployeeHoliday.objects.filter(is_weekly_off=False).values_list('holiday_date', flat=True)),
+            set(EmployeeHoliday.objects.filter(is_weekly_off=True).values_list('weekday', flat=True)),
+        )
+        updates['worked_minutes'] = metrics['worked_minutes']
+        updates['late_minutes'] = metrics['late_minutes']
+        updates['overtime_minutes_normal'] = metrics['overtime_minutes_normal']
+        updates['overtime_minutes_holiday'] = metrics['overtime_minutes_holiday']
+        updates['absent_days'] = metrics['absent_days']
+    try:
+        EmployeeAttendanceLog.objects.filter(id=pk).update(**updates)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+def employee_compensations(request):
+    if request.method == 'GET':
+        search = request.query_params.get('search', '').strip()
+        qs = EmployeeCompensation.objects.all().order_by('-comp_date', '-updated_at')
+        if search:
+            qs = qs.filter(Q(employee_name__icontains=search) | Q(employee_id__icontains=search) | Q(comp_type__icontains=search))
+        return Response([_comp_to_dict(r) for r in qs])
+    data = dict(request.data)
+    data_id = data.get('id') or str(uuid.uuid4())
+    now = timezone.now()
+    row = {
+        'id': data_id,
+        'employee_profile_id': data.get('employee_profile_id', ''),
+        'employee_id': data.get('employee_id', ''),
+        'employee_name': data.get('employee_name', ''),
+        'comp_date': data.get('comp_date', ''),
+        'comp_type': data.get('comp_type', ''),
+        'amount': _safe_float(data.get('amount', 0)),
+        'notes': data.get('notes', ''),
+        'created_at': now,
+        'updated_at': now,
+    }
+    try:
+        EmployeeCompensation.objects.create(**row)
+        return Response({'success': True, 'id': data_id}, status=status.HTTP_201_CREATED)
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['GET', 'PATCH', 'PUT'])
+@permission_classes([IsAuthenticated])
+def employee_compensation_detail(request, pk):
+    if request.method == 'GET':
+        try:
+            return Response(_comp_to_dict(EmployeeCompensation.objects.get(id=pk)))
+        except EmployeeCompensation.DoesNotExist:
+            return Response(None)
+    data = dict(request.data)
+    updates = {'updated_at': timezone.now()}
+    for k in ['employee_profile_id', 'employee_id', 'employee_name', 'comp_date', 'comp_type', 'notes']:
+        if k in data:
+            updates[k] = data.get(k, '')
+    if 'amount' in data:
+        updates['amount'] = _safe_float(data.get('amount', 0))
+    try:
+        EmployeeCompensation.objects.filter(id=pk).update(**updates)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+def employee_holidays(request):
+    if request.method == 'GET':
+        return Response([_holiday_to_dict(r) for r in EmployeeHoliday.objects.all().order_by('-holiday_date', '-updated_at')])
+    data = dict(request.data)
+    data_id = data.get('id') or str(uuid.uuid4())
+    now = timezone.now()
+    row = {
+        'id': data_id,
+        'holiday_date': data.get('holiday_date', ''),
+        'name': data.get('name', ''),
+        'is_weekly_off': bool(data.get('is_weekly_off', False)),
+        'weekday': data.get('weekday'),
+        'created_at': now,
+        'updated_at': now,
+    }
+    try:
+        EmployeeHoliday.objects.create(**row)
+        return Response({'success': True, 'id': data_id}, status=status.HTTP_201_CREATED)
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['GET', 'PATCH', 'PUT'])
+@permission_classes([IsAuthenticated])
+def employee_holiday_detail(request, pk):
+    if request.method == 'GET':
+        try:
+            return Response(_holiday_to_dict(EmployeeHoliday.objects.get(id=pk)))
+        except EmployeeHoliday.DoesNotExist:
+            return Response(None)
+    data = dict(request.data)
+    updates = {'updated_at': timezone.now()}
+    for k in ['holiday_date', 'name', 'weekday']:
+        if k in data:
+            updates[k] = data.get(k)
+    if 'is_weekly_off' in data:
+        updates['is_weekly_off'] = bool(data.get('is_weekly_off'))
+    try:
+        EmployeeHoliday.objects.filter(id=pk).update(**updates)
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def employee_payroll_cycles(request):
+    return Response([_payroll_cycle_to_dict(r) for r in EmployeePayrollCycle.objects.all().order_by('-cycle_month', '-updated_at')])
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def employee_payroll_cycle_lines(request, pk):
+    lines = EmployeePayrollLine.objects.filter(payroll_cycle_id=pk).order_by('employee_name')
+    return Response([_payroll_line_to_dict(r) for r in lines])
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def employee_payroll_compute(request):
+    data = dict(request.data)
+    cycle_month = data.get('cycle_month', '')
+    period_start, period_end = _date_range_from_payload(cycle_month, data.get('period_start'), data.get('period_end'))
+    cycle_month = cycle_month or period_start[:7]
+    now = timezone.now()
+
+    cycle = EmployeePayrollCycle.objects.filter(cycle_month=cycle_month).first()
+    if cycle and cycle.is_finalized:
+        return Response({'success': False, 'error': 'تم تثبيت الدورة ولا يمكن إعادة الحساب'}, status=status.HTTP_400_BAD_REQUEST)
+    if not cycle:
+        cycle = EmployeePayrollCycle.objects.create(
+            id=str(uuid.uuid4()),
+            cycle_month=cycle_month,
+            period_start=period_start,
+            period_end=period_end,
+            is_finalized=False,
+            total_net=0,
+            computed_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+    else:
+        EmployeePayrollLine.objects.filter(payroll_cycle_id=cycle.id).delete()
+        cycle.period_start = period_start
+        cycle.period_end = period_end
+        cycle.computed_at = now
+        cycle.updated_at = now
+        cycle.save()
+
+    holiday_dates_set = set(EmployeeHoliday.objects.filter(is_weekly_off=False).values_list('holiday_date', flat=True))
+    weekly_off_weekdays = set(EmployeeHoliday.objects.filter(is_weekly_off=True).values_list('weekday', flat=True))
+
+    def _count_work_days(start_str, end_str):
+        try:
+            d = datetime.strptime(start_str, "%Y-%m-%d").date()
+            end = datetime.strptime(end_str, "%Y-%m-%d").date()
+        except Exception:
+            return 0
+        count = 0
+        while d <= end:
+            is_off = (d.isoformat() in holiday_dates_set) or (d.weekday() in weekly_off_weekdays)
+            if not is_off:
+                count += 1
+            d += timedelta(days=1)
+        return count
+
+    total_work_days = _count_work_days(period_start, period_end)
+
+    try:
+        month_first = datetime.strptime(period_start, "%Y-%m-%d").date().replace(day=1)
+        if month_first.month == 12:
+            month_last = datetime(month_first.year + 1, 1, 1).date() - timedelta(days=1)
+        else:
+            month_last = datetime(month_first.year, month_first.month + 1, 1).date() - timedelta(days=1)
+        full_month_work_days = _count_work_days(month_first.isoformat(), month_last.isoformat())
+    except Exception:
+        full_month_work_days = total_work_days
+
+    if full_month_work_days <= 0:
+        full_month_work_days = total_work_days or 1
+    proration = total_work_days / full_month_work_days
+
+    profiles = EmployeeAccountsProfile.objects.filter(is_active=True)
+    total_net = 0.0
+    for p in profiles:
+        profile = _profile_to_dict(p)
+        hourly = _safe_float(profile.get('hourly_rate'), 0)
+        month_hours = int(profile.get('monthly_hours') or 176)
+        day_rate = hourly * 8
+        mult_normal = _safe_float(profile.get('overtime_normal_multiplier'), 1.25)
+        mult_holiday = _safe_float(profile.get('overtime_holiday_multiplier'), 1.5)
+
+        attendances = EmployeeAttendanceLog.objects.filter(
+            employee_profile_id=p.id,
+            work_date__gte=period_start,
+            work_date__lte=period_end,
+        )
+        late_minutes = sum([a.late_minutes or 0 for a in attendances])
+        overtime_normal_mins = sum([a.overtime_minutes_normal or 0 for a in attendances])
+        overtime_holiday_mins = sum([a.overtime_minutes_holiday or 0 for a in attendances])
+        partial_absent = sum([_safe_float(a.absent_days) for a in attendances])
+        attended_dates = set(a.work_date for a in attendances if a.check_in_time)
+        unrecorded_absent = max(0, total_work_days - len(attended_dates))
+        absent_days = partial_absent + unrecorded_absent
+
+        comps = EmployeeCompensation.objects.filter(
+            employee_profile_id=p.id,
+            comp_date__gte=period_start,
+            comp_date__lte=period_end,
+        )
+        bonuses = sum([_safe_float(c.amount) for c in comps if c.comp_type in ['bonus', 'addition']])
+        deductions = sum([_safe_float(c.amount) for c in comps if c.comp_type == 'deduction'])
+        advances = sum([_safe_float(c.amount) for c in comps if c.comp_type == 'advance'])
+
+        full_base = hourly * month_hours
+        base_salary = round(full_base * proration, 2)
+        overtime_normal = (overtime_normal_mins / 60.0) * hourly * mult_normal
+        overtime_holiday = (overtime_holiday_mins / 60.0) * hourly * mult_holiday
+        late_deduction = (late_minutes / 60.0) * hourly
+        absence_deduction = absent_days * day_rate
+        manual_additions = bonuses
+        manual_deductions = deductions
+        net_salary = base_salary + overtime_normal + overtime_holiday + manual_additions - (late_deduction + absence_deduction + manual_deductions + advances)
+        total_net += net_salary
+
+        EmployeePayrollLine.objects.create(
+            id=str(uuid.uuid4()),
+            payroll_cycle_id=cycle.id,
+            employee_profile_id=p.id,
+            employee_id=p.employee_id,
+            employee_name=p.employee_name,
+            base_salary=base_salary,
+            overtime_normal=overtime_normal,
+            overtime_holiday=overtime_holiday,
+            late_deduction=late_deduction,
+            absence_deduction=absence_deduction,
+            manual_additions=manual_additions,
+            manual_deductions=manual_deductions,
+            advances=advances,
+            net_salary=net_salary,
+            summary_json=json.dumps({
+                'period_start': period_start,
+                'period_end': period_end,
+                'full_month_work_days': full_month_work_days,
+                'total_work_days': total_work_days,
+                'proration': round(proration, 4),
+                'worked_days': len(attended_dates),
+                'late_minutes': late_minutes,
+                'overtime_minutes_normal': overtime_normal_mins,
+                'overtime_minutes_holiday': overtime_holiday_mins,
+                'absent_days': absent_days,
+                'unrecorded_absent': unrecorded_absent,
+                'partial_absent': partial_absent,
+            }, ensure_ascii=False),
+            created_at=now,
+            updated_at=now,
+        )
+
+    cycle.total_net = total_net
+    cycle.computed_at = now
+    cycle.updated_at = now
+    cycle.save()
+    lines = EmployeePayrollLine.objects.filter(payroll_cycle_id=cycle.id).order_by('employee_name')
+    return Response({'success': True, 'cycle': _payroll_cycle_to_dict(cycle), 'lines': [_payroll_line_to_dict(r) for r in lines]})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def employee_payroll_finalize(request, pk):
+    try:
+        cycle = EmployeePayrollCycle.objects.get(id=pk)
+    except EmployeePayrollCycle.DoesNotExist:
+        return Response({'success': False, 'error': 'الدورة غير موجودة'}, status=status.HTTP_404_NOT_FOUND)
+    cycle.is_finalized = True
+    cycle.updated_at = timezone.now()
+    cycle.save()
+    return Response({'success': True})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def employee_payroll_reopen(request, pk):
+    try:
+        cycle = EmployeePayrollCycle.objects.get(id=pk)
+    except EmployeePayrollCycle.DoesNotExist:
+        return Response({'success': False, 'error': 'الدورة غير موجودة'}, status=status.HTTP_404_NOT_FOUND)
+    cycle.is_finalized = False
+    cycle.updated_at = timezone.now()
+    cycle.save()
+    return Response({'success': True})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def employee_punch_upload(request):
+    """رفع ملف البصمة (Punch Time Excel) - يحسب الساعات والتأخير والخصم والراتب"""
+    import io
+    try:
+        import msoffcrypto
+        import pandas as pd
+    except ImportError:
+        return Response({'success': False, 'error': 'تثبيت المكتبات: pip install msoffcrypto-tool openpyxl pandas'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    if 'file' not in request.FILES:
+        return Response({'success': False, 'error': 'يرجى رفع ملف Excel'}, status=status.HTTP_400_BAD_REQUEST)
+
+    uploaded = request.FILES['file']
+    pw_raw = (request.POST.get('password') or '').strip()
+    password = pw_raw or 'Tasaheal@1992'
+    save_attendance = (request.POST.get('save_attendance') or '').lower() in ('1', 'true', 'yes')
+    skip_decrypt = (pw_raw or '').lower() == 'none'  # password=none = ملف غير مشفر (للاختبار)
+
+    try:
+        content = uploaded.read()
+        decrypted = io.BytesIO()
+        if skip_decrypt:
+            decrypted.write(content)
+            decrypted.seek(0)
+        else:
+            try:
+                bio = io.BytesIO(content)
+                office = msoffcrypto.OfficeFile(bio)
+                office.load_key(password=password)
+                office.decrypt(decrypted)
+                decrypted.seek(0)
+            except Exception as e:
+                return Response({'success': False, 'error': f'فشل فك تشفير الملف. تأكد من كلمة المرور: {e}'}, status=status.HTTP_400_BAD_REQUEST)
+
+        xl = pd.ExcelFile(decrypted)
+        sheet_name = xl.sheet_names[0] if xl.sheet_names else None
+        if not sheet_name:
+            return Response({'success': False, 'error': 'الملف فارغ'}, status=status.HTTP_400_BAD_REQUEST)
+
+        decrypted.seek(0)
+        df = pd.read_excel(decrypted, sheet_name=sheet_name, header=None)
+
+        # Infer year from sheet name e.g. "Punch Time(20251201-20251229)" -> 2025
+        year = 2025
+        import re
+        m = re.search(r'20\d{2}', str(sheet_name))
+        if m:
+            year = int(m.group(0)[:4])
+
+        # Find header row: Person ID, Person Name, Department, 12-1, 12-2, ... (may be row 0 or 1)
+        if df.shape[0] < 2:
+            return Response({'success': False, 'error': 'الملف لا يحتوي على بيانات كافية'}, status=status.HTTP_400_BAD_REQUEST)
+
+        header_row_idx = None
+        date_cols = []
+        for row_idx in range(min(5, df.shape[0])):
+            header_row = df.iloc[row_idx]
+            date_cols = []
+            for c in range(3, min(df.shape[1], 35)):
+                val = header_row.iloc[c]
+                if pd.isna(val):
+                    continue
+                s = str(val).strip()
+                if re.match(r'\d{1,2}-\d{1,2}', s):
+                    parts = s.split('-')
+                    if len(parts) == 2:
+                        try:
+                            month, day = int(parts[0]), int(parts[1])
+                            if 1 <= month <= 12 and 1 <= day <= 31:
+                                date_cols.append((c, f"{year}-{month:02d}-{day:02d}"))
+                        except (ValueError, TypeError):
+                            pass
+            if date_cols:
+                header_row_idx = row_idx
+                break
+
+        if not date_cols:
+            return Response({'success': False, 'error': 'لم يتم العثور على أعمدة التواريخ (مثل 12-1, 12-2)'}, status=status.HTTP_400_BAD_REQUEST)
+
+        data_start_row = header_row_idx + 1
+
+        holiday_dates = set(EmployeeHoliday.objects.filter(is_weekly_off=False).values_list('holiday_date', flat=True))
+        weekly_off_days = set(EmployeeHoliday.objects.filter(is_weekly_off=True).values_list('weekday', flat=True))
+        all_profiles = list(EmployeeAccountsProfile.objects.filter(is_active=True))
+        profiles = {}
+        profiles_by_name = {}
+        for p in all_profiles:
+            d = _profile_to_dict(p)
+            if (p.employee_id or '').strip():
+                profiles[str(p.employee_id).strip()] = d
+            if (p.employee_name or '').strip():
+                profiles_by_name[(p.employee_name or '').strip()] = d
+
+        def parse_punch_cell(val):
+            if pd.isna(val) or val is None:
+                return None, None
+            s = str(val).strip()
+            if not s:
+                return None, None
+            parts = [p.strip() for p in s.replace('\n', '\n').split('\n') if p.strip()]
+            times = []
+            for p in parts:
+                if ':' in p:
+                    t = p.split(':')
+                    if len(t) >= 2:
+                        try:
+                            h, m = int(t[0]), int(t[1])
+                            times.append(h * 60 + m)
+                        except (ValueError, IndexError):
+                            pass
+            if not times:
+                return None, None
+            return times[0], times[-1] if len(times) > 1 else None
+
+        def minutes_to_hhmm(m):
+            if m is None:
+                return None
+            h, m = int(m) // 60, int(m) % 60
+            return f"{h:02d}:{m:02d}"
+
+        results = []
+        created_logs = []
+
+        for row_idx in range(data_start_row, df.shape[0]):
+            person_id = str(df.iloc[row_idx, 0]).strip() if not pd.isna(df.iloc[row_idx, 0]) else ''
+            person_name = str(df.iloc[row_idx, 1]).strip() if not pd.isna(df.iloc[row_idx, 1]) else ''
+            department = str(df.iloc[row_idx, 2]).strip() if not pd.isna(df.iloc[row_idx, 2]) else ''
+
+            if not person_name or str(person_name).lower() in ('person name', 'nan'):
+                continue
+
+            pid = str(person_id).strip() if person_id else ''
+            pname = str(person_name).strip() if person_name else ''
+            profile = profiles.get(pid) or profiles_by_name.get(pname)
+            if not profile and pname:
+                for k, v in profiles_by_name.items():
+                    if k and pname and (k in pname or pname in k):
+                        profile = v
+                        break
+            if not profile:
+                profile = {'grace_minutes': 15, 'hourly_rate': 0, 'overtime_normal_multiplier': 1.25, 'overtime_holiday_multiplier': 1.5}
+
+            total_worked = 0
+            total_late = 0
+            total_overtime_normal = 0
+            total_overtime_holiday = 0
+            absent_days = 0.0
+            day_details = []
+
+            for col_idx, work_date in date_cols:
+                cell_val = df.iloc[row_idx, col_idx]
+                in_min, out_min = parse_punch_cell(cell_val)
+                check_in = minutes_to_hhmm(in_min) if in_min is not None else None
+                check_out = minutes_to_hhmm(out_min) if out_min is not None else None
+
+                metrics = _compute_attendance_metrics(
+                    profile, work_date, check_in, check_out,
+                    holiday_dates, weekly_off_days
+                )
+                total_worked += metrics['worked_minutes']
+                total_late += metrics['late_minutes']
+                total_overtime_normal += metrics['overtime_minutes_normal']
+                total_overtime_holiday += metrics['overtime_minutes_holiday']
+                absent_days += metrics['absent_days']
+
+                if save_attendance and (check_in or check_out):
+                    existing = EmployeeAttendanceLog.objects.filter(
+                        work_date=work_date
+                    ).filter(
+                        Q(employee_id=person_id) | Q(employee_name=person_name)
+                    ).first()
+                    if not existing:
+                        log_id = str(uuid.uuid4())
+                        now = timezone.now()
+                        EmployeeAttendanceLog.objects.create(
+                            id=log_id,
+                            employee_profile_id=profile.get('id') or '',
+                            employee_id=person_id,
+                            employee_name=person_name,
+                            work_date=work_date,
+                            check_in_time=check_in or '',
+                            check_out_time=check_out or '',
+                            worked_minutes=metrics['worked_minutes'],
+                            late_minutes=metrics['late_minutes'],
+                            overtime_minutes_normal=metrics['overtime_minutes_normal'],
+                            overtime_minutes_holiday=metrics['overtime_minutes_holiday'],
+                            absent_days=metrics['absent_days'],
+                            created_at=now,
+                            updated_at=now,
+                        )
+                        created_logs.append({'employee_name': person_name, 'work_date': work_date})
+
+            hourly = _safe_float(profile.get('hourly_rate'), 0)
+            late_deduction = (total_late / 60.0) * hourly
+            day_rate = hourly * 8
+            absence_deduction = absent_days * day_rate
+            overtime_normal_pay = (total_overtime_normal / 60.0) * hourly * _safe_float(profile.get('overtime_normal_multiplier'), 1.25)
+            overtime_holiday_pay = (total_overtime_holiday / 60.0) * hourly * _safe_float(profile.get('overtime_holiday_multiplier'), 1.5)
+
+            base_earned = (total_worked / 60.0) * hourly
+            period_start = date_cols[0][1]
+            period_end = date_cols[-1][1]
+            # For comps: use full month (e.g. 12-01 to 12-31) so bonuses/deductions dated month-end are included
+            try:
+                ps = datetime.strptime(period_start, "%Y-%m-%d").date()
+                if ps.month == 12:
+                    next_first = datetime(ps.year + 1, 1, 1).date()
+                else:
+                    next_first = datetime(ps.year, ps.month + 1, 1).date()
+                comp_month_end = (next_first - timedelta(days=1)).strftime("%Y-%m-%d")
+            except Exception:
+                comp_month_end = period_end
+            comps = EmployeeCompensation.objects.filter(comp_date__gte=period_start, comp_date__lte=comp_month_end)
+            if profile.get('id'):
+                comps = comps.filter(
+                    Q(employee_profile_id=profile.get('id')) |
+                    Q(employee_id=pid) | Q(employee_id=person_id) |
+                    Q(employee_name=pname) | Q(employee_name=person_name)
+                )
+            else:
+                comps = comps.filter(Q(employee_id=pid) | Q(employee_name=pname) | Q(employee_id=person_id) | Q(employee_name=person_name))
+            def _ct(v):
+                return (str(v or '').strip().lower())
+            bonuses = sum(_safe_float(c.amount) for c in comps if _ct(c.comp_type) in ['bonus', 'addition'])
+            deductions = sum(_safe_float(c.amount) for c in comps if _ct(c.comp_type) == 'deduction')
+            advances = sum(_safe_float(c.amount) for c in comps if _ct(c.comp_type) == 'advance')
+
+            net_salary = base_earned + overtime_normal_pay + overtime_holiday_pay + bonuses - late_deduction - absence_deduction - deductions - advances
+
+            results.append({
+                'employee_id': person_id,
+                'employee_name': person_name,
+                'branch': department,
+                'worked_hours': round(total_worked / 60.0, 2),
+                'late_minutes': total_late,
+                'absent_days': round(absent_days, 2),
+                'base_earned': round(base_earned, 2),
+                'overtime_normal': round(overtime_normal_pay, 2),
+                'overtime_holiday': round(overtime_holiday_pay, 2),
+                'late_deduction': round(late_deduction, 2),
+                'absence_deduction': round(absence_deduction, 2),
+                'bonuses': round(bonuses, 2),
+                'deductions': round(deductions, 2),
+                'advances': round(advances, 2),
+                'net_salary': round(net_salary, 2),
+                'hourly_rate': hourly,
+                'profile_matched': bool(profile.get('id')),
+            })
+
+        return Response({
+            'success': True,
+            'results': results,
+            'period_start': date_cols[0][1],
+            'period_end': date_cols[-1][1],
+            'saved_attendance_count': len(created_logs) if save_attendance else 0,
+            'saved_logs': created_logs[:50] if save_attendance else [],
+        })
+
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+# ============ Treasury ============
+
+def _treasury_tx_to_dict(rec):
+    pm = (rec.payment_method or 'cash') if hasattr(rec, 'payment_method') else 'cash'
+    return {
+        'id': rec.id,
+        'transaction_type': rec.transaction_type,
+        'amount': _safe_float(rec.amount),
+        'payment_method': pm,
+        'category': rec.category or '',
+        'notes': rec.notes or '',
+        'transaction_date': rec.transaction_date or '',
+        'balance_after': _safe_float(rec.balance_after),
+        'created_by_username': getattr(rec, 'created_by_username', None) or '',
+        'created_at': rec.created_at,
+        'updated_at': rec.updated_at,
+    }
+
+
+def _treasury_current_balance(branch=None):
+    qs = TreasuryTransaction.objects.all()
+    if branch:
+        qs = qs.filter(branch=branch)
+    adds = qs.filter(transaction_type='deposit').aggregate(v=Sum('amount'))['v'] or 0
+    cuts = qs.filter(transaction_type='expense').aggregate(v=Sum('amount'))['v'] or 0
+    return _safe_float(adds) - _safe_float(cuts)
+
+
+def _finance_client_money_remaining(branch=None):
+    qs = FinanceRequestIndex.objects.all()
+    exp_qs = FinanceExpenseTransaction.objects.all()
+    if branch:
+        qs = qs.filter(branch=branch)
+        exp_qs = exp_qs.filter(branch=branch)
+    total_paid = _safe_float(qs.aggregate(v=Sum('paid_amount'))['v'] or 0)
+    total_expenses = _safe_float(exp_qs.aggregate(v=Sum('amount'))['v'] or 0)
+    return total_paid - total_expenses
+
+
+def _treasury_qs_by_branch(branch):
+    qs = TreasuryTransaction.objects.all()
+    if branch:
+        qs = qs.filter(branch=branch)
+    return qs
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def treasury_summary(request):
+    branch = request.query_params.get('branch', '').strip() or None
+    qs = _treasury_qs_by_branch(branch)
+    total_deposits = _safe_float(qs.filter(transaction_type='deposit').aggregate(v=Sum('amount'))['v'] or 0)
+    total_expenses = _safe_float(qs.filter(transaction_type='expense').aggregate(v=Sum('amount'))['v'] or 0)
+    qs_cash = qs.filter(Q(payment_method='cash') | Q(payment_method__isnull=True) | Q(payment_method=''))
+    total_cash_d = _safe_float(qs_cash.filter(transaction_type='deposit').aggregate(v=Sum('amount'))['v'] or 0)
+    total_cash_e = _safe_float(qs_cash.filter(transaction_type='expense').aggregate(v=Sum('amount'))['v'] or 0)
+    total_cash_t_out = _safe_float(qs.filter(transaction_type='transfer', payment_method='cash_to_bank').aggregate(v=Sum('amount'))['v'] or 0)
+    total_cash_t_in = _safe_float(qs.filter(transaction_type='transfer', payment_method='bank_to_cash').aggregate(v=Sum('amount'))['v'] or 0)
+    total_cash = round(total_cash_d - total_cash_e - total_cash_t_out + total_cash_t_in, 2)
+    qs_bank = qs.filter(payment_method='bank')
+    total_bank_d = _safe_float(qs_bank.filter(transaction_type='deposit').aggregate(v=Sum('amount'))['v'] or 0)
+    total_bank_e = _safe_float(qs_bank.filter(transaction_type='expense').aggregate(v=Sum('amount'))['v'] or 0)
+    total_bank_t_in = _safe_float(qs.filter(transaction_type='transfer', payment_method='cash_to_bank').aggregate(v=Sum('amount'))['v'] or 0)
+    total_bank_t_out = _safe_float(qs.filter(transaction_type='transfer', payment_method='bank_to_cash').aggregate(v=Sum('amount'))['v'] or 0)
+    total_bank = round(total_bank_d - total_bank_e + total_bank_t_in - total_bank_t_out, 2)
+    return Response({
+        'current_balance': total_deposits - total_expenses,
+        'total_deposits': total_deposits,
+        'total_expenses': total_expenses,
+        'total_cash': total_cash,
+        'total_bank': total_bank,
+        'transactions_count': qs.count(),
+    })
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+def treasury_transactions(request):
+    if request.method == 'GET':
+        search = request.query_params.get('search', '').strip()
+        branch = request.query_params.get('branch', '').strip() or None
+        payment_method = request.query_params.get('payment_method', '').strip().lower()
+        limit_param = request.query_params.get('limit', '').strip()
+        offset_param = request.query_params.get('offset', '').strip()
+        qs = _treasury_qs_by_branch(branch).order_by('-transaction_date', '-updated_at')
+        if payment_method in ('cash', 'bank'):
+            if payment_method == 'cash':
+                qs = qs.filter(Q(payment_method='cash') | Q(payment_method__isnull=True) | Q(payment_method=''))
+            else:
+                qs = qs.filter(payment_method='bank')
+        if search:
+            qs = qs.filter(
+                Q(transaction_type__icontains=search) |
+                Q(category__icontains=search) |
+                Q(notes__icontains=search) |
+                Q(transaction_date__icontains=search)
+            )
+        if limit_param.isdigit():
+            limit = min(int(limit_param), 50000)
+            offset = int(offset_param) if offset_param.isdigit() else 0
+            qs = qs[offset:offset + limit]
+        return Response([_treasury_tx_to_dict(r) for r in qs])
+
+    data = dict(request.data)
+    tx_type = (data.get('transaction_type') or '').strip()
+    amount = _safe_float(data.get('amount'), 0)
+    category = (data.get('category') or '').strip()
+    notes = data.get('notes', '')
+    tx_date = (data.get('transaction_date') or timezone.now().date().isoformat()).strip()
+    branch = _branch_from_data(data)
+
+    if tx_type not in ['deposit', 'expense', 'transfer']:
+        return Response({'success': False, 'error': 'نوع الحركة غير صحيح'}, status=status.HTTP_400_BAD_REQUEST)
+    if amount <= 0:
+        return Response({'success': False, 'error': 'المبلغ يجب أن يكون أكبر من صفر'}, status=status.HTTP_400_BAD_REQUEST)
+
+    branch_filter = (data.get('branchFilter') or data.get('branch') or '').strip() or branch
+    treasury_balance = _treasury_current_balance(branch_filter)
+    client_money = _finance_client_money_remaining(branch_filter)
+    available_balance = treasury_balance + client_money
+    qs = _treasury_qs_by_branch(branch_filter)
+    qs_cash = qs.filter(Q(payment_method='cash') | Q(payment_method__isnull=True) | Q(payment_method=''))
+    total_cash_d = _safe_float(qs_cash.filter(transaction_type='deposit').aggregate(v=Sum('amount'))['v'] or 0)
+    total_cash_e = _safe_float(qs_cash.filter(transaction_type='expense').aggregate(v=Sum('amount'))['v'] or 0)
+    total_cash_t_out = _safe_float(qs.filter(transaction_type='transfer', payment_method='cash_to_bank').aggregate(v=Sum('amount'))['v'] or 0)
+    total_cash_t_in = _safe_float(qs.filter(transaction_type='transfer', payment_method='bank_to_cash').aggregate(v=Sum('amount'))['v'] or 0)
+    total_cash = round(total_cash_d - total_cash_e - total_cash_t_out + total_cash_t_in, 2)
+    total_bank_d = _safe_float(qs.filter(payment_method='bank', transaction_type='deposit').aggregate(v=Sum('amount'))['v'] or 0)
+    total_bank_e = _safe_float(qs.filter(payment_method='bank', transaction_type='expense').aggregate(v=Sum('amount'))['v'] or 0)
+    total_bank_t_in = _safe_float(qs.filter(transaction_type='transfer', payment_method='cash_to_bank').aggregate(v=Sum('amount'))['v'] or 0)
+    total_bank_t_out = _safe_float(qs.filter(transaction_type='transfer', payment_method='bank_to_cash').aggregate(v=Sum('amount'))['v'] or 0)
+    total_bank = round(total_bank_d - total_bank_e + total_bank_t_in - total_bank_t_out, 2)
+    if tx_type == 'expense' and amount > available_balance:
+        return Response({'success': False, 'error': 'الرصيد الحالي في الخزنة لا يكفي لتنفيذ المصروف'}, status=status.HTTP_400_BAD_REQUEST)
+    pm_raw = (data.get('payment_method') or 'cash').strip().lower()
+    category = (data.get('category') or '').strip()
+    if tx_type == 'transfer':
+        if pm_raw == 'cash_to_bank' and amount > total_cash:
+            return Response({'success': False, 'error': 'رصيد الكاش لا يكفي للنقل'}, status=status.HTTP_400_BAD_REQUEST)
+        if pm_raw == 'bank_to_cash' and amount > total_bank:
+            return Response({'success': False, 'error': 'رصيد الحساب البنكي لا يكفي للنقل'}, status=status.HTTP_400_BAD_REQUEST)
+        pm = 'cash_to_bank' if pm_raw == 'cash_to_bank' else 'bank_to_cash'
+        category = category or ('نقل من كاش لحساب بنكي' if pm == 'cash_to_bank' else 'نقل من حساب بنكي لكاش')
+    else:
+        pm = 'bank' if pm_raw == 'bank' else 'cash'
+    balance_after = treasury_balance if tx_type == 'transfer' else (treasury_balance + amount if tx_type == 'deposit' else treasury_balance - amount)
+    now = timezone.now()
+    row = {
+        'id': data.get('id') or str(uuid.uuid4()),
+        'transaction_type': tx_type,
+        'amount': amount,
+        'payment_method': pm,
+        'category': category,
+        'notes': notes,
+        'transaction_date': tx_date,
+        'balance_after': balance_after,
+        'branch': branch,
+        'created_by_user_id': (data.get('created_by_user_id') or '').strip() or None,
+        'created_by_username': (data.get('created_by_username') or '').strip() or None,
+        'created_at': now,
+        'updated_at': now,
+    }
+    try:
+        TreasuryTransaction.objects.create(**row)
+        return Response({'success': True, 'id': row['id']}, status=status.HTTP_201_CREATED)
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+# ============ Pending Treasury Requests (إيداع/سحب معلق - تظهر لكل الأجهزة) ============
+
+def _pending_treasury_qs(branch_filter):
+    qs = PendingTreasuryRequest.objects.all()
+    if branch_filter and branch_filter in ('tagamoa', 'faisal'):
+        qs = qs.filter(branch=branch_filter)
+    return qs
+
+
+def _pending_to_dict(r):
+    return {
+        'id': r.id,
+        'type': r.request_type,
+        'request_type': r.request_type,
+        'amount': float(r.amount or 0),
+        'category': r.category or '',
+        'payment_method': r.payment_method or 'cash',
+        'notes': r.notes or '',
+        'transaction_date': r.transaction_date or '',
+        'from_page': r.from_page or '',
+        'branch': r.branch or '',
+        'created_by_username': r.created_by_username or '',
+        'created_at': r.created_at.isoformat() if r.created_at else '',
+    }
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def pending_treasury_list(request):
+    """قائمة طلبات الإيداع والسحب المعلقة"""
+    branch = request.query_params.get('branch', '').strip() or None
+    qs = _pending_treasury_qs(branch).order_by('-created_at')
+    deposits = [_pending_to_dict(r) for r in qs.filter(request_type='deposit')]
+    withdrawals = [_pending_to_dict(r) for r in qs.filter(request_type='withdrawal')]
+    return Response({'deposits': deposits, 'withdrawals': withdrawals})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def pending_treasury_create(request):
+    """إنشاء طلب إيداع أو سحب معلق"""
+    data = dict(request.data)
+    req_type = (data.get('type') or data.get('request_type') or '').strip().lower()
+    if req_type not in ('deposit', 'withdrawal'):
+        return Response({'success': False, 'error': 'نوع الطلب يجب أن يكون deposit أو withdrawal'}, status=status.HTTP_400_BAD_REQUEST)
+    amount = _safe_float(data.get('amount'), 0)
+    if amount <= 0:
+        return Response({'success': False, 'error': 'المبلغ يجب أن يكون أكبر من صفر'}, status=status.HTTP_400_BAD_REQUEST)
+    category = (data.get('category') or '').strip() or ('إيداع معتمد' if req_type == 'deposit' else 'سحب معتمد')
+    pm = (data.get('payment_method') or 'cash').strip().lower()
+    pm = 'bank' if pm == 'bank' else 'cash'
+    ctx = _user_context_from_data(data)
+    branch = ctx['branch'] or _branch_from_data(data)
+    row = {
+        'id': data.get('id') or str(uuid.uuid4()),
+        'request_type': req_type,
+        'amount': amount,
+        'category': category,
+        'payment_method': pm,
+        'notes': (data.get('notes') or '').strip(),
+        'transaction_date': (data.get('transaction_date') or timezone.now().date().isoformat()).strip() if req_type == 'deposit' else None,
+        'from_page': (data.get('from_page') or '').strip() or None,
+        'branch': branch,
+        'created_by_user_id': ctx.get('created_by_user_id'),
+        'created_by_username': ctx.get('created_by_username'),
+        'created_at': timezone.now(),
+        'linked_module_key': (data.get('linked_module_key') or '').strip() or None,
+        'linked_request_id': (data.get('linked_request_id') or '').strip() or None,
+        'expense_item': (data.get('expense_item') or '').strip() or None,
+        'expense_date': (data.get('expense_date') or '').strip() or None,
+        'expense_notes': (data.get('expense_notes') or '').strip() or None,
+    }
+    try:
+        PendingTreasuryRequest.objects.create(**row)
+        return Response({'success': True, 'id': row['id']}, status=status.HTTP_201_CREATED)
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def pending_treasury_approve(request, pk):
+    """الموافقة على الطلب وتنفيذه ثم حذفه. لو مصروف من فلوس عميل: نضيف المصروف أولاً عند الموافقة فقط."""
+    try:
+        req = PendingTreasuryRequest.objects.get(id=pk)
+    except PendingTreasuryRequest.DoesNotExist:
+        return Response({'success': False, 'error': 'الطلب غير موجود'}, status=status.HTTP_404_NOT_FOUND)
+    tx_type = 'deposit' if req.request_type == 'deposit' else 'expense'
+    branch_filter = (request.data.get('branch') or request.data.get('branchFilter') or req.branch or '').strip() or None
+
+    # مصروف من فلوس عميل: نضيف المصروف لحساب العميل عند الموافقة فقط (لم يكن مضافاً من قبل)
+    if tx_type == 'expense' and req.linked_module_key and req.linked_request_id and req.expense_item:
+        idx = FinanceRequestIndex.objects.filter(module_key=req.linked_module_key, request_id=req.linked_request_id).first()
+        if not idx:
+            _sync_finance_index()
+            idx = FinanceRequestIndex.objects.filter(module_key=req.linked_module_key, request_id=req.linked_request_id).first()
+        if idx:
+            expense_date = (req.expense_date or timezone.now().date().isoformat()).strip()
+            FinanceExpenseTransaction.objects.create(
+                id=str(uuid.uuid4()),
+                module_key=req.linked_module_key,
+                request_id=req.linked_request_id,
+                amount=req.amount,
+                expense_item=req.expense_item,
+                notes=req.expense_notes or '',
+                expense_date=expense_date,
+                branch=branch_filter,
+                created_by_user_id=getattr(request.user, 'id', None),
+                created_by_username=getattr(request.user, 'username', None),
+                created_at=timezone.now(),
+            )
+    data = {
+        'transaction_type': tx_type,
+        'amount': float(req.amount),
+        'category': req.category or ('إيداع معتمد' if tx_type == 'deposit' else 'سحب معتمد'),
+        'payment_method': req.payment_method or 'cash',
+        'notes': (req.notes or '') + (f' (من صفحة {req.from_page})' if req.from_page else ''),
+        'transaction_date': req.transaction_date or timezone.now().date().isoformat(),
+        'branch': branch_filter,
+    }
+    treasury_balance = _treasury_current_balance(branch_filter or None)
+    if tx_type == 'expense':
+        qs = _treasury_qs_by_branch(branch_filter or None)
+        qs_cash = qs.filter(Q(payment_method='cash') | Q(payment_method__isnull=True) | Q(payment_method__exact=''))
+        total_cash_d = _safe_float(qs_cash.filter(transaction_type='deposit').aggregate(v=Sum('amount'))['v'] or 0)
+        total_cash_e = _safe_float(qs_cash.filter(transaction_type='expense').aggregate(v=Sum('amount'))['v'] or 0)
+        total_cash_t_out = _safe_float(qs.filter(transaction_type='transfer', payment_method='cash_to_bank').aggregate(v=Sum('amount'))['v'] or 0)
+        total_cash_t_in = _safe_float(qs.filter(transaction_type='transfer', payment_method='bank_to_cash').aggregate(v=Sum('amount'))['v'] or 0)
+        total_cash = round(total_cash_d - total_cash_e - total_cash_t_out + total_cash_t_in, 2)
+        total_bank_d = _safe_float(qs.filter(payment_method='bank', transaction_type='deposit').aggregate(v=Sum('amount'))['v'] or 0)
+        total_bank_e = _safe_float(qs.filter(payment_method='bank', transaction_type='expense').aggregate(v=Sum('amount'))['v'] or 0)
+        total_bank_t_in = _safe_float(qs.filter(transaction_type='transfer', payment_method='cash_to_bank').aggregate(v=Sum('amount'))['v'] or 0)
+        total_bank_t_out = _safe_float(qs.filter(transaction_type='transfer', payment_method='bank_to_cash').aggregate(v=Sum('amount'))['v'] or 0)
+        total_bank = round(total_bank_d - total_bank_e + total_bank_t_in - total_bank_t_out, 2)
+        available = total_cash if (data['payment_method'] == 'cash') else total_bank
+        if float(req.amount) > available:
+            return Response({'success': False, 'error': 'الرصيد لا يكفي لتنفيذ السحب'}, status=status.HTTP_400_BAD_REQUEST)
+    tb = _treasury_current_balance(branch_filter or None)
+    amt = float(req.amount)
+    balance_after = round(tb + amt, 2) if tx_type == 'deposit' else round(tb - amt, 2)
+    try:
+        TreasuryTransaction.objects.create(
+            id=str(uuid.uuid4()),
+            transaction_type=tx_type,
+            amount=req.amount,
+            payment_method=data['payment_method'],
+            category=data['category'],
+            notes=data['notes'],
+            transaction_date=data['transaction_date'],
+            balance_after=balance_after,
+            branch=branch_filter or None,
+            created_by_user_id=getattr(request.user, 'id', None),
+            created_by_username=getattr(request.user, 'username', None),
+            created_at=timezone.now(),
+            updated_at=timezone.now(),
+        )
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
+    req.delete()
+    return Response({'success': True})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def pending_treasury_reject(request, pk):
+    """رفض الطلب وحذفه"""
+    try:
+        req = PendingTreasuryRequest.objects.get(id=pk)
+    except PendingTreasuryRequest.DoesNotExist:
+        return Response({'success': False, 'error': 'الطلب غير موجود'}, status=status.HTTP_404_NOT_FOUND)
+    req.delete()
+    return Response({'success': True})
+
+
+# ============ Central Finance ============
+
+def _safe_json_obj(v):
+    if isinstance(v, dict):
+        return v
+    if isinstance(v, str) and v:
+        try:
+            return json.loads(v)
+        except Exception:
+            return {}
+    return {}
+
+
+def _extract_customer_name(module_key, rec):
+    if module_key == 'customers':
+        return rec.client_name or ''
+    if module_key == 'pharmacy_licenses':
+        return rec.client_name or ''
+    if module_key in ['pharmacy_marketing_sale', 'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing', 'preliminary_inspection_sale', 'engineering_drawing_request', 'facility_search_request']:
+        cd = _safe_json_obj(getattr(rec, 'client_data', None))
+        return cd.get('client_name') or cd.get('name') or ''
+    if module_key == 'pharmacist_registration':
+        pd = _safe_json_obj(getattr(rec, 'pharmacist_data', None))
+        return pd.get('name') or pd.get('pharmacist_name') or ''
+    if module_key in ['certificate', 'legal_consultation']:
+        cd = _safe_json_obj(getattr(rec, 'client_data', None))
+        return cd.get('client_name') or cd.get('name') or ''
+    if module_key == 'marketing_order':
+        cd = _safe_json_obj(getattr(rec, 'client_data', None))
+        return cd.get('client_name') or cd.get('name') or ''
+    return ''
+
+
+def _extract_customer_contact(module_key, rec):
+    out = {'phone': '', 'national_id': '', 'address': ''}
+    if module_key == 'customers':
+        out['phone'] = rec.phone or ''
+        out['national_id'] = rec.national_id or ''
+        out['address'] = rec.address or ''
+        return out
+    if module_key == 'pharmacy_licenses':
+        out['phone'] = rec.client_mobile or ''
+        out['national_id'] = rec.client_national_id or ''
+        out['address'] = rec.client_address or ''
+        return out
+    cd = _safe_json_obj(getattr(rec, 'client_data', None))
+    pd = _safe_json_obj(getattr(rec, 'pharmacist_data', None))
+    if module_key == 'pharmacist_registration':
+        out['phone'] = pd.get('phone') or pd.get('mobile') or ''
+        out['national_id'] = pd.get('national_id') or pd.get('national_id_number') or ''
+        out['address'] = pd.get('address') or ''
+    else:
+        out['phone'] = cd.get('client_phone') or cd.get('phone') or cd.get('mobile') or ''
+        out['national_id'] = cd.get('national_id') or cd.get('client_national_id') or ''
+        out['address'] = cd.get('client_address') or cd.get('address') or ''
+    return out
+
+
+def _extract_title(module_key, rec):
+    default = f"{module_key} - {rec.id}"
+    if module_key == 'pharmacy_licenses':
+        return f"ترخيص صيدلية - {rec.client_name or rec.id}"
+    if module_key == 'customers':
+        return f"عميل - {rec.client_name or rec.id}"
+    if module_key == 'certificate':
+        return f"شهادات - {getattr(rec, 'certificate_type', '') or rec.id}"
+    if module_key == 'legal_consultation':
+        return f"استشارات قانونية - {getattr(rec, 'consultation_type', '') or rec.id}"
+    return default
+
+
+# تحويل pharmacy_license (من الفرونت) إلى pharmacy_licenses (المستخدم في الـ sync)
+MODULE_KEY_ALIASES = {'pharmacy_license': 'pharmacy_licenses'}
+
+# العملاء (قائمة العملاء) غير مرتبطين بالماليات/التقارير/بيانات النشاط
+FINANCE_MODULES = {
+    'pharmacy_licenses': {'model': PharmacyLicense, 'price_field': 'service_value', 'paid_field': 'amount_paid'},
+    'pharmacy_marketing_sale': {'model': PharmacyMarketingSale, 'price_field': 'price', 'paid_field': 'paid_amount'},
+    'preliminary_inspection_sale': {'model': PreliminaryInspectionSale, 'price_field': 'price', 'paid_field': 'paid_amount'},
+    'licensed_warehouse_marketing': {'model': LicensedWarehouseMarketing, 'price_field': 'price', 'paid_field': 'paid_amount'},
+    'place_warehouse_marketing': {'model': PlaceWarehouseMarketing, 'price_field': 'price', 'paid_field': 'paid_amount'},
+    'clinic_medical_center_marketing': {'model': ClinicMedicalCenterMarketing, 'price_field': 'price', 'paid_field': 'paid_amount'},
+    'pharmacist_registration': {'model': PharmacistRegistration, 'price_field': 'price', 'paid_field': 'paid_amount'},
+    'engineering_drawing_request': {'model': EngineeringDrawingRequest, 'price_field': 'price', 'paid_field': 'paid_amount'},
+    'facility_search_request': {'model': FacilitySearchRequest, 'price_field': 'price', 'paid_field': 'paid_amount'},
+    'certificate': {'model': Certificate, 'price_field': 'price', 'paid_field': 'paid_amount'},
+    'legal_consultation': {'model': LegalConsultation, 'price_field': 'price', 'paid_field': 'paid_amount'},
+    'marketing_order': {'model': MarketingOrder, 'price_field': 'price', 'paid_field': 'paid_amount'},
+}
+
+
+def _sync_finance_index():
+    now = timezone.now()
+    for module_key, cfg in FINANCE_MODULES.items():
+        model = cfg['model']
+        price_field = cfg['price_field']
+        paid_field = cfg['paid_field']
+        records = model.objects.all()
+        for rec in records:
+            price_val = _safe_float(getattr(rec, price_field, 0), 0)
+            paid_val = _safe_float(getattr(rec, paid_field, 0), 0)
+            remaining = max(price_val - paid_val, 0)
+            status = 'paid' if remaining <= 0 else ('partial' if paid_val > 0 else 'unpaid')
+            idx = FinanceRequestIndex.objects.filter(module_key=module_key, request_id=rec.id).first()
+            branch_val = getattr(rec, 'branch', None) if hasattr(rec, 'branch') else None
+            contact = _extract_customer_contact(module_key, rec)
+            if idx:
+                idx.title = _extract_title(module_key, rec)
+                idx.customer_name = _extract_customer_name(module_key, rec)
+                idx.customer_phone = contact.get('phone') or ''
+                idx.customer_national_id = contact.get('national_id') or ''
+                idx.customer_address = contact.get('address') or ''
+                idx.price = price_val
+                idx.paid_amount = paid_val
+                idx.remaining_amount = remaining
+                idx.status = status
+                idx.updated_at = getattr(rec, 'updated_at', now) or now
+                if branch_val is not None:
+                    idx.branch = branch_val
+                idx.save()
+            else:
+                FinanceRequestIndex.objects.create(
+                    id=str(uuid.uuid4()),
+                    module_key=module_key,
+                    request_id=rec.id,
+                    title=_extract_title(module_key, rec),
+                    customer_name=_extract_customer_name(module_key, rec),
+                    customer_phone=contact.get('phone') or '',
+                    customer_national_id=contact.get('national_id') or '',
+                    customer_address=contact.get('address') or '',
+                    price=price_val,
+                    paid_amount=paid_val,
+                    remaining_amount=remaining,
+                    status=status,
+                    branch=branch_val,
+                    created_at=getattr(rec, 'created_at', now) or now,
+                    updated_at=getattr(rec, 'updated_at', now) or now,
+                )
+
+
+def _finance_idx_to_dict(rec):
+    return {
+        'id': rec.id,
+        'module_key': rec.module_key,
+        'request_id': rec.request_id,
+        'title': rec.title or '',
+        'customer_name': rec.customer_name or '',
+        'customer_phone': getattr(rec, 'customer_phone', None) or '',
+        'customer_national_id': getattr(rec, 'customer_national_id', None) or '',
+        'customer_address': getattr(rec, 'customer_address', None) or '',
+        'price': _safe_float(rec.price),
+        'paid_amount': _safe_float(rec.paid_amount),
+        'remaining_amount': _safe_float(rec.remaining_amount),
+        'status': rec.status or '',
+        'branch': getattr(rec, 'branch', None),
+        'created_at': rec.created_at,
+        'updated_at': rec.updated_at,
+    }
+
+
+def _finance_request_total_expenses(module_key, request_id):
+    return _safe_float(
+        FinanceExpenseTransaction.objects.filter(module_key=module_key, request_id=request_id).aggregate(v=Sum('amount'))['v'] or 0
+    )
+
+
+def _finance_payment_to_dict(rec):
+    return {
+        'id': rec.id,
+        'module_key': rec.module_key,
+        'request_id': rec.request_id,
+        'amount': _safe_float(rec.amount),
+        'payment_date': rec.payment_date or '',
+        'method': rec.method or '',
+        'notes': rec.notes or '',
+        'created_at': rec.created_at,
+    }
+
+
+def _finance_expense_to_dict(rec):
+    return {
+        'id': rec.id,
+        'module_key': rec.module_key,
+        'request_id': rec.request_id,
+        'amount': _safe_float(rec.amount),
+        'expense_item': rec.expense_item or '',
+        'notes': rec.notes or '',
+        'expense_date': rec.expense_date or '',
+        'created_at': rec.created_at,
+    }
+
+
+def _update_source_paid_amount(module_key, request_id, paid_amount):
+    cfg = FINANCE_MODULES.get(module_key)
+    if not cfg:
+        return
+    model = cfg['model']
+    paid_field = cfg['paid_field']
+    update_data = {paid_field: paid_amount, 'updated_at': timezone.now()}
+    try:
+        model.objects.filter(id=request_id).update(**update_data)
+    except Exception:
+        pass
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def finance_requests(request):
+    _sync_finance_index()
+    search = request.query_params.get('search', '').strip()
+    module_key = request.query_params.get('module_key', '').strip()
+    status_filter = request.query_params.get('status', '').strip()
+    branch = request.query_params.get('branch', '').strip() or None
+    qs = FinanceRequestIndex.objects.all().exclude(module_key='customers').order_by('-updated_at')
+    if branch:
+        qs = qs.filter(Q(branch=branch) | Q(branch__isnull=True) | Q(branch=''))
+    if module_key:
+        qs = qs.filter(module_key=module_key)
+    if status_filter:
+        qs = qs.filter(status=status_filter)
+    if search:
+        qs = qs.filter(Q(title__icontains=search) | Q(customer_name__icontains=search) | Q(module_key__icontains=search) | Q(request_id__icontains=search) | Q(id__icontains=search) | Q(status__icontains=search))
+    return Response([_finance_idx_to_dict(r) for r in qs])
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def finance_request_upsert(request):
+    data = dict(request.data)
+    module_key = (data.get('module_key') or '').strip()
+    module_key = MODULE_KEY_ALIASES.get(module_key, module_key)
+    request_id = (data.get('request_id') or '').strip()
+    if module_key == 'customers':
+        return Response({'success': False, 'error': 'لا يمكن ربط قائمة العملاء بالماليات'}, status=status.HTTP_400_BAD_REQUEST)
+    if not module_key or not request_id:
+        return Response({'success': False, 'error': 'module_key and request_id are required'}, status=status.HTTP_400_BAD_REQUEST)
+    now = timezone.now()
+    price = _safe_float(data.get('price', 0), 0)
+    paid_amount = _safe_float(data.get('paid_amount', 0), 0)
+    remaining = max(price - paid_amount, 0)
+    branch = _branch_from_data(data)
+    created_by_user_id = (data.get('created_by_user_id') or '').strip() or None
+    created_by_username = (data.get('created_by_username') or '').strip() or None
+    rec = FinanceRequestIndex.objects.filter(module_key=module_key, request_id=request_id).first()
+    cust_phone = (data.get('customer_phone') or '').strip() or None
+    cust_national_id = (data.get('customer_national_id') or '').strip() or None
+    cust_address = (data.get('customer_address') or '').strip() or None
+    if rec:
+        old_paid = _safe_float(rec.paid_amount)
+        rec.title = data.get('title', rec.title)
+        rec.customer_name = data.get('customer_name', rec.customer_name)
+        if cust_phone is not None:
+            rec.customer_phone = cust_phone
+        if cust_national_id is not None:
+            rec.customer_national_id = cust_national_id
+        if cust_address is not None:
+            rec.customer_address = cust_address
+        rec.price = price
+        rec.paid_amount = paid_amount
+        rec.remaining_amount = remaining
+        rec.status = 'paid' if remaining <= 0 else ('partial' if paid_amount > 0 else 'unpaid')
+        if branch is not None:
+            rec.branch = branch
+        if created_by_user_id is not None:
+            rec.created_by_user_id = created_by_user_id
+        if created_by_username is not None:
+            rec.created_by_username = created_by_username
+        rec.updated_at = now
+        rec.save()
+        _update_source_paid_amount(module_key, request_id, paid_amount)
+        delta = paid_amount - old_paid
+        if delta > 0.001:
+            pm = 'cash'
+            method_display = 'كاش'
+            branch_filter = branch or ''
+            treasury_balance = _treasury_current_balance(branch_filter)
+            balance_after = round(treasury_balance + delta, 2)
+            FinancePaymentTransaction.objects.create(
+                id=str(uuid.uuid4()),
+                module_key=module_key,
+                request_id=request_id,
+                amount=delta,
+                payment_date=now.date().isoformat(),
+                method=method_display,
+                notes=f"مدفوع من صفحة الطلب",
+                branch=branch_filter or branch,
+                created_by_user_id=created_by_user_id,
+                created_by_username=created_by_username,
+                created_at=now,
+            )
+            TreasuryTransaction.objects.create(
+                id=str(uuid.uuid4()),
+                transaction_type='deposit',
+                amount=delta,
+                payment_method=pm,
+                category=f"سداد طلب - {rec.title or ''}"[:255],
+                notes=f"مدفوع من صفحة الطلب {module_key}/{request_id}",
+                transaction_date=now.date().isoformat(),
+                balance_after=balance_after,
+                branch=branch_filter or branch,
+                created_by_user_id=created_by_user_id,
+                created_by_username=created_by_username,
+                created_at=now,
+                updated_at=now,
+            )
+    else:
+        rec = FinanceRequestIndex.objects.create(
+            id=data.get('id') or str(uuid.uuid4()),
+            module_key=module_key,
+            request_id=request_id,
+            title=data.get('title', ''),
+            customer_name=data.get('customer_name', ''),
+            customer_phone=cust_phone or '',
+            customer_national_id=cust_national_id or '',
+            customer_address=cust_address or '',
+            price=price,
+            paid_amount=paid_amount,
+            remaining_amount=remaining,
+            status='paid' if remaining <= 0 else ('partial' if paid_amount > 0 else 'unpaid'),
+            branch=branch,
+            created_by_user_id=created_by_user_id,
+            created_by_username=created_by_username,
+            created_at=now,
+            updated_at=now,
+        )
+        _update_source_paid_amount(module_key, request_id, paid_amount)
+        if paid_amount > 0.001:
+            pm = 'cash'
+            method_display = 'كاش'
+            branch_filter = branch or ''
+            treasury_balance = _treasury_current_balance(branch_filter)
+            balance_after = round(treasury_balance + paid_amount, 2)
+            FinancePaymentTransaction.objects.create(
+                id=str(uuid.uuid4()),
+                module_key=module_key,
+                request_id=request_id,
+                amount=paid_amount,
+                payment_date=now.date().isoformat(),
+                method=method_display,
+                notes='مدفوع من صفحة الطلب',
+                branch=branch_filter or branch,
+                created_by_user_id=created_by_user_id,
+                created_by_username=created_by_username,
+                created_at=now,
+            )
+            TreasuryTransaction.objects.create(
+                id=str(uuid.uuid4()),
+                transaction_type='deposit',
+                amount=paid_amount,
+                payment_method=pm,
+                category=f"سداد طلب - {rec.title or ''}"[:255],
+                notes=f"مدفوع من صفحة الطلب {module_key}/{request_id}",
+                transaction_date=now.date().isoformat(),
+                balance_after=balance_after,
+                branch=branch_filter or branch,
+                created_by_user_id=created_by_user_id,
+                created_by_username=created_by_username,
+                created_at=now,
+                updated_at=now,
+            )
+    return Response({'success': True, 'id': rec.id})
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def finance_request_detail(request, module_key, request_id):
+    _sync_finance_index()
+    rec = FinanceRequestIndex.objects.filter(module_key=module_key, request_id=request_id).first()
+    if not rec:
+        return Response(None)
+    out = _finance_idx_to_dict(rec)
+    out['request_total_expenses'] = _finance_request_total_expenses(module_key, request_id)
+    out['client_money_remaining_with_us'] = _safe_float(out.get('paid_amount')) - _safe_float(out.get('request_total_expenses'))
+    return Response(out)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def finance_add_payment(request, module_key, request_id):
+    idx = FinanceRequestIndex.objects.filter(module_key=module_key, request_id=request_id).first()
+    if not idx:
+        _sync_finance_index()
+        idx = FinanceRequestIndex.objects.filter(module_key=module_key, request_id=request_id).first()
+    if not idx:
+        return Response({'success': False, 'error': 'الطلب غير موجود'}, status=status.HTTP_404_NOT_FOUND)
+
+    data = dict(request.data)
+    amount = _safe_float(data.get('amount', 0), 0)
+    if amount <= 0:
+        return Response({'success': False, 'error': 'المبلغ يجب أن يكون أكبر من صفر'}, status=status.HTTP_400_BAD_REQUEST)
+
+    pm_raw = (data.get('payment_method') or data.get('method') or '').strip().lower()
+    pm = 'bank' if pm_raw in ('bank', 'فيزا', 'visa') else 'cash'
+    if pm_raw and pm_raw not in ('cash', 'كاش', 'bank', 'فيزا', 'visa'):
+        pm = 'cash'
+
+    now = timezone.now()
+    payment_date = data.get('payment_date') or now.date().isoformat()
+    branch = _branch_from_data(data)
+    method_display = 'فيزا' if pm == 'bank' else 'كاش'
+
+    FinancePaymentTransaction.objects.create(
+        id=str(uuid.uuid4()),
+        module_key=module_key,
+        request_id=request_id,
+        amount=amount,
+        payment_date=payment_date,
+        method=method_display,
+        notes=data.get('notes', ''),
+        branch=branch,
+        created_by_user_id=(data.get('created_by_user_id') or '').strip() or None,
+        created_by_username=(data.get('created_by_username') or '').strip() or None,
+        created_at=now,
+    )
+
+    idx.paid_amount = _safe_float(idx.paid_amount) + amount
+    idx.remaining_amount = max(_safe_float(idx.price) - _safe_float(idx.paid_amount), 0)
+    idx.status = 'paid' if idx.remaining_amount <= 0 else 'partial'
+    idx.updated_at = now
+    idx.save()
+    _update_source_paid_amount(module_key, request_id, _safe_float(idx.paid_amount))
+
+    branch_filter = branch or (data.get('branchFilter') or data.get('branch') or '').strip()
+    treasury_balance = _treasury_current_balance(branch_filter)
+    balance_after = round(treasury_balance + amount, 2)
+    category = f"سداد طلب - {idx.title or ''}"[:255]
+    TreasuryTransaction.objects.create(
+        id=str(uuid.uuid4()),
+        transaction_type='deposit',
+        amount=amount,
+        payment_method=pm,
+        category=category,
+        notes=data.get('notes', '') or f"سداد طلب {module_key}/{request_id}",
+        transaction_date=payment_date[:10] if payment_date else now.date().isoformat(),
+        balance_after=balance_after,
+        branch=branch_filter or branch,
+        created_by_user_id=(data.get('created_by_user_id') or '').strip() or None,
+        created_by_username=(data.get('created_by_username') or '').strip() or None,
+        created_at=now,
+        updated_at=now,
+    )
+
+    return Response({'success': True})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def finance_add_expense(request, module_key, request_id):
+    idx = FinanceRequestIndex.objects.filter(module_key=module_key, request_id=request_id).first()
+    if not idx:
+        _sync_finance_index()
+        idx = FinanceRequestIndex.objects.filter(module_key=module_key, request_id=request_id).first()
+    if not idx:
+        return Response({'success': False, 'error': 'الطلب غير موجود'}, status=status.HTTP_404_NOT_FOUND)
+
+    data = dict(request.data)
+    amount = _safe_float(data.get('amount', 0), 0)
+    if amount <= 0:
+        return Response({'success': False, 'error': 'المبلغ يجب أن يكون أكبر من صفر'}, status=status.HTTP_400_BAD_REQUEST)
+    expense_item = (data.get('expense_item') or '').strip()
+    if not expense_item:
+        return Response({'success': False, 'error': 'يرجى إدخال بند المصروف'}, status=status.HTTP_400_BAD_REQUEST)
+
+    now = timezone.now()
+    expense_date = data.get('expense_date') or now.date().isoformat()
+    branch = _branch_from_data(data)
+    FinanceExpenseTransaction.objects.create(
+        id=str(uuid.uuid4()),
+        module_key=module_key,
+        request_id=request_id,
+        amount=amount,
+        expense_item=expense_item,
+        notes=data.get('notes', ''),
+        expense_date=expense_date,
+        branch=branch,
+        created_by_user_id=(data.get('created_by_user_id') or '').strip() or None,
+        created_by_username=(data.get('created_by_username') or '').strip() or None,
+        created_at=now,
+    )
+    return Response({'success': True})
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def finance_request_transactions(request, module_key, request_id):
+    payments = FinancePaymentTransaction.objects.filter(module_key=module_key, request_id=request_id).order_by('-payment_date', '-created_at')
+    expenses = FinanceExpenseTransaction.objects.filter(module_key=module_key, request_id=request_id).order_by('-expense_date', '-created_at')
+    total_payments = _safe_float(payments.aggregate(v=Sum('amount'))['v'] or 0)
+    total_expenses = _safe_float(expenses.aggregate(v=Sum('amount'))['v'] or 0)
+    return Response({
+        'payments': [_finance_payment_to_dict(x) for x in payments],
+        'expenses': [_finance_expense_to_dict(x) for x in expenses],
+        'totals': {
+            'total_payments': total_payments,
+            'total_expenses': total_expenses,
+            'client_money_remaining_with_us': total_payments - total_expenses,
+        },
+    })
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def finance_dashboard_summary(request):
+    _sync_finance_index()
+    branch = request.query_params.get('branch', '').strip() or None
+    qs = FinanceRequestIndex.objects.all().exclude(module_key='customers')
+    exp_qs = FinanceExpenseTransaction.objects.all()
+    if branch:
+        # Include records with branch=X OR branch=null/empty (uncategorized - often from Desktop)
+        qs = qs.filter(Q(branch=branch) | Q(branch__isnull=True) | Q(branch=''))
+        exp_qs = exp_qs.filter(Q(branch=branch) | Q(branch__isnull=True) | Q(branch=''))
+    total_price = _safe_float(qs.aggregate(v=Sum('price'))['v'] or 0)
+    total_paid = _safe_float(qs.aggregate(v=Sum('paid_amount'))['v'] or 0)
+    total_remaining = _safe_float(qs.aggregate(v=Sum('remaining_amount'))['v'] or 0)
+    total_expenses = _safe_float(exp_qs.aggregate(v=Sum('amount'))['v'] or 0)
+    total_client_money_remaining_with_us = total_paid - total_expenses
+    return Response({
+        'total_requests': qs.count(),
+        'total_price': total_price,
+        'total_paid': total_paid,
+        'total_remaining': total_remaining,
+        'total_expenses': total_expenses,
+        'total_client_money_remaining_with_us': total_client_money_remaining_with_us,
+    })
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def finance_payments_total_in_period(request):
+    date_from = request.query_params.get('date_from', '').strip()[:10] or None
+    date_to = request.query_params.get('date_to', '').strip()[:10] or None
+    branch = request.query_params.get('branch', '').strip() or None
+    if not date_from and not date_to:
+        return Response(0)
+    qs = FinancePaymentTransaction.objects.all()
+    if branch:
+        qs = qs.filter(branch=branch)
+    if date_from:
+        qs = qs.filter(payment_date__gte=date_from)
+    if date_to:
+        qs = qs.filter(payment_date__lte=date_to)
+    total = _safe_float(qs.aggregate(v=Sum('amount'))['v'] or 0)
+    return Response(round(total, 2))
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def finance_expenses_total_in_period(request):
+    date_from = request.query_params.get('date_from', '').strip()[:10] or None
+    date_to = request.query_params.get('date_to', '').strip()[:10] or None
+    branch = request.query_params.get('branch', '').strip() or None
+    if not date_from and not date_to:
+        return Response(0)
+    qs = FinanceExpenseTransaction.objects.all()
+    if branch:
+        qs = qs.filter(branch=branch)
+    if date_from:
+        qs = qs.filter(expense_date__gte=date_from)
+    if date_to:
+        qs = qs.filter(expense_date__lte=date_to)
+    total = _safe_float(qs.aggregate(v=Sum('amount'))['v'] or 0)
+    return Response(round(total, 2))
+
+
+@api_view(['DELETE', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def finance_payment_detail(request, pk):
+    pay = FinancePaymentTransaction.objects.filter(id=pk).first()
+    if not pay:
+        return Response({'success': False, 'error': 'السداد غير موجود'}, status=status.HTTP_404_NOT_FOUND)
+    if request.method == 'DELETE':
+        amount = _safe_float(pay.amount)
+        module_key, request_id = pay.module_key, pay.request_id
+        idx = FinanceRequestIndex.objects.filter(module_key=module_key, request_id=request_id).first()
+        if idx:
+            new_paid = max(0, _safe_float(idx.paid_amount) - amount)
+            idx.paid_amount = new_paid
+            idx.remaining_amount = max(0, _safe_float(idx.price) - new_paid)
+            idx.status = 'paid' if idx.remaining_amount <= 0 else ('partial' if new_paid > 0 else 'unpaid')
+            idx.updated_at = timezone.now()
+            idx.save()
+            _update_source_paid_amount(module_key, request_id, new_paid)
+        branch = getattr(pay, 'branch', None) or ''
+        treasury_balance = _treasury_current_balance(branch)
+        category = f"إلغاء سداد - {(idx.title or '') if idx else ''}"[:255] or 'إلغاء سداد'
+        TreasuryTransaction.objects.create(
+            id=str(uuid.uuid4()),
+            transaction_type='expense',
+            amount=amount,
+            payment_method='bank' if (pay.method or '').lower() in ('فيزا', 'bank') else 'cash',
+            category=category,
+            notes=f"إلغاء سداد طلب {module_key}/{request_id}",
+            transaction_date=(pay.payment_date or timezone.now().date().isoformat())[:10],
+            balance_after=round(treasury_balance - amount, 2),
+            branch=branch,
+            created_by_user_id=getattr(request.user, 'id', None),
+            created_by_username=getattr(request.user, 'username', None),
+            created_at=timezone.now(),
+            updated_at=timezone.now(),
+        )
+        pay.delete()
+        return Response({'success': True})
+    data = dict(request.data)
+    old_amount = _safe_float(pay.amount)
+    new_amount = _safe_float(data.get('amount'), old_amount)
+    if new_amount <= 0:
+        return Response({'success': False, 'error': 'المبلغ يجب أن يكون أكبر من صفر'}, status=status.HTTP_400_BAD_REQUEST)
+    pm_raw = (data.get('payment_method') or data.get('method') or pay.method or 'cash').strip().lower()
+    pm = 'bank' if pm_raw in ('bank', 'فيزا', 'visa') else 'cash'
+    pay.amount = new_amount
+    pay.payment_date = (data.get('payment_date') or pay.payment_date or '')[:10]
+    pay.method = 'فيزا' if pm == 'bank' else 'كاش'
+    pay.notes = data.get('notes', pay.notes) or ''
+    pay.save()
+    idx = FinanceRequestIndex.objects.filter(module_key=pay.module_key, request_id=pay.request_id).first()
+    if idx:
+        diff = new_amount - old_amount
+        new_paid = max(0, _safe_float(idx.paid_amount) + diff)
+        idx.paid_amount = new_paid
+        idx.remaining_amount = max(0, _safe_float(idx.price) - new_paid)
+        idx.status = 'paid' if idx.remaining_amount <= 0 else ('partial' if new_paid > 0 else 'unpaid')
+        idx.updated_at = timezone.now()
+        idx.save()
+        _update_source_paid_amount(pay.module_key, pay.request_id, new_paid)
+    branch = getattr(pay, 'branch', None) or ''
+    treasury_balance = _treasury_current_balance(branch)
+    diff = new_amount - old_amount
+    if idx and abs(diff) > 0.001:
+        TreasuryTransaction.objects.create(
+            id=str(uuid.uuid4()),
+            transaction_type='deposit' if diff > 0 else 'expense',
+            amount=abs(diff),
+            payment_method=pm,
+            category=f"{'تصحيح سداد' if diff > 0 else 'إلغاء جزء من سداد'} - {idx.title or ''}"[:255],
+            notes=f"تعديل سداد طلب {pay.module_key}/{pay.request_id}",
+            transaction_date=(pay.payment_date or '')[:10] or timezone.now().date().isoformat(),
+            balance_after=round(treasury_balance + diff, 2),
+            branch=branch,
+            created_by_user_id=getattr(request.user, 'id', None),
+            created_by_username=getattr(request.user, 'username', None),
+            created_at=timezone.now(),
+            updated_at=timezone.now(),
+        )
+    return Response({'success': True})
+
+
+@api_view(['DELETE', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def finance_expense_detail(request, pk):
+    exp = FinanceExpenseTransaction.objects.filter(id=pk).first()
+    if not exp:
+        return Response({'success': False, 'error': 'المصروف غير موجود'}, status=status.HTTP_404_NOT_FOUND)
+    if request.method == 'DELETE':
+        exp.delete()
+        return Response({'success': True})
+    data = dict(request.data)
+    if 'amount' in data:
+        amt = _safe_float(data['amount'], 0)
+        if amt <= 0:
+            return Response({'success': False, 'error': 'المبلغ يجب أن يكون أكبر من صفر'}, status=status.HTTP_400_BAD_REQUEST)
+        exp.amount = amt
+    if 'expense_item' in data:
+        exp.expense_item = (data['expense_item'] or '').strip() or exp.expense_item
+    if 'expense_date' in data:
+        exp.expense_date = (data['expense_date'] or '')[:10]
+    if 'notes' in data:
+        exp.notes = data.get('notes', '')
+    exp.save()
+    return Response({'success': True})
+
+
+@api_view(['DELETE', 'PATCH'])
+@permission_classes([IsAuthenticated])
+def treasury_transaction_detail(request, pk):
+    tx = TreasuryTransaction.objects.filter(id=pk).first()
+    if not tx:
+        return Response({'success': False, 'error': 'الحركة غير موجودة'}, status=status.HTTP_404_NOT_FOUND)
+    if request.method == 'DELETE':
+        tx.delete()
+        return Response({'success': True})
+    data = dict(request.data)
+    amount = _safe_float(data.get('amount'), _safe_float(tx.amount))
+    if amount <= 0:
+        return Response({'success': False, 'error': 'المبلغ يجب أن يكون أكبر من صفر'}, status=status.HTTP_400_BAD_REQUEST)
+    tx_type = (data.get('transaction_type') or tx.transaction_type or 'deposit').strip()
+    if tx_type not in ('deposit', 'expense', 'transfer'):
+        tx_type = tx.transaction_type
+    tx.amount = amount
+    tx.transaction_type = tx_type
+    tx.category = (data.get('category') or tx.category or '')[:255]
+    tx.notes = data.get('notes', tx.notes) or ''
+    tx.transaction_date = (data.get('transaction_date') or tx.transaction_date or '')[:10]
+    if 'payment_method' in data:
+        pm = (data.get('payment_method') or 'cash').strip().lower()
+        tx.payment_method = 'bank' if pm == 'bank' else ('cash_to_bank' if pm == 'cash_to_bank' else ('bank_to_cash' if pm == 'bank_to_cash' else 'cash'))
+    tx.updated_at = timezone.now()
+    tx.save()
+    return Response({'success': True})

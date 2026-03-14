@@ -1,0 +1,17 @@
+<service>
+  <id>TasahelBackend</id>
+  <name>Tasahel Backend</name>
+  <description>Tasahel Django API Server</description>
+
+  <executable>C:\Users\Administrator\Downloads\Tasahel-main\tasaheel_backend\venv\Scripts\python.exe</executable>
+  <arguments>manage.py runserver 0.0.0.0:8000</arguments>
+  <workingdirectory>C:\Users\Administrator\Downloads\Tasahel-main\tasaheel_backend</workingdirectory>
+
+  <onfailure action="restart" delay="5 sec"/>
+
+  <logpath>C:\Users\Administrator\Downloads\Tasahel-main\TasahelService\logs</logpath>
+  <log mode="roll-by-size">
+    <sizeThreshold>10240</sizeThreshold>
+    <keepFiles>8</keepFiles>
+  </log>
+</service>
