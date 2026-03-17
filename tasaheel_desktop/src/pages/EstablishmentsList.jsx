@@ -55,12 +55,21 @@ const EstablishmentsList = () => {
   const [confirmMessage, setConfirmMessage] = useState('')
   const [confirmAction, setConfirmAction] = useState(null)
   const [sortOrder, setSortOrder] = useState('newest_first') // newest_first | oldest_first
+  const PAGE_SIZE = 30
+  const [page, setPage] = useState(1)
 
   const sortedEstablishments = useMemo(() => {
     const dateKey = (e) => (e.updated_at || e.created_at || e.id || '').toString()
     const sorted = [...establishments].sort((a, b) => dateKey(b).localeCompare(dateKey(a)))
     return sortOrder === 'oldest_first' ? sorted.reverse() : sorted
   }, [establishments, sortOrder])
+
+  const totalPages = useMemo(() => Math.max(1, Math.ceil(sortedEstablishments.length / PAGE_SIZE)), [sortedEstablishments.length])
+  const paginatedEstablishments = useMemo(() => {
+    const p = Math.min(Math.max(1, page), totalPages)
+    const start = (p - 1) * PAGE_SIZE
+    return sortedEstablishments.slice(start, start + PAGE_SIZE)
+  }, [sortedEstablishments, page, totalPages])
 
   const showConfirm = (message, action) => {
     setConfirmMessage(message)
@@ -85,10 +94,12 @@ const EstablishmentsList = () => {
       setFetching(true)
       const result = await dataApi.getEstablishments(q, byName, branch)
       setEstablishments(result || [])
+      setPage(1)
       setError('')
     } catch (err) {
       setError('فشل في جلب قائمة المنشآت')
       setEstablishments([])
+      setPage(1)
     } finally {
       setFetching(false)
     }
@@ -355,7 +366,7 @@ const EstablishmentsList = () => {
                 <div className="text-center py-12 text-slate-500">لا توجد منشآت</div>
               ) : (
                 <div className="space-y-2">
-                  {sortedEstablishments.map((e) => (
+                  {paginatedEstablishments.map((e) => (
                     <div
                       key={e.id}
                       onClick={() => setSelectedEstablishment(e)}
@@ -382,6 +393,30 @@ const EstablishmentsList = () => {
                 </div>
               )}
             </div>
+
+            {!fetching && sortedEstablishments.length > PAGE_SIZE && (
+              <div className="mt-2 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  disabled={page <= 1}
+                  className="px-3 py-1.5 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 text-slate-200 text-xs disabled:opacity-40"
+                >
+                  السابق
+                </button>
+                <span className="text-slate-400 text-xs">
+                  صفحة {Math.min(Math.max(1, page), totalPages)} من {totalPages} — إجمالي {sortedEstablishments.length}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={page >= totalPages}
+                  className="px-3 py-1.5 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 text-slate-200 text-xs disabled:opacity-40"
+                >
+                  التالي
+                </button>
+              </div>
+            )}
 
           </div>
 

@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import LogoImg from '../components/LogoImg'
 import AutoCompleteInput from '../components/AutoCompleteInput'
 import BranchFilter from '../components/BranchFilter'
-import { getEstablishments, createManagerRegistrationPharmacy } from '../api/dataApi'
+import { getEstablishments, createManagerRegistrationPharmacy, syncFinanceRequestRecord } from '../api/dataApi'
 import { useToast } from '../contexts/ToastContext'
 
 const SERVICE_TYPES = [
@@ -61,7 +61,7 @@ export default function ManagerRegistrationPharmacyForm() {
     if (!validate()) return
     setSubmitting(true)
     try {
-      await createManagerRegistrationPharmacy({
+      const res = await createManagerRegistrationPharmacy({
         form_data: {
           owner_name: form.owner_name.trim(),
           pharmacy_name: form.pharmacy_name.trim(),
@@ -74,6 +74,19 @@ export default function ManagerRegistrationPharmacyForm() {
         },
         manager_needed_date: form.manager_needed_date.trim(),
       })
+      const requestId = res?.id || res?.request_id || res?.uuid || res?.data?.id || null
+      if (requestId) {
+        await syncFinanceRequestRecord({
+          moduleKey: 'manager_registration_pharmacy',
+          requestId,
+          title: 'تسجيل مدير',
+          payload: {
+            price: 0,
+            paid_amount: 0,
+            client_data: { client_name: form.owner_name.trim() },
+          },
+        })
+      }
       showToast('تم تسجيل الطلب بنجاح. سيظهر في التنبيهات قبل الموعد بـ 5 أيام.', 'success')
       setForm(initialForm)
       setErrors({})

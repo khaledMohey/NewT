@@ -77,7 +77,28 @@ const OFFICE_SERVICES = [
   { value: 'دفاتر', label: 'دفاتر' },
   { value: 'ترمومتر', label: 'ترمومتر' },
   { value: 'تجهيز النظام الالكترونى', label: 'تجهيز النظام الالكترونى' },
+  { value: '__add_new__', label: '+ إضافة خدمة جديدة' },
 ]
+
+const OFFICE_SERVICES_CUSTOM_KEY = 'tasaheel.officeServices.custom'
+
+const loadCustomOfficeServices = () => {
+  try {
+    const raw = localStorage.getItem(OFFICE_SERVICES_CUSTOM_KEY)
+    const list = raw ? JSON.parse(raw) : []
+    return Array.isArray(list) ? list.filter((x) => typeof x === 'string' && x.trim()) : []
+  } catch {
+    return []
+  }
+}
+
+const saveCustomOfficeServices = (services) => {
+  try {
+    localStorage.setItem(OFFICE_SERVICES_CUSTOM_KEY, JSON.stringify(services))
+  } catch {
+    // ignore
+  }
+}
 
 const SERVICES_NEEDING_PHARMACY_FIELDS = ['خدمه قياس 100م', 'معاينه رسم هندسى', 'تجهيز النظام الالكترونى']
 
@@ -100,7 +121,9 @@ const CustomersList = ({ officeServicesMode = false }) => {
   const [accountsList, setAccountsList] = useState([])
   const [accountsTotal, setAccountsTotal] = useState(0)
   const [showTotalModal, setShowTotalModal] = useState(false)
-  const [allCustomersTotal, setAllCustomersTotal] = useState([])
+  const [totalModalPage, setTotalModalPage] = useState(0)
+  const [totalModalTotalCount, setTotalModalTotalCount] = useState(0)
+  const [totalModalItems, setTotalModalItems] = useState([])
   const [importing, setImporting] = useState(false)
   const fileInputRef = useRef(null)
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -112,9 +135,53 @@ const CustomersList = ({ officeServicesMode = false }) => {
   const [totalCount, setTotalCount] = useState(0)
   const [selectedService, setSelectedService] = useState('')
   const [serviceCost, setServiceCost] = useState('')
+  const [servicePaidAmount, setServicePaidAmount] = useState('')
   const [paymentMethod, setPaymentMethod] = useState('كاش')
   const [isNewCustomer, setIsNewCustomer] = useState(false)
-  const PAGE_SIZE = 100
+  const [customOfficeServices, setCustomOfficeServices] = useState(() => loadCustomOfficeServices())
+  const [newOfficeServiceName, setNewOfficeServiceName] = useState('')
+  const [showAddOfficeService, setShowAddOfficeService] = useState(false)
+  const officeServicesOptions = useMemo(() => {
+    const base = OFFICE_SERVICES.filter((x) => x.value !== '__add_new__')
+    const custom = (customOfficeServices || []).map((name) => ({ value: name, label: name }))
+    return [...base, ...custom, { value: '__add_new__', label: '+ إضافة خدمة جديدة' }]
+  }, [customOfficeServices])
+
+  const addNewOfficeService = () => {
+    const name = (newOfficeServiceName || '').trim()
+    if (!name) {
+      setError('اكتب اسم الخدمة الجديدة')
+      return
+    }
+    const existingValues = new Set([
+      ...OFFICE_SERVICES.map((x) => (x.value || '').trim()).filter(Boolean),
+      ...(customOfficeServices || []).map((x) => (x || '').trim()).filter(Boolean),
+    ])
+    if (existingValues.has(name)) {
+      setError('الخدمة موجودة بالفعل')
+      return
+    }
+    const next = [...(customOfficeServices || []), name]
+    setCustomOfficeServices(next)
+    saveCustomOfficeServices(next)
+    setSelectedService(name)
+    setNewOfficeServiceName('')
+    setShowAddOfficeService(false)
+    setError('')
+  }
+  const PAGE_SIZE = officeServicesMode ? 30 : 100
+  const TOTAL_MODAL_PAGE_SIZE = 30
+
+  // متابعة كل طلبات خدمات مكتبية (من الماليات)
+  const [showOfficeOrdersModal, setShowOfficeOrdersModal] = useState(false)
+  const [officeOrdersFetching, setOfficeOrdersFetching] = useState(false)
+  const [officeOrders, setOfficeOrders] = useState([])
+  const [officeOrdersSearch, setOfficeOrdersSearch] = useState('')
+  const [officeOrdersPage, setOfficeOrdersPage] = useState(1)
+  const OFFICE_ORDERS_PAGE_SIZE = 30
+  const [selectedOfficeOrder, setSelectedOfficeOrder] = useState(null)
+  const [officeOrderDetails, setOfficeOrderDetails] = useState(null)
+  const [officeOrderTx, setOfficeOrderTx] = useState({ payments: [], expenses: [], totals: { total_payments: 0, total_expenses: 0, client_money_remaining_with_us: 0 } })
 
   const sortedCustomers = useMemo(() => {
     const dateKey = (c) => (c.updated_at || c.created_at || c.id || '').toString()
@@ -155,6 +222,48 @@ const CustomersList = ({ officeServicesMode = false }) => {
       setCustomers([])
     } finally {
       setFetching(false)
+    }
+  }
+
+  const loadOfficeOrders = async () => {
+    setOfficeOrdersFetching(true)
+    try {
+      const q = (officeOrdersSearch || '').trim()
+      const list = await dataApi.getFinanceRequests(q, 'office_service', '', branchFilter)
+      const sorted = [...(list || [])].sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')))
+      setOfficeOrders(sorted)
+      setOfficeOrdersPage(1)
+    } catch {
+      setOfficeOrders([])
+      setOfficeOrdersPage(1)
+    } finally {
+      setOfficeOrdersFetching(false)
+    }
+  }
+
+  const openOfficeOrdersModal = async () => {
+    setSelectedOfficeOrder(null)
+    setOfficeOrderDetails(null)
+    setOfficeOrderTx({ payments: [], expenses: [], totals: { total_payments: 0, total_expenses: 0, client_money_remaining_with_us: 0 } })
+    setShowOfficeOrdersModal(true)
+    setOfficeOrdersSearch('')
+    setOfficeOrders([])
+    setOfficeOrdersPage(1)
+    await loadOfficeOrders()
+  }
+
+  const openOfficeOrderDetails = async (req) => {
+    setSelectedOfficeOrder(req)
+    try {
+      const [details, tx] = await Promise.all([
+        dataApi.getFinanceRequestDetails(req.module_key, req.request_id),
+        dataApi.getFinanceRequestTransactions(req.module_key, req.request_id),
+      ])
+      setOfficeOrderDetails(details)
+      setOfficeOrderTx(tx || { payments: [], expenses: [], totals: { total_payments: 0, total_expenses: 0, client_money_remaining_with_us: 0 } })
+    } catch {
+      setOfficeOrderDetails(null)
+      setOfficeOrderTx({ payments: [], expenses: [], totals: { total_payments: 0, total_expenses: 0, client_money_remaining_with_us: 0 } })
     }
   }
 
@@ -264,6 +373,15 @@ const CustomersList = ({ officeServicesMode = false }) => {
       setError('يرجى إدخال تكلفة الخدمة (أرقام فقط)')
       return
     }
+    const paid = parseFloat(String(servicePaidAmount || '0').replace(/,/g, ''))
+    if (Number.isNaN(paid) || paid < 0) {
+      setError('يرجى إدخال مبلغ مدفوع صحيح')
+      return
+    }
+    if (paid > cost) {
+      setError('المبلغ المدفوع لا يمكن أن يكون أكبر من تكلفة الخدمة')
+      return
+    }
     setLoading(true)
     try {
       if (isNewCustomer) {
@@ -315,7 +433,7 @@ const CustomersList = ({ officeServicesMode = false }) => {
       }
       const payload = {
         price: cost,
-        paid_amount: 0,
+        paid_amount: paid || 0,
         client_data: clientData,
       }
       await dataApi.syncFinanceRequestRecord({
@@ -324,22 +442,25 @@ const CustomersList = ({ officeServicesMode = false }) => {
         title: selectedService,
         payload,
       })
-      const pm = paymentMethod === 'انستاباى' ? 'bank' : 'cash'
-      await dataApi.createPendingTreasuryRequest({
-        type: 'deposit',
-        amount: cost,
-        payment_method: pm,
-        from_page: 'خدمات مكتبية',
-        linked_module_key: 'office_service',
-        linked_request_id: orderId,
-        category: selectedService,
-        notes: `${(formData.client_name || '').trim()} - ${selectedService}`,
-        transaction_date: new Date().toISOString().slice(0, 10),
-      })
+      if (paid > 0) {
+        const pm = paymentMethod === 'انستاباى' ? 'bank' : 'cash'
+        await dataApi.createPendingTreasuryRequest({
+          type: 'deposit',
+          amount: paid,
+          payment_method: pm,
+          from_page: 'خدمات مكتبية',
+          linked_module_key: 'office_service',
+          linked_request_id: orderId,
+          category: selectedService,
+          notes: `${(formData.client_name || '').trim()} - ${selectedService}`,
+          transaction_date: new Date().toISOString().slice(0, 10),
+        })
+      }
       setSuccess(isNewCustomer
         ? 'تم التسجيل بنجاح — تم حفظ بيانات العميل في قوائم العملاء والطلب مسجل في معاينة كل الطلبات المالية (خدمات مكتبية)'
         : 'تم التسجيل بنجاح — الطلب مسجل في معاينة كل الطلبات المالية (خدمات مكتبية) بكل التفاصيل')
       setServiceCost('')
+      setServicePaidAmount('')
       setIsNewCustomer(false)
     } catch (err) {
       setError(err?.response?.data?.error || err?.message || 'فشل في حفظ الطلب')
@@ -694,9 +815,17 @@ const CustomersList = ({ officeServicesMode = false }) => {
   }
 
   const openTotalModal = async () => {
-    const all = await fetchAllCustomersForExport()
-    setAllCustomersTotal(all)
     setShowTotalModal(true)
+    try {
+      const res = await dataApi.getCustomers('', false, branchFilter, { limit: TOTAL_MODAL_PAGE_SIZE, offset: 0, paginated: true })
+      setTotalModalItems(res?.items || [])
+      setTotalModalTotalCount(res?.total ?? 0)
+      setTotalModalPage(0)
+    } catch {
+      setTotalModalItems([])
+      setTotalModalTotalCount(0)
+      setTotalModalPage(0)
+    }
   }
 
   const getRemainingAmount = (c) => {
@@ -710,6 +839,13 @@ const CustomersList = ({ officeServicesMode = false }) => {
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE))
   const fromItem = totalCount === 0 ? 0 : page * PAGE_SIZE + 1
   const toItem = Math.min((page + 1) * PAGE_SIZE, totalCount)
+
+  const officeOrdersTotalPages = useMemo(() => Math.max(1, Math.ceil((officeOrders || []).length / OFFICE_ORDERS_PAGE_SIZE)), [officeOrders.length])
+  const paginatedOfficeOrders = useMemo(() => {
+    const p = Math.min(Math.max(1, officeOrdersPage), officeOrdersTotalPages)
+    const start = (p - 1) * OFFICE_ORDERS_PAGE_SIZE
+    return (officeOrders || []).slice(start, start + OFFICE_ORDERS_PAGE_SIZE)
+  }, [officeOrders, officeOrdersPage, officeOrdersTotalPages])
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900">
@@ -733,13 +869,50 @@ const CustomersList = ({ officeServicesMode = false }) => {
             <label className="block text-sm font-bold text-slate-300 mb-2">اختار خدمه</label>
             <select
               value={selectedService}
-              onChange={(e) => setSelectedService(e.target.value)}
+              onChange={(e) => {
+                const v = e.target.value
+                if (v === '__add_new__') {
+                  setShowAddOfficeService(true)
+                  return
+                }
+                setSelectedService(v)
+              }}
               className="w-full px-4 py-3 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white focus:outline-none focus:border-cyan-500"
             >
-              {OFFICE_SERVICES.map((opt) => (
+              {officeServicesOptions.map((opt) => (
                 <option key={opt.value || 'empty'} value={opt.value}>{opt.label}</option>
               ))}
             </select>
+            {showAddOfficeService && (
+              <div className="mt-3 p-3 rounded-xl bg-slate-700/30 border border-slate-600/50">
+                <div className="flex gap-2 flex-wrap items-end">
+                  <div className="flex-1 min-w-[180px]">
+                    <label className="block text-xs text-slate-400 mb-1">اسم الخدمة الجديدة</label>
+                    <input
+                      type="text"
+                      value={newOfficeServiceName}
+                      onChange={(e) => setNewOfficeServiceName(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white text-sm"
+                      placeholder="اكتب اسم الخدمة..."
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={addNewOfficeService}
+                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium"
+                  >
+                    حفظ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setShowAddOfficeService(false); setNewOfficeServiceName('') }}
+                    className="px-4 py-2 rounded-xl bg-slate-600 hover:bg-slate-500 text-white text-sm font-medium"
+                  >
+                    إلغاء
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -835,15 +1008,20 @@ const CustomersList = ({ officeServicesMode = false }) => {
               )}
             </div>
 
-            {!officeServicesMode && (
+            {officeServicesMode ? (
               <div className="flex gap-2">
                 <button
-                  onClick={openAccountsModal}
-                  className="flex-1 py-2 rounded-xl bg-amber-600/70 hover:bg-amber-600 text-amber-200 text-sm font-medium"
+                  type="button"
+                  onClick={openOfficeOrdersModal}
+                  className="flex-1 py-2 rounded-xl bg-indigo-600/70 hover:bg-indigo-600 text-indigo-100 text-sm font-medium"
                 >
-                  الحسابات
+                  متابعة كل الطلبات
                 </button>
+              </div>
+            ) : (
+              <div className="flex gap-2">
                 <button
+                  type="button"
                   onClick={openTotalModal}
                   className="flex-1 py-2 rounded-xl bg-cyan-600/70 hover:bg-cyan-600 text-cyan-200 text-sm font-medium"
                 >
@@ -1087,6 +1265,19 @@ const CustomersList = ({ officeServicesMode = false }) => {
                       />
                     </div>
                     <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={servicePaidAmount}
+                        onChange={(e) => setServicePaidAmount(e.target.value.replace(/[^0-9.]/g, ''))}
+                        className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                        placeholder="0"
+                      />
+                      <p className="text-xs text-slate-500 mt-1">ممكن تسيبها 0 لو العميل مش هيدفع دلوقتي</p>
+                    </div>
+                    <div>
                       <label className="block text-sm font-medium text-slate-400 mb-1">طريقة الدفع</label>
                       <select
                         value={paymentMethod}
@@ -1264,17 +1455,17 @@ const CustomersList = ({ officeServicesMode = false }) => {
               </div>
             </div>
             <div className="rounded-xl bg-cyan-500/20 border border-cyan-500/40 p-4 mb-4">
-              <p className="font-bold text-cyan-300 text-xl">عدد كل العملاء: {allCustomersTotal.length}</p>
+              <p className="font-bold text-cyan-300 text-xl">عدد كل العملاء: {totalModalTotalCount}</p>
               <p className="text-slate-400 text-sm mt-1">كل البيانات المسجلة في الفورم</p>
             </div>
             <div id="total-print-area" className="overflow-x-auto max-h-[50vh] overflow-y-auto">
-              {allCustomersTotal.length === 0 ? (
+              {totalModalItems.length === 0 ? (
                 <p className="text-slate-500 text-center py-6">لا يوجد عملاء</p>
               ) : (
                 <div className="space-y-3">
-                  {allCustomersTotal.map((c, idx) => (
+                  {totalModalItems.map((c, idx) => (
                     <div key={c.id} className="p-4 rounded-xl bg-slate-700/50 border border-slate-600/50 text-sm">
-                      <p className="font-bold text-cyan-300 mb-2">#{idx + 1} - {c.client_name || 'بدون اسم'}</p>
+                      <p className="font-bold text-cyan-300 mb-2">#{totalModalPage * TOTAL_MODAL_PAGE_SIZE + idx + 1} - {c.client_name || 'بدون اسم'}</p>
                       <div className="grid grid-cols-2 md:grid-cols-4 gap-2 text-slate-300">
                         {[
                           ['رقم قومي', c.national_id], ['تليفون', c.phone], ['بريد', c.email], ['وظيفة', c.job],
@@ -1292,10 +1483,46 @@ const CustomersList = ({ officeServicesMode = false }) => {
                 </div>
               )}
             </div>
+            {totalModalTotalCount > TOTAL_MODAL_PAGE_SIZE && (
+              <div className="mt-3 flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const next = Math.max(0, totalModalPage - 1)
+                    const res = await dataApi.getCustomers('', false, branchFilter, { limit: TOTAL_MODAL_PAGE_SIZE, offset: next * TOTAL_MODAL_PAGE_SIZE, paginated: true })
+                    setTotalModalItems(res?.items || [])
+                    setTotalModalTotalCount(res?.total ?? 0)
+                    setTotalModalPage(next)
+                  }}
+                  disabled={totalModalPage <= 0}
+                  className="px-3 py-1.5 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 text-slate-200 text-xs disabled:opacity-40"
+                >
+                  السابق
+                </button>
+                <span className="text-slate-400 text-xs">
+                  صفحة {totalModalPage + 1} من {Math.max(1, Math.ceil(totalModalTotalCount / TOTAL_MODAL_PAGE_SIZE))}
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const totalPages = Math.max(1, Math.ceil(totalModalTotalCount / TOTAL_MODAL_PAGE_SIZE))
+                    const next = Math.min(totalPages - 1, totalModalPage + 1)
+                    const res = await dataApi.getCustomers('', false, branchFilter, { limit: TOTAL_MODAL_PAGE_SIZE, offset: next * TOTAL_MODAL_PAGE_SIZE, paginated: true })
+                    setTotalModalItems(res?.items || [])
+                    setTotalModalTotalCount(res?.total ?? 0)
+                    setTotalModalPage(next)
+                  }}
+                  disabled={totalModalPage >= Math.max(1, Math.ceil(totalModalTotalCount / TOTAL_MODAL_PAGE_SIZE)) - 1}
+                  className="px-3 py-1.5 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 text-slate-200 text-xs disabled:opacity-40"
+                >
+                  التالي
+                </button>
+              </div>
+            )}
             <div className="flex gap-2 mt-4">
               <button
-                onClick={() => {
-                  const c = allCustomersTotal
+                onClick={async () => {
+                  const c = await fetchAllCustomersForExport()
                   const rows = c.map((cust, i) => `
                     <tr><td>${i + 1}</td><td>${(cust.client_name || '-').replace(/</g, '&lt;')}</td><td>${(cust.national_id || '-').replace(/</g, '&lt;')}</td>
                     <td>${(cust.phone || '-').replace(/</g, '&lt;')}</td><td>${(cust.email || '-').replace(/</g, '&lt;')}</td><td>${(cust.job || '-').replace(/</g, '&lt;')}</td>
@@ -1315,8 +1542,8 @@ const CustomersList = ({ officeServicesMode = false }) => {
                 اطبع
               </button>
               <button
-                onClick={() => {
-                  const c = allCustomersTotal
+                onClick={async () => {
+                  const c = await fetchAllCustomersForExport()
                   const rows = c.map((cust, i) => `
                     <tr><td>${i + 1}</td><td>${(cust.client_name || '-').replace(/</g, '&lt;')}</td><td>${(cust.national_id || '-').replace(/</g, '&lt;')}</td>
                     <td>${(cust.phone || '-').replace(/</g, '&lt;')}</td><td>${(cust.email || '-').replace(/</g, '&lt;')}</td><td>${(cust.job || '-').replace(/</g, '&lt;')}</td>
@@ -1342,6 +1569,162 @@ const CustomersList = ({ officeServicesMode = false }) => {
           </div>
         </div>
       )}
+
+      {/* متابعة كل الطلبات - خدمات مكتبية */}
+      {officeServicesMode && showOfficeOrdersModal && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
+          <div className="bg-slate-800 rounded-2xl border border-white/10 p-6 max-w-5xl w-full max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-3 mb-4">
+              <h3 className="text-xl font-bold text-white">متابعة كل الطلبات — خدمات مكتبية</h3>
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={loadOfficeOrders}
+                  className="px-3 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-sm"
+                >
+                  تحديث
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setShowOfficeOrdersModal(false); setSelectedOfficeOrder(null) }}
+                  className="px-3 py-2 rounded-xl bg-slate-600 hover:bg-slate-500 text-white text-sm"
+                >
+                  إغلاق
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div className="rounded-xl bg-slate-900/40 border border-white/10 p-4">
+                <div className="flex gap-2 mb-3">
+                  <input
+                    type="text"
+                    value={officeOrdersSearch}
+                    onChange={(e) => setOfficeOrdersSearch(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && loadOfficeOrders()}
+                    placeholder="بحث بالاسم / التليفون / النوع..."
+                    className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white placeholder-slate-500 text-sm focus:outline-none focus:border-cyan-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={loadOfficeOrders}
+                    className="px-3 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-sm shrink-0"
+                  >
+                    بحث
+                  </button>
+                </div>
+                {officeOrdersFetching ? (
+                  <p className="text-slate-400">جاري التحميل...</p>
+                ) : officeOrders.length === 0 ? (
+                  <p className="text-slate-500">لا توجد طلبات</p>
+                ) : (
+                  <div className="space-y-2">
+                    {paginatedOfficeOrders.map((r) => (
+                      <div
+                        key={`${r.module_key}-${r.request_id}`}
+                        onClick={() => openOfficeOrderDetails(r)}
+                        className={`p-3 rounded-xl cursor-pointer transition-all ${
+                          selectedOfficeOrder?.request_id === r.request_id ? 'bg-cyan-500/20 border border-cyan-500/40' : 'bg-slate-700/30 hover:bg-slate-700/50 border border-transparent'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="font-medium text-white">{r.customer_name || 'بدون اسم'}</span>
+                          <span className="text-cyan-300 text-xs font-bold">{r.title || 'خدمات مكتبية'}</span>
+                        </div>
+                        <p className="text-xs text-slate-400 mt-1">{r.customer_phone || r.customer_national_id || ''}</p>
+                        <div className="grid grid-cols-3 gap-2 mt-2 text-xs">
+                          <span className="text-slate-400">السعر: <span className="text-white">{Number(r.price || 0).toFixed(2)}</span></span>
+                          <span className="text-slate-400">المدفوع: <span className="text-emerald-400">{Number(r.paid_amount || 0).toFixed(2)}</span></span>
+                          <span className="text-slate-400">المتبقي: <span className="text-amber-400">{Number(r.remaining_amount || 0).toFixed(2)}</span></span>
+                        </div>
+                      </div>
+                    ))}
+                    {officeOrders.length > OFFICE_ORDERS_PAGE_SIZE && (
+                      <div className="flex items-center justify-between gap-2 pt-3 mt-3 border-t border-white/10">
+                        <button
+                          type="button"
+                          onClick={() => setOfficeOrdersPage((p) => Math.max(1, p - 1))}
+                          disabled={officeOrdersPage <= 1}
+                          className="px-3 py-1.5 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 text-slate-200 text-xs disabled:opacity-40"
+                        >
+                          السابق
+                        </button>
+                        <span className="text-slate-400 text-xs">
+                          صفحة {Math.min(Math.max(1, officeOrdersPage), officeOrdersTotalPages)} من {officeOrdersTotalPages} — إجمالي {officeOrders.length}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setOfficeOrdersPage((p) => Math.min(officeOrdersTotalPages, p + 1))}
+                          disabled={officeOrdersPage >= officeOrdersTotalPages}
+                          className="px-3 py-1.5 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 text-slate-200 text-xs disabled:opacity-40"
+                        >
+                          التالي
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-xl bg-slate-900/40 border border-white/10 p-4">
+                {!selectedOfficeOrder ? (
+                  <p className="text-slate-500">اختر طلب من القائمة لعرض التفاصيل.</p>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="rounded-xl bg-slate-800/50 border border-white/10 p-4">
+                      <h4 className="font-bold text-white mb-1">{officeOrderDetails?.customer_name || selectedOfficeOrder.customer_name || 'بدون اسم'}</h4>
+                      <p className="text-slate-400 text-sm">{officeOrderDetails?.title || selectedOfficeOrder.title || '-'}</p>
+                      <div className="grid grid-cols-2 gap-2 mt-3 text-sm">
+                        <span className="text-slate-400">السعر:</span>
+                        <span className="text-white">{Number(officeOrderDetails?.price ?? selectedOfficeOrder.price ?? 0).toFixed(2)}</span>
+                        <span className="text-slate-400">المدفوع:</span>
+                        <span className="text-emerald-400">{Number(officeOrderDetails?.paid_amount ?? selectedOfficeOrder.paid_amount ?? 0).toFixed(2)}</span>
+                        <span className="text-slate-400">المتبقي:</span>
+                        <span className="text-amber-400">{Number(officeOrderDetails?.remaining_amount ?? selectedOfficeOrder.remaining_amount ?? 0).toFixed(2)}</span>
+                        <span className="text-slate-400">فلوس العميل المتبقية عندنا:</span>
+                        <span className="text-cyan-400">{Number(officeOrderDetails?.client_money_remaining_with_us ?? officeOrderTx?.totals?.client_money_remaining_with_us ?? 0).toFixed(2)}</span>
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl bg-slate-800/50 border border-white/10 p-4">
+                      <h5 className="text-sm font-bold text-slate-200 mb-2">المدفوعات</h5>
+                      {officeOrderTx?.payments?.length ? (
+                        <div className="space-y-2">
+                          {officeOrderTx.payments.map((p) => (
+                            <div key={p.id} className="p-2 rounded-lg bg-slate-700/40 border border-slate-600/40 text-sm text-slate-200 flex items-center justify-between">
+                              <span>{Number(p.amount || 0).toFixed(2)}</span>
+                              <span className="text-xs text-slate-400">{p.payment_date || ''} — {p.method || ''}</span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-slate-500 text-sm">لا توجد مدفوعات</p>
+                      )}
+                    </div>
+
+                    <div className="rounded-xl bg-slate-800/50 border border-white/10 p-4">
+                      <h5 className="text-sm font-bold text-slate-200 mb-2">المصروفات</h5>
+                      {officeOrderTx?.expenses?.length ? (
+                        <div className="space-y-2">
+                          {officeOrderTx.expenses.map((x) => (
+                            <div key={x.id} className="p-2 rounded-lg bg-slate-700/40 border border-slate-600/40 text-sm text-slate-200 flex items-center justify-between">
+                              <span>{Number(x.amount || 0).toFixed(2)}</span>
+                              <span className="text-xs text-slate-400">{x.expense_item || ''} {x.expense_date ? `— ${x.expense_date}` : ''}</span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-slate-500 text-sm">لا توجد مصروفات</p>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       <ConfirmDialog
         open={confirmOpen}
         message={confirmMessage}

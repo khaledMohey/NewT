@@ -449,6 +449,9 @@ const PharmacyLicenses = () => {
   const [locationData, setLocationData] = useState(initialLocationData)
   const [loading, setLoading] = useState(false)
   const [fetching, setFetching] = useState(false)
+  const PAGE_SIZE = 40
+  const [recordsPage, setRecordsPage] = useState(1)
+  const [followUpPage, setFollowUpPage] = useState(1)
   const { showToast } = useToast()
   const location = useLocation()
   const [activeTab, setActiveTab] = useState('التراخيص')
@@ -750,8 +753,10 @@ const PharmacyLicenses = () => {
         list = list.filter((r) => licenseTypes.includes(r.license_type || ''))
       }
       setSavedRecords(list)
+      setRecordsPage(1)
     } catch {
       setSavedRecords([])
+      setRecordsPage(1)
     } finally {
       setFetching(false)
     }
@@ -761,6 +766,7 @@ const PharmacyLicenses = () => {
     if (!recordsSearch.trim()) {
       setSavedRecords([])
       setHasSearched(true)
+      setRecordsPage(1)
       return
     }
     if (activeTab === 'نقل الملكية') fetchSavedRecords(recordsSearch, 'نقل ملكية')
@@ -775,6 +781,13 @@ const PharmacyLicenses = () => {
     const sorted = [...savedRecords].sort((a, b) => dateKey(b).localeCompare(dateKey(a)))
     return sortOrder === 'oldest_first' ? sorted.reverse() : sorted
   }, [savedRecords, sortOrder])
+
+  const recordsTotalPages = useMemo(() => Math.max(1, Math.ceil(sortedRecords.length / PAGE_SIZE)), [sortedRecords.length])
+  const paginatedRecords = useMemo(() => {
+    const p = Math.min(Math.max(1, recordsPage), recordsTotalPages)
+    const start = (p - 1) * PAGE_SIZE
+    return sortedRecords.slice(start, start + PAGE_SIZE)
+  }, [sortedRecords, recordsPage, recordsTotalPages])
 
   const loadRecordIntoForm = (record) => {
     if (!record) return
@@ -914,6 +927,7 @@ const PharmacyLicenses = () => {
       }))
       const combined = [...pharmacy, ...legal].sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')))
       setFollowUpRecords(combined)
+      setFollowUpPage(1)
     } catch { setFollowUpRecords([]) }
   }
 
@@ -1223,7 +1237,12 @@ const PharmacyLicenses = () => {
       })
       const result = await dataApi.createPharmacyLicense(data)
       if (result?.success) {
-        await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: data.id, title: 'ترخيص صيدلية/مخزن', payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
+        await dataApi.syncFinanceRequestRecord({
+          moduleKey: 'pharmacy_license',
+          requestId: data.id,
+          title: data.license_type || 'ترخيص',
+          payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
+        })
         showToast('تم التسجيل بنجاح', 'success')
         setFormData(initialFormData)
         setLocationData(initialLocationData)
@@ -1336,7 +1355,13 @@ const PharmacyLicenses = () => {
 
       const result = await dataApi.createPharmacyLicense(data)
       if (result?.success) {
-        await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: data.id, title: 'نقل ملكية', payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
+        const transferTitle = isWarehouseTransfer ? 'نقل الملكية - مخزن' : 'نقل الملكية - صيدلية'
+        await dataApi.syncFinanceRequestRecord({
+          moduleKey: 'pharmacy_license',
+          requestId: data.id,
+          title: transferTitle,
+          payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
+        })
         showToast('تم التسجيل بنجاح', 'success')
         setTransferData(initialTransferData)
         setTransferWarehouseData(initialTransferWarehouseData)
@@ -1401,7 +1426,12 @@ const PharmacyLicenses = () => {
       })
       const result = await dataApi.createPharmacyLicense(data)
       if (result?.success) {
-        await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: data.id, title: 'تجديد مدة سريان مخزن', payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
+        await dataApi.syncFinanceRequestRecord({
+          moduleKey: 'pharmacy_license',
+          requestId: data.id,
+          title: 'تجديد مدة سريان مخزن',
+          payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
+        })
         showToast('تم التسجيل بنجاح', 'success')
         setRenewalWarehouseData(initialRenewalWarehouseData)
         setSelectedRecord(null)
@@ -1438,7 +1468,12 @@ const PharmacyLicenses = () => {
       }
       const result = await dataApi.updatePharmacyLicense(selectedLicense.id, data)
       if (result?.success) {
-        await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: selectedLicense.id, title: 'ترخيص صيدلية/مخزن', payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
+        await dataApi.syncFinanceRequestRecord({
+          moduleKey: 'pharmacy_license',
+          requestId: selectedLicense.id,
+          title: data.license_type || selectedLicense.license_type || 'تحديث ترخيص',
+          payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
+        })
         showToast('تم تحديث البيانات بنجاح', 'success')
         fetchSavedRecords(recordsSearch)
         refreshFollowUpRecords()
@@ -1571,7 +1606,12 @@ const PharmacyLicenses = () => {
       }
       const result = await dataApi.createPharmacyLicense(data)
       if (result?.success) {
-        await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: data.id, title: 'رسم هندسي', payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
+        await dataApi.syncFinanceRequestRecord({
+          moduleKey: 'pharmacy_license',
+          requestId: data.id,
+          title: 'تعديل رسم هندسي',
+          payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
+        })
         showToast('تم التسجيل بنجاح', 'success')
         setEngineeringData(initialEngineeringData)
         fetchSavedRecords(recordsSearch)
@@ -1647,6 +1687,12 @@ const PharmacyLicenses = () => {
   const [followUpFetching, setFollowUpFetching] = useState(false)
   const [followUpLegalRecord, setFollowUpLegalRecord] = useState(null)
   const followUpAlertsCount = useMemo(() => followUpRecords.filter((r) => r._followUpSource !== 'legal_consultation' && getAlertsForRecord(r).length > 0).length, [followUpRecords])
+  const followUpTotalPages = useMemo(() => Math.max(1, Math.ceil((followUpRecords || []).length / PAGE_SIZE)), [followUpRecords.length])
+  const paginatedFollowUpRecords = useMemo(() => {
+    const p = Math.min(Math.max(1, followUpPage), followUpTotalPages)
+    const start = (p - 1) * PAGE_SIZE
+    return (followUpRecords || []).slice(start, start + PAGE_SIZE)
+  }, [followUpRecords, followUpPage, followUpTotalPages])
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900">
@@ -1759,7 +1805,7 @@ const PharmacyLicenses = () => {
                 ) : sortedRecords.length === 0 ? (
                   <p className="text-slate-500 text-sm py-2">لا توجد نتائج للبحث</p>
                 ) : (
-                  sortedRecords.map((r) => (
+                  paginatedRecords.map((r) => (
                     <div
                       key={r.id}
                       onClick={() => setSelectedRecord(r)}
@@ -1778,6 +1824,29 @@ const PharmacyLicenses = () => {
                   ))
                 )}
               </div>
+              {hasSearched && sortedRecords.length > PAGE_SIZE && (
+                <div className="mt-2 flex items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setRecordsPage((p) => Math.max(1, p - 1))}
+                    disabled={recordsPage <= 1}
+                    className="px-3 py-1.5 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 text-slate-200 text-xs disabled:opacity-40"
+                  >
+                    السابق
+                  </button>
+                  <span className="text-slate-400 text-xs">
+                    صفحة {Math.min(Math.max(1, recordsPage), recordsTotalPages)} من {recordsTotalPages} — إجمالي {sortedRecords.length}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setRecordsPage((p) => Math.min(recordsTotalPages, p + 1))}
+                    disabled={recordsPage >= recordsTotalPages}
+                    className="px-3 py-1.5 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 text-slate-200 text-xs disabled:opacity-40"
+                  >
+                    التالي
+                  </button>
+                </div>
+              )}
               <button type="button" onClick={clearForm} className="mt-2 w-full py-2 rounded-xl bg-slate-700/50 hover:bg-slate-600/50 text-slate-300 text-sm">
                 تسجيل جديد
               </button>
@@ -3131,7 +3200,7 @@ const PharmacyLicenses = () => {
                         ) : followUpRecords.length === 0 ? (
                           <p className="text-slate-500 py-4">لا توجد طلبات</p>
                         ) : (
-                          followUpRecords.map((r) => {
+                          paginatedFollowUpRecords.map((r) => {
                             const isLegal = r._followUpSource === 'legal_consultation'
                             const ld = typeof r.location_data === 'object' ? r.location_data : {}
                             const name = isLegal ? (r.client_name || r.client_data?.client_name || 'بدون اسم') : (ld.pharmacy_owner || r.client_name || ld.establishment_name || 'بدون اسم')
@@ -3172,6 +3241,29 @@ const PharmacyLicenses = () => {
                         )}
                       </div>
                     ) : null}
+                    {!selectedFinanceRequest && followUpRecords.length > PAGE_SIZE && (
+                      <div className="mt-2 flex items-center justify-between gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setFollowUpPage((p) => Math.max(1, p - 1))}
+                          disabled={followUpPage <= 1}
+                          className="px-3 py-1.5 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 text-slate-200 text-xs disabled:opacity-40"
+                        >
+                          السابق
+                        </button>
+                        <span className="text-slate-400 text-xs">
+                          صفحة {Math.min(Math.max(1, followUpPage), followUpTotalPages)} من {followUpTotalPages} — إجمالي {followUpRecords.length}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setFollowUpPage((p) => Math.min(followUpTotalPages, p + 1))}
+                          disabled={followUpPage >= followUpTotalPages}
+                          className="px-3 py-1.5 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 text-slate-200 text-xs disabled:opacity-40"
+                        >
+                          التالي
+                        </button>
+                      </div>
+                    )}
                     <div className="mb-6 rounded-xl bg-slate-800/50 border border-rose-500/30 p-4">
                       <h5 className="text-sm font-bold text-rose-400 mb-2">طلب سحب من الخزنة (غير مرتبط بطلب عميل)</h5>
                       <form onSubmit={handleGeneralWithdrawSubmit} className="flex flex-wrap gap-3 items-end">

@@ -30,18 +30,24 @@ import {
 } from '../api/dataApi'
 
 const SERVICE_CATEGORIES = [
-  { key: 'pharmacy_licenses', label: 'تراخيص صيدليات ومخازن', modules: ['pharmacy_license', 'pharmacy_licenses'] },
-  { key: 'marketing_orders', label: 'تساهيل تسويق طلبات', modules: ['marketing_order'] },
-  { key: 'marketing_offers', label: 'تساهيل تسويق عروض', modules: ['pharmacy_marketing_sale', 'preliminary_inspection_sale', 'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing'] },
+  // التراخيص + الاستشارات القانونية (تاب الاستشارات داخل نفس الصفحة)
+  { key: 'licenses_legal', label: 'تراخيص واستشارات قانونية', modules: ['pharmacy_license', 'pharmacy_licenses', 'legal_consultation'] },
+
+  // التسويق
+  { key: 'orders', label: 'طلبات', modules: ['marketing_order'], filterFn: (r) => !String(r?.title || '').includes('تشطيبات') },
+  { key: 'offers', label: 'عروض', modules: ['pharmacy_marketing_sale', 'preliminary_inspection_sale', 'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing'] },
+  { key: 'efficiency', label: 'رفع كفاءة', modules: [] }, // Coming soon (لا توجد طلبات مالية حالياً)
+  { key: 'tashteebat', label: 'تشطيبات', modules: ['marketing_order'], filterFn: (r) => String(r?.title || '').includes('تشطيبات') },
+
+  // خدمات أخرى
   { key: 'office_services', label: 'خدمات مكتبية', modules: ['office_service'] },
-  { key: 'certificates', label: 'شهادات + فواتير', modules: ['certificate'] },
-  { key: 'legal', label: 'استشارات قانونية', modules: ['legal_consultation'] },
+  { key: 'manager_registration', label: 'تسجيل مدير', modules: ['manager_registration_pharmacy'] },
 ]
 
 const MODULE_NAMES = {
   customers: 'العملاء',
-  pharmacy_licenses: 'تراخيص الصيدليات/المخازن',
-  pharmacy_license: 'تراخيص الصيدليات/المخازن',
+  pharmacy_licenses: 'تراخيص واستشارات قانونية',
+  pharmacy_license: 'تراخيص واستشارات قانونية',
   pharmacy_marketing_sale: 'تسويق صيدلية',
   preliminary_inspection_sale: 'معاينة أولية',
   licensed_warehouse_marketing: 'تسويق مخزن مرخص',
@@ -51,9 +57,10 @@ const MODULE_NAMES = {
   engineering_drawing_request: 'رسم هندسي',
   facility_search_request: 'البحث عن',
   office_service: 'خدمات مكتبية',
-  marketing_order: 'تسويق طلبات',
-  certificate: 'شهادات',
-  legal_consultation: 'استشارات قانونية',
+  marketing_order: 'طلبات',
+  certificate: 'شهادات + فواتير',
+  legal_consultation: 'تراخيص واستشارات قانونية',
+  manager_registration_pharmacy: 'تسجيل مدير',
 }
 
 const toArabicTitle = (title, moduleKey) => {
@@ -326,7 +333,9 @@ const Finances = () => {
 
   const filteredRequests = useMemo(() => {
     const cat = SERVICE_CATEGORIES.find((c) => c.key === selectedServiceCategory)
-    let list = cat ? financeRequests.filter((r) => cat.modules.includes(r.module_key)) : financeRequests
+    let list = cat
+      ? financeRequests.filter((r) => (cat.modules || []).includes(r.module_key) && (typeof cat.filterFn !== 'function' || cat.filterFn(r)))
+      : financeRequests
     if (treasuryDateFrom || treasuryDateTo) {
       list = list.filter((r) => {
         const d = ((r.updated_at || r.created_at || '').toString()).slice(0, 10)

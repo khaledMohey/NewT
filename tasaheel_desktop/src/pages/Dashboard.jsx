@@ -243,9 +243,6 @@ const Dashboard = () => {
       const visibleItems = section.items.filter((page) =>
         page.id === 'employees' ? user?.role === 'Admin'
         : page.id === 'alerts' ? true
-        : (page.id === 'efficiency-improvement' || page.id === 'tashteebat') ? hasPermission('marketing-orders') || hasPermission('efficiency-improvement')
-        : page.id === 'office-services' ? hasPermission('marketing-orders') || hasPermission('office-services')
-        : page.id === 'manager-registration' ? hasPermission('marketing-orders') || hasPermission('manager-registration')
         : hasPermission(page.id)
       )
       return { ...section, visibleItems }
@@ -255,8 +252,6 @@ const Dashboard = () => {
   const recentFiltered = useMemo(() => {
     return recentItems.filter((r) => {
       if (r.id === 'employees' && user?.role !== 'Admin') return false
-      if (r.id === 'office-services') return hasPermission('marketing-orders') || hasPermission('office-services')
-      if (r.id === 'manager-registration') return hasPermission('marketing-orders') || hasPermission('manager-registration')
       if (r.id !== 'employees' && r.id !== 'alerts' && !hasPermission(r.id)) return false
       return true
     })
@@ -274,7 +269,7 @@ const Dashboard = () => {
 
   const Card = ({ page, badge, showPin = true }) => {
     const isPinned = pinnedIds.includes(page.id)
-    const canShow = page.id === 'employees' ? user?.role === 'Admin' : page.id === 'alerts' ? true : (page.id === 'office-services' ? hasPermission('marketing-orders') || hasPermission('office-services') : page.id === 'manager-registration' ? hasPermission('marketing-orders') || hasPermission('manager-registration') : hasPermission(page.id))
+    const canShow = page.id === 'employees' ? user?.role === 'Admin' : page.id === 'alerts' ? true : hasPermission(page.id)
     if (!canShow) return null
     return (
       <div

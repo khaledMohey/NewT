@@ -404,17 +404,26 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
         price: Number(selectedOption?.id === 'company-formation' ? (companyFormationData.service_price || 0) : (clientData.service_price || 0)),
         paid_amount: Number(selectedOption?.id === 'company-formation' ? (companyFormationData.amount_paid || 0) : (clientData.amount_paid || 0)),
       }
+      const consultationLabel = (() => {
+        const id = selectedOption?.id || payload.consultation_type
+        if (id === 'minutes-violations') return 'محاضر ومخالفات'
+        if (id === 'legal-consultations-form') return 'استشارات قانونية'
+        if (id === 'syndicate-problems') return 'مشاكل نقابة'
+        if (id === 'company-formation') return 'تأسيس شركات'
+        return 'استشارات قانونية'
+      })()
+      const financeTitle = `استشارات قانونية - ${consultationLabel}`
       if (selectedRecord?.id) {
         const res = await dataApi.updateLegalConsultation(selectedRecord.id, payload)
         if (res?.success) {
-          await dataApi.syncFinanceRequestRecord({ moduleKey: 'legal_consultation', requestId: selectedRecord.id, title: 'استشارات قانونية', payload })
+          await dataApi.syncFinanceRequestRecord({ moduleKey: 'legal_consultation', requestId: selectedRecord.id, title: financeTitle, payload })
           setSuccess('تم تحديث البيانات بنجاح')
           fetchSavedRecords(recordsSearch)
         } else { setError(res?.error || 'فشل في التحديث') }
       } else {
         const res = await dataApi.createLegalConsultation(payload)
         if (res?.success) {
-          await dataApi.syncFinanceRequestRecord({ moduleKey: 'legal_consultation', requestId: res.id, title: 'استشارات قانونية', payload })
+          await dataApi.syncFinanceRequestRecord({ moduleKey: 'legal_consultation', requestId: res.id, title: financeTitle, payload })
           setSuccess('تم الحفظ بنجاح')
           setSelectedRecord({ id: res.id })
           fetchSavedRecords(recordsSearch)
