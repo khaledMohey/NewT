@@ -1,11 +1,19 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import * as dataApi from '../api/dataApi'
+import { ensureCustomerExists } from '../utils/ensureCustomerAndEstablishment'
 import AutoCompleteInput from '../components/AutoCompleteInput'
 import LogoImg from '../components/LogoImg'
 import BranchFilter from '../components/BranchFilter'
 
 const FACILITY_TYPES = ['عيادة', 'مركز طبي']
+
+const buildMapsUrl = (address) => {
+  const trimmed = (address || '').trim()
+  if (!trimmed) return null
+  if (/^https?:\/\//i.test(trimmed)) return trimmed
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(trimmed)}`
+}
 
 const initialClientData = {
   client_name: '',
@@ -209,6 +217,19 @@ export default function ClinicMedicalCenterMarketing() {
         paid_amount: 0,
         media_json: { images: mediaImages, videos: mediaVideos },
       }
+      // تسجيل العميل تلقائياً في قائمة العملاء
+      if ((clientData.client_name || '').trim()) {
+        await ensureCustomerExists({
+          name: clientData.client_name,
+          phone: clientData.client_phone,
+          address: clientData.client_address,
+          nationalId: '',
+          email: '',
+          job: '',
+          clientClassification: '',
+          branchFilter,
+        })
+      }
       if (selectedRecord?.id) {
         const res = await dataApi.updateClinicMedicalCenterMarketing(selectedRecord.id, payload)
         if (res?.success !== false) {
@@ -355,15 +376,12 @@ export default function ClinicMedicalCenterMarketing() {
                       value={clientData.client_name}
                       onChange={(val) => setClientData((p) => ({ ...p, client_name: val }))}
                       onSearch={(q) => dataApi.getCustomers(q, true)}
-                      onSelect={(c) => setClientData((p) => ({ ...p, client_name: c.client_name || '', client_address: c.address || '', client_phone: c.phone || '' }))}
+                      onSelect={(c) => setClientData((p) => ({ ...p, client_name: c.client_name || '', client_phone: c.phone || '' }))}
                       displayField="client_name"
                       subField="phone"
                       required
                     />
                     <Input label="رقم التليفون" name="client_phone" value={clientData.client_phone} onChange={handleClientChange} required />
-                    <div className="md:col-span-2">
-                      <Input label="العنوان" name="client_address" value={clientData.client_address} onChange={handleClientChange} />
-                    </div>
                     <Input label="المساحة" name="area" value={marketingData.area} onChange={handleMarketingChange} placeholder="متر مربع" />
                     <Input label="عدد الغرف" name="rooms_count" value={marketingData.rooms_count} onChange={handleMarketingChange} type="number" min="0" />
                     <Input label="المبلغ المطلوب" name="requested_amount" value={marketingData.requested_amount} onChange={handleMarketingChange} type="number" min="0" placeholder="رقم العميل — لا يظهر في الماليات" />

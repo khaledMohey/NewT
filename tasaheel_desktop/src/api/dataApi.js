@@ -399,6 +399,24 @@ export const dismissAlert = async (moduleKey, recordId) => {
   return data
 }
 
+// --- Manager Registration Pharmacy (تسجيل مدير للصيدليات) ---
+export const getManagerRegistrationPharmacies = async (branchFilter = null) => {
+  try {
+    const { data } = await api().get('/api/core/manager-registration-pharmacy/', {
+      params: { branch: branchFilter || '' },
+    })
+    return data || []
+  } catch {
+    return []
+  }
+}
+
+export const createManagerRegistrationPharmacy = async (payload) => {
+  const data = withUserContext(payload)
+  const { data: res } = await api().post('/api/core/manager-registration-pharmacy/create/', data)
+  return res
+}
+
 // --- Pharmacy Marketing Sale (يعمل على الويب والديسكتوب) ---
 export const getPharmacyMarketingSales = async (search = '', branchFilter = null) => {
   if (isElectron() && !(await useApiForData())) {

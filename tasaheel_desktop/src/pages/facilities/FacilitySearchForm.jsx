@@ -5,6 +5,7 @@ import AutoCompleteInput from '../../components/AutoCompleteInput'
 import LogoImg from '../../components/LogoImg'
 import BranchFilter from '../../components/BranchFilter'
 import NeighborhoodSelect from '../../components/NeighborhoodSelect'
+import { GOVERNORATES } from '../../config/governorates'
 
 const SEARCH_TYPES = [
   { id: 'owner_pharmacist', title: 'صيدلي صاحب' },
@@ -382,7 +383,15 @@ const FacilitySearchForm = () => {
                         <Input label="سبب البحث عن صاحب" name="owner_search_reason" value={storeData.owner_search_reason} onChange={handleStoreChange} />
                         <Input label="العنوان" name="address" value={storeData.address} onChange={handleStoreChange} />
                         <NeighborhoodSelect name="neighborhood" value={storeData.neighborhood} onChange={handleStoreChange} />
-                        <Input label="المحافظة" name="governorate" value={storeData.governorate} onChange={handleStoreChange} />
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">المحافظة</label>
+                          <select name="governorate" value={storeData.governorate || ''} onChange={handleStoreChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white">
+                            <option value="">-- اختر المحافظة --</option>
+                            {GOVERNORATES.map((g) => (
+                              <option key={g} value={g}>{g}</option>
+                            ))}
+                          </select>
+                        </div>
                         <Checkbox label="محاولة ترخيص؟" name="license_attempt" checked={storeData.license_attempt} onChange={handleStoreChange} />
                         <Checkbox label="لجنة دخلاء؟" name="intruders_committee" checked={storeData.intruders_committee} onChange={handleStoreChange} />
                         <Input label="مدة الالتزام" name="commitment_period" value={storeData.commitment_period} onChange={handleStoreChange} />

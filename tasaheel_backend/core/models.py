@@ -582,3 +582,20 @@ class LegalConsultation(models.Model):
         managed = False
         db_table = 'legal_consultations'
         ordering = ['-updated_at']
+
+
+class ManagerRegistrationPharmacy(models.Model):
+    """تسجيل مدير للصيدليات - يظهر في التنبيهات قبل التاريخ المطلوب بـ 5 أيام"""
+    id = models.CharField(primary_key=True, max_length=36)
+    form_data = models.TextField(blank=True, null=True)  # JSON: owner_name, pharmacy_name, pharmacy_address, service_type, salary, notes, establishment_id
+    manager_needed_date = models.CharField(max_length=20, blank=True, null=True)  # YYYY-MM-DD
+    branch = models.CharField(max_length=20, blank=True, null=True)
+    created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
+    created_by_username = models.CharField(max_length=255, blank=True, null=True)
+    created_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        managed = False
+        db_table = 'manager_registration_pharmacy'
+        ordering = ['-created_at']

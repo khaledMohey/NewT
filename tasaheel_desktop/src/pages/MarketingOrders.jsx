@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react'
 import * as dataApi from '../api/dataApi'
+import { ensureCustomerExists, ensureEstablishmentExists } from '../utils/ensureCustomerAndEstablishment'
 import AutoCompleteInput from '../components/AutoCompleteInput'
 import LogoImg from '../components/LogoImg'
 import ConfirmDialog from '../components/ConfirmDialog'
@@ -7,6 +8,14 @@ import BranchFilter from '../components/BranchFilter'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
 
 const getTodayDate = () => new Date().toISOString().split('T')[0]
+
+const buildMapsUrl = (address) => {
+  const trimmed = (address || '').trim()
+  if (!trimmed) return null
+  // لو المستخدم كتب لينك جاهز (http/https) نستخدمه كما هو
+  if (/^https?:\/\//i.test(trimmed)) return trimmed
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(trimmed)}`
+}
 
 const initialClientData = {
   client_name: '',
@@ -369,6 +378,31 @@ const MarketingOrders = () => {
         price: 0,
         paid_amount: 0,
       }
+      // تسجيل العميل والمنشأة تلقائياً في قوائم العملاء والمنشآت
+      if ((clientData.client_name || '').trim()) {
+        await ensureCustomerExists({
+          name: clientData.client_name,
+          phone: clientData.client_phone,
+          address: clientData.client_address,
+          nationalId: clientData.national_id,
+          email: clientData.client_email,
+          job: clientData.client_job,
+          clientClassification: clientData.client_role,
+          branchFilter,
+        })
+      }
+      if ((establishmentData.establishment_name || '').trim()) {
+        await ensureEstablishmentExists({
+          name: establishmentData.establishment_name,
+          address: establishmentData.address,
+          neighborhood: establishmentData.establishment_neighborhood,
+          status: establishmentData.establishment_status,
+          ownerName: establishmentData.owner_name,
+          licenseNumber: establishmentData.license_number,
+          establishmentType: facilityType || 'صيدلية',
+          branchFilter,
+        })
+      }
       const syncTitle = getMarketingOrderSyncTitle()
       if (selectedRecord?.id) {
         const res = await dataApi.updateMarketingOrder(selectedRecord.id, payload)
@@ -510,7 +544,22 @@ const MarketingOrders = () => {
                       <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">بيانات مستشفي</h3>
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div><label className="block text-sm font-medium text-slate-400 mb-1">اسم صاحب المستشفي</label><input name="owner_name" value={hospitalData.owner_name} onChange={handleHospitalChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
-                        <div><label className="block text-sm font-medium text-slate-400 mb-1">العنوان</label><input name="address" value={hospitalData.address} onChange={handleHospitalChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">العنوان</label>
+                          <input name="address" value={hospitalData.address} onChange={handleHospitalChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          {buildMapsUrl(hospitalData.address) && (
+                            <div className="mt-1">
+                              <a
+                                href={buildMapsUrl(hospitalData.address)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-xs text-cyan-400 hover:text-cyan-300 underline"
+                              >
+                                فتح على خرائط جوجل
+                              </a>
+                            </div>
+                          )}
+                        </div>
                         <div><label className="block text-sm font-medium text-slate-400 mb-1">رقم الترخيص<span className="text-red-500 text-xs mr-0.5">*</span></label><input name="license_number" value={hospitalData.license_number} onChange={handleHospitalChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
                         <div><label className="block text-sm font-medium text-slate-400 mb-1">المساحة</label><input name="area" value={hospitalData.area} onChange={handleHospitalChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
                         <div><label className="block text-sm font-medium text-slate-400 mb-1">رقم التليفون<span className="text-red-500 text-xs mr-0.5">*</span></label><input name="phone" value={hospitalData.phone} onChange={handleHospitalChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
@@ -533,7 +582,22 @@ const MarketingOrders = () => {
                       <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">بيانات عيادة</h3>
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div><label className="block text-sm font-medium text-slate-400 mb-1">اسم صاحب العيادة</label><input name="owner_name" value={clinicData.owner_name} onChange={handleClinicChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
-                        <div><label className="block text-sm font-medium text-slate-400 mb-1">العنوان</label><input name="address" value={clinicData.address} onChange={handleClinicChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">العنوان</label>
+                          <input name="address" value={clinicData.address} onChange={handleClinicChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          {buildMapsUrl(clinicData.address) && (
+                            <div className="mt-1">
+                              <a
+                                href={buildMapsUrl(clinicData.address)}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-xs text-cyan-400 hover:text-cyan-300 underline"
+                              >
+                                فتح على خرائط جوجل
+                              </a>
+                            </div>
+                          )}
+                        </div>
                         <div><label className="block text-sm font-medium text-slate-400 mb-1">رقم الترخيص</label><input name="license_number" value={clinicData.license_number} onChange={handleClinicChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
                         <div><label className="block text-sm font-medium text-slate-400 mb-1">المساحة</label><input name="area" value={clinicData.area} onChange={handleClinicChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
                         <div><label className="block text-sm font-medium text-slate-400 mb-1">التخصص</label><input name="specialty" value={clinicData.specialty} onChange={handleClinicChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="مثال: باطنة، أطفال" /></div>
@@ -708,7 +772,22 @@ const MarketingOrders = () => {
                       subField="phone"
                       required
                     />
-                    <div><label className="block text-sm font-medium text-slate-400 mb-1">عنوان العميل</label><input name="client_address" value={clientData.client_address} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">عنوان العميل</label>
+                      <input name="client_address" value={clientData.client_address} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      {buildMapsUrl(clientData.client_address) && (
+                        <div className="mt-1">
+                          <a
+                            href={buildMapsUrl(clientData.client_address)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-xs text-cyan-400 hover:text-cyan-300 underline"
+                          >
+                            فتح على خرائط جوجل
+                          </a>
+                        </div>
+                      )}
+                    </div>
                     <div><label className="block text-sm font-medium text-slate-400 mb-1">الرقم القومي للعميل</label><input name="national_id" value={clientData.national_id} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
                     <div><label className="block text-sm font-medium text-slate-400 mb-1">رقم الموبايل<span className="text-red-500 text-xs mr-0.5">*</span></label><input name="client_phone" value={clientData.client_phone} onChange={handleClientChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
                     <div><label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني</label><input name="client_email" type="email" value={clientData.client_email} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>

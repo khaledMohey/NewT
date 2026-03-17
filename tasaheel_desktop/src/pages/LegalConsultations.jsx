@@ -4,10 +4,99 @@ import AutoCompleteInput from '../components/AutoCompleteInput'
 import BranchFilter from '../components/BranchFilter'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
 
+const generateUUID = () => {
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0
+    const v = c === 'x' ? r : (r & 0x3) | 0x8
+    return v.toString(16)
+  })
+}
+
+// حفظ عميل جديد في قوائم العملاء إذا لم يكن موجوداً بنفس الاسم (للاستشارات القانونية)
+const ensureCustomerExists = async ({ name, phone, address, nationalId, email, branchFilter }) => {
+  const trimmedName = (name || '').trim()
+  if (!trimmedName) return
+  try {
+    const result = await dataApi.getCustomers(trimmedName, true, branchFilter, { limit: 1, offset: 0, paginated: true })
+    const items = result?.items || result || []
+    const exists = items.some((c) => (c.client_name || '').trim() === trimmedName)
+    if (exists) return
+  } catch {
+    // ignore
+  }
+  try {
+    await dataApi.createCustomer({
+      id: generateUUID(),
+      client_name: trimmedName,
+      phone: (phone || '').trim(),
+      email: (email || '').trim(),
+      address: (address || '').trim(),
+      national_id: (nationalId || '').trim(),
+      neighborhood: '',
+      region: '',
+      area1: '',
+      area2: '',
+      job: '',
+      professional_license: '',
+      general_syndicate_registration: '',
+      branch_syndicate: '',
+      branch_syndicate_registration: '',
+      client_classification: '',
+      graduation_year: '',
+      appointment_position: '',
+      manager_record_before: false,
+      tasaheel_client: false,
+      intrusion_committee: false,
+      notes: '',
+      total_amount: 0,
+      paid_amount: 0,
+    })
+  } catch {
+    // don't block save
+  }
+}
+
+// حفظ منشأة جديدة في قوائم المنشآت إذا لم تكن موجودة بنفس الاسم (لا يمنع حفظ الاستشارة عند الفشل)
+const ensureEstablishmentExists = async ({ name, address, neighborhood, status, ownerName, licenseNumber, branchFilter }) => {
+  const trimmedName = (name || '').trim()
+  if (!trimmedName) return
+  try {
+    const list = await dataApi.getEstablishments(trimmedName, true, branchFilter)
+    const exists = (list || []).some((e) => (e.establishment_name || '').trim() === trimmedName)
+    if (exists) return
+  } catch {
+    // ignore
+  }
+  try {
+    await dataApi.createEstablishment({
+      establishment_name: trimmedName,
+      establishment_type: 'صيدلية',
+      establishment_status: (status || '').trim(),
+      address: (address || '').trim(),
+      neighborhood: (neighborhood || '').trim(),
+      license_holder: (ownerName || '').trim(),
+      license_number: (licenseNumber || '').trim(),
+      establishment_manager: (ownerName || '').trim(),
+      location: '',
+      property_owner: '',
+      shop_possession: '',
+      license_date: '',
+      status_date: '',
+      management_registration_date: '',
+      notes: '',
+      clients_count: 0,
+      tasaheel_client: false,
+    })
+  } catch {
+    // don't block save
+  }
+}
+
 const OPTIONS = [
   { id: 'minutes-violations', name: 'نموذج محاضر و مخالفات' },
   { id: 'legal-consultations-form', name: 'استشارات قانونيه' },
   { id: 'syndicate-problems', name: 'نموذج مشاكل النقابه' },
+  { id: 'company-formation', name: 'تأسيس شركات' },
 ]
 
 const getDefaultProposedDate = () => {
@@ -92,7 +181,29 @@ const initialSyndicatePharmacistData = {
   email: '',
 }
 
-const LegalConsultations = ({ embedded = false }) => {
+const initialCompanyFormationData = {
+  name: '',
+  phone: '',
+  establishment_name: '',
+  activity_type: '',
+  capital: '',
+  partners_count: '',
+  company_address: '',
+  service_price: '',
+  amount_paid: '',
+  fulfillment_partner_ids: false,
+  fulfillment_partner_ids_images: [],
+  fulfillment_formation_power: false,
+  fulfillment_formation_power_images: [],
+  fulfillment_rent_ownership: false,
+  fulfillment_rent_ownership_images: [],
+  fulfillment_powers: false,
+  fulfillment_powers_images: [],
+  fulfillment_share_percentage: false,
+  fulfillment_share_percentage_images: [],
+}
+
+const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
   const [selectedOption, setSelectedOption] = useState(null)
   const [savedRecords, setSavedRecords] = useState([])
   const [recordsSearch, setRecordsSearch] = useState('')
@@ -105,6 +216,7 @@ const LegalConsultations = ({ embedded = false }) => {
   const [legalEstablishmentData, setLegalEstablishmentData] = useState(initialLegalEstablishmentData)
   const [syndicateShopData, setSyndicateShopData] = useState(initialSyndicateShopData)
   const [syndicatePharmacistData, setSyndicatePharmacistData] = useState(initialSyndicatePharmacistData)
+  const [companyFormationData, setCompanyFormationData] = useState(initialCompanyFormationData)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
@@ -151,6 +263,7 @@ const LegalConsultations = ({ embedded = false }) => {
     setLegalEstablishmentData(initialLegalEstablishmentData)
     setSyndicateShopData(initialSyndicateShopData)
     setSyndicatePharmacistData(initialSyndicatePharmacistData)
+    setCompanyFormationData(initialCompanyFormationData)
     setError('')
     setSuccess('')
   }
@@ -168,6 +281,16 @@ const LegalConsultations = ({ embedded = false }) => {
   }, [branchFilter])
 
   useEffect(() => {
+    if (initialRecord?.id) {
+      setSelectedRecord(initialRecord)
+      if (initialRecord.consultation_type) {
+        const opt = OPTIONS.find(o => o.id === initialRecord.consultation_type)
+        if (opt) setSelectedOption(opt)
+      }
+    }
+  }, [initialRecord?.id])
+
+  useEffect(() => {
     if (selectedRecord) {
       if (selectedRecord.consultation_type) {
         const opt = OPTIONS.find(o => o.id === selectedRecord.consultation_type)
@@ -179,6 +302,10 @@ const LegalConsultations = ({ embedded = false }) => {
         if (fd.syndicateShopData) setSyndicateShopData({ ...initialSyndicateShopData, ...fd.syndicateShopData })
         if (fd.legalEstablishmentData) setLegalEstablishmentData({ ...initialLegalEstablishmentData, ...fd.legalEstablishmentData })
         if (fd.minutesEstablishmentData) setMinutesEstablishmentData({ ...initialMinutesEstablishmentData, ...fd.minutesEstablishmentData })
+        if (fd.companyFormationData) {
+          setCompanyFormationData({ ...initialCompanyFormationData, ...fd.companyFormationData })
+          setClientData((p) => ({ ...p, client_name: fd.companyFormationData.name || p.client_name, client_phone: fd.companyFormationData.phone || p.client_phone }))
+        }
       }
     }
   }, [selectedRecord])
@@ -192,6 +319,7 @@ const LegalConsultations = ({ embedded = false }) => {
         setSyndicateShopData(initialSyndicateShopData)
         setSyndicatePharmacistData(initialSyndicatePharmacistData)
       }
+      if (selectedOption.id === 'company-formation') setCompanyFormationData(initialCompanyFormationData)
     }
   }, [selectedOption])
 
@@ -209,14 +337,72 @@ const LegalConsultations = ({ embedded = false }) => {
     setSuccess('')
     setLoading(true)
     try {
+      const clientPayload = selectedOption?.id === 'company-formation'
+        ? { ...clientData, client_name: companyFormationData.name, client_phone: companyFormationData.phone }
+        : clientData
+
+      // --- تسجيل العميل تلقائياً في قوائم العملاء (استشارات قانونية) ---
+      await ensureCustomerExists({
+        name: clientPayload.client_name,
+        phone: clientPayload.client_phone,
+        address: clientPayload.client_address,
+        nationalId: clientPayload.national_id,
+        email: clientPayload.client_email,
+        branchFilter,
+      })
+      // --- تسجيل المنشأة تلقائياً في قوائم المنشآت (إن وُجدت بياناتها) ---
+      if (selectedOption?.id === 'minutes-violations') {
+        await ensureEstablishmentExists({
+          name: minutesEstablishmentData.establishment_name,
+          address: minutesEstablishmentData.address,
+          neighborhood: minutesEstablishmentData.neighborhood,
+          status: minutesEstablishmentData.establishment_status,
+          ownerName: minutesEstablishmentData.owner_name,
+          licenseNumber: minutesEstablishmentData.license_number,
+          branchFilter,
+        })
+      } else if (selectedOption?.id === 'legal-consultations-form') {
+        await ensureEstablishmentExists({
+          name: legalEstablishmentData.establishment_name,
+          address: legalEstablishmentData.address,
+          neighborhood: legalEstablishmentData.neighborhood,
+          status: legalEstablishmentData.establishment_status,
+          ownerName: legalEstablishmentData.owner_name,
+          licenseNumber: legalEstablishmentData.license_number,
+          branchFilter,
+        })
+      } else if (selectedOption?.id === 'syndicate-problems') {
+        await ensureEstablishmentExists({
+          name: syndicateShopData.pharmacy_name,
+          address: syndicateShopData.address,
+          neighborhood: syndicateShopData.neighborhood,
+          status: '',
+          ownerName: '',
+          licenseNumber: '',
+          branchFilter,
+        })
+      } else if (selectedOption?.id === 'company-formation') {
+        await ensureEstablishmentExists({
+          name: companyFormationData.establishment_name,
+          address: companyFormationData.company_address,
+          neighborhood: '',
+          status: '',
+          ownerName: companyFormationData.name,
+          licenseNumber: '',
+          branchFilter,
+        })
+      }
+
       const payload = {
         id: selectedRecord?.id,
         consultation_type: selectedOption?.id || '',
-        client_data: clientData,
+        client_data: clientPayload,
         establishment_data: {},
-        form_data: { syndicateShopData, legalEstablishmentData, minutesEstablishmentData },
-        price: Number(clientData.service_price || 0),
-        paid_amount: Number(clientData.amount_paid || 0),
+        form_data: selectedOption?.id === 'company-formation'
+          ? { companyFormationData }
+          : { syndicateShopData, legalEstablishmentData, minutesEstablishmentData },
+        price: Number(selectedOption?.id === 'company-formation' ? (companyFormationData.service_price || 0) : (clientData.service_price || 0)),
+        paid_amount: Number(selectedOption?.id === 'company-formation' ? (companyFormationData.amount_paid || 0) : (clientData.amount_paid || 0)),
       }
       if (selectedRecord?.id) {
         const res = await dataApi.updateLegalConsultation(selectedRecord.id, payload)
@@ -267,6 +453,140 @@ const LegalConsultations = ({ embedded = false }) => {
       [name]: type === 'checkbox' ? checked : value,
     }))
   }
+
+  const handleCompanyFormationChange = (e) => {
+    const { name, value, type, checked } = e.target
+    setCompanyFormationData((prev) => ({
+      ...prev,
+      [name]: type === 'checkbox' ? checked : value,
+    }))
+  }
+
+  const renderCompanyFormationForm = () => (
+    <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-6">
+      {error && (
+        <div className="mb-4 p-3 rounded-xl bg-red-500/20 border border-red-500/30 text-red-200 text-sm">{error}</div>
+      )}
+      {success && (
+        <div className="mb-4 p-3 rounded-xl bg-green-500/20 border border-green-500/30 text-green-200 text-sm">{success}</div>
+      )}
+      <form onSubmit={handleRegister} className="space-y-8">
+        <div className="space-y-4">
+          <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">بيانات المنشأة والشركاء</h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-sm font-medium text-slate-400 mb-1">الاسم <span className="text-red-400">*</span></label>
+              <input name="name" value={companyFormationData.name} onChange={handleCompanyFormationChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-400 mb-1">رقم التليفون <span className="text-red-400">*</span></label>
+              <input name="phone" value={companyFormationData.phone} onChange={handleCompanyFormationChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-400 mb-1">اسم المنشأة</label>
+              <input name="establishment_name" value={companyFormationData.establishment_name} onChange={handleCompanyFormationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-400 mb-1">نوع النشاط</label>
+              <input name="activity_type" value={companyFormationData.activity_type} onChange={handleCompanyFormationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-400 mb-1">رأس المال</label>
+              <input name="capital" value={companyFormationData.capital} onChange={handleCompanyFormationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-400 mb-1">عدد الشركاء</label>
+              <input name="partners_count" type="number" value={companyFormationData.partners_count} onChange={handleCompanyFormationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+            </div>
+            <div className="md:col-span-2">
+              <label className="block text-sm font-medium text-slate-400 mb-1">مقر الشركة</label>
+              <input name="company_address" value={companyFormationData.company_address} onChange={handleCompanyFormationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-400 mb-1">سعر الخدمة</label>
+              <input name="service_price" type="number" value={companyFormationData.service_price} onChange={handleCompanyFormationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label>
+              <input name="amount_paid" type="number" value={companyFormationData.amount_paid} onChange={handleCompanyFormationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-4 border-t border-slate-600/50 pt-6">
+          <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">استيفاء</h3>
+          {[
+            { key: 'fulfillment_partner_ids', label: 'صور بطائق الشركاء', imagesKey: 'fulfillment_partner_ids_images' },
+            { key: 'fulfillment_formation_power', label: 'توكيل تأسيس من جميع الشركاء', imagesKey: 'fulfillment_formation_power_images' },
+            { key: 'fulfillment_rent_ownership', label: 'عقد ايجار او تمليك(سند ملكية)', imagesKey: 'fulfillment_rent_ownership_images' },
+            { key: 'fulfillment_powers', label: 'الإختصاصات لجميع الشركاء أم مدير واحد فقط', imagesKey: 'fulfillment_powers_images' },
+            { key: 'fulfillment_share_percentage', label: 'نسبة الحصص لكل شريك', imagesKey: 'fulfillment_share_percentage_images' },
+          ].map(({ key, label, imagesKey }) => {
+            const images = Array.isArray(companyFormationData[imagesKey]) ? companyFormationData[imagesKey] : []
+            return (
+              <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
+                <label className="flex items-center gap-2 cursor-pointer shrink-0">
+                  <input name={key} type="checkbox" checked={!!companyFormationData[key]} onChange={handleCompanyFormationChange} className="rounded accent-cyan-500" />
+                  <span className="text-slate-300 text-sm">{label}</span>
+                </label>
+                <div className="flex-1 min-w-[200px]">
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    onChange={(e) => {
+                      const files = Array.from(e.target.files || [])
+                      if (!files.length) return
+                      let completed = 0
+                      const results = new Array(files.length)
+                      files.forEach((file, i) => {
+                        const reader = new FileReader()
+                        reader.onload = () => {
+                          results[i] = reader.result
+                          completed++
+                          if (completed === files.length) {
+                            setCompanyFormationData((prev) => ({
+                              ...prev,
+                              [imagesKey]: [...(Array.isArray(prev[imagesKey]) ? prev[imagesKey] : []), ...results],
+                            }))
+                          }
+                        }
+                        reader.readAsDataURL(file)
+                      })
+                      e.target.value = ''
+                    }}
+                    className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
+                  />
+                  <p className="text-slate-500 text-xs mt-1">يمكنك رفع أكثر من صورة</p>
+                  {images.length > 0 && (
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      {images.map((src, idx) => (
+                        <div key={idx} className="relative">
+                          <a href={src} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
+                            <img src={src} alt={`${label} ${idx + 1}`} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
+                          </a>
+                          <button type="button" onClick={() => setCompanyFormationData((prev) => ({
+                            ...prev,
+                            [imagesKey]: (prev[imagesKey] || []).filter((_, i) => i !== idx),
+                          }))} className="absolute -top-1 -right-1 bg-rose-500 text-white rounded-full w-5 h-5 text-xs leading-none hover:bg-rose-600">×</button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+
+        <div className="border-t border-slate-600/50 pt-6">
+          <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
+            التسجيل
+          </button>
+        </div>
+      </form>
+    </div>
+  )
 
   const renderSyndicateProblemsForm = () => (
     <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-6">
@@ -672,7 +992,9 @@ const LegalConsultations = ({ embedded = false }) => {
                   ? renderLegalConsultationsForm()
                   : selectedOption?.id === 'syndicate-problems'
                     ? renderSyndicateProblemsForm()
-                    : renderClientDataForm()}
+                    : selectedOption?.id === 'company-formation'
+                      ? renderCompanyFormationForm()
+                      : renderClientDataForm()}
             </div>
           </div>
         )}

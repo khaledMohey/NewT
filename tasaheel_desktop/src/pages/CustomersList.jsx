@@ -5,6 +5,8 @@ import ConfirmDialog from '../components/ConfirmDialog'
 import LogoImg from '../components/LogoImg'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
 import BranchFilter from '../components/BranchFilter'
+import AutoCompleteInput from '../components/AutoCompleteInput'
+import { GOVERNORATES } from '../config/governorates'
 
 const CustomerRow = memo(({ c, isSelected, onSelect, onDetails, onPrint, onDelete }) => (
   <div
@@ -56,9 +58,30 @@ const initialFormData = {
   notes: '',
   total_amount: 0,
   paid_amount: 0,
+  pharmacy_name: '',
+  pharmacy_address: '',
+  pharmacy_location_link: '',
 }
 
-const CustomersList = () => {
+const OFFICE_SERVICES = [
+  { value: '', label: '-- اختر الخدمة --' },
+  { value: 'حجز مواعيد', label: 'حجز مواعيد' },
+  { value: 'عمل اكونت', label: 'عمل اكونت' },
+  { value: 'شهاده خبره', label: 'شهاده خبره' },
+  { value: 'فواتير توفيق اوضاع', label: 'فواتير توفيق اوضاع' },
+  { value: 'اعتماد الرسم', label: 'اعتماد الرسم' },
+  { value: 'رسم هندسى', label: 'رسم هندسى' },
+  { value: 'معاينه رسم هندسى', label: 'معاينه رسم هندسى' },
+  { value: 'خدمه قياس 100م', label: 'خدمه قياس 100م' },
+  { value: 'تصوير', label: 'تصوير' },
+  { value: 'دفاتر', label: 'دفاتر' },
+  { value: 'ترمومتر', label: 'ترمومتر' },
+  { value: 'تجهيز النظام الالكترونى', label: 'تجهيز النظام الالكترونى' },
+]
+
+const SERVICES_NEEDING_PHARMACY_FIELDS = ['خدمه قياس 100م', 'معاينه رسم هندسى', 'تجهيز النظام الالكترونى']
+
+const CustomersList = ({ officeServicesMode = false }) => {
   const { logout } = useAuth()
   const [customers, setCustomers] = useState([])
   const [formData, setFormData] = useState(initialFormData)
@@ -87,6 +110,10 @@ const CustomersList = () => {
   const [hasSearched, setHasSearched] = useState(false)
   const [page, setPage] = useState(0)
   const [totalCount, setTotalCount] = useState(0)
+  const [selectedService, setSelectedService] = useState('')
+  const [serviceCost, setServiceCost] = useState('')
+  const [paymentMethod, setPaymentMethod] = useState('كاش')
+  const [isNewCustomer, setIsNewCustomer] = useState(false)
   const PAGE_SIZE = 100
 
   const sortedCustomers = useMemo(() => {
@@ -138,6 +165,29 @@ const CustomersList = () => {
   }, [branchFilter])
 
   useEffect(() => {
+    if (officeServicesMode) {
+      fetchCustomers({ searchQuery: '', searchByName: false, page: 0 })
+    }
+  }, [officeServicesMode, branchFilter])
+
+  const searchDebounceRef = useRef(null)
+  useEffect(() => {
+    if (!officeServicesMode) return
+    if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current)
+    searchDebounceRef.current = setTimeout(() => {
+      const q = (searchQuery || '').trim()
+      fetchCustomers({
+        searchQuery: q,
+        searchByName: !!q,
+        page: 0,
+      })
+    }, 350)
+    return () => {
+      if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current)
+    }
+  }, [searchQuery, officeServicesMode])
+
+  useEffect(() => {
     if (selectedCustomer) {
       setFormData({
         client_name: selectedCustomer.client_name || '',
@@ -186,6 +236,118 @@ const CustomersList = () => {
     return true
   }
 
+  const handleOfficeServiceSubmit = async (e) => {
+    e.preventDefault()
+    setError('')
+    setSuccess('')
+    if (!validateRequired()) return
+    if (!(selectedService || '').trim()) {
+      setError('يرجى اختيار الخدمة')
+      return
+    }
+    if (SERVICES_NEEDING_PHARMACY_FIELDS.includes(selectedService)) {
+      if (!(formData.pharmacy_name || '').trim()) {
+        setError('اسم الصيدلية مطلوب')
+        return
+      }
+      if (!(formData.pharmacy_address || '').trim()) {
+        setError('العنوان مطلوب')
+        return
+      }
+      if (!(formData.pharmacy_location_link || '').trim()) {
+        setError('اللوكيشن (الرابط) مطلوب')
+        return
+      }
+    }
+    const cost = parseFloat(String(serviceCost || '0').replace(/,/g, ''))
+    if (!(cost > 0)) {
+      setError('يرجى إدخال تكلفة الخدمة (أرقام فقط)')
+      return
+    }
+    setLoading(true)
+    try {
+      if (isNewCustomer) {
+        const customerData = {
+          id: generateUUID(),
+          client_name: (formData.client_name || '').trim(),
+          national_id: (formData.national_id || '').trim(),
+          phone: (formData.phone || '').trim(),
+          email: (formData.email || '').trim(),
+          job: (formData.job || '').trim(),
+          address: (formData.address || '').trim(),
+          neighborhood: (formData.neighborhood || '').trim(),
+          region: (formData.region || '').trim(),
+          area1: (formData.area1 || '').trim(),
+          area2: (formData.area2 || '').trim(),
+          professional_license: (formData.professional_license || '').trim(),
+          general_syndicate_registration: (formData.general_syndicate_registration || '').trim(),
+          branch_syndicate: (formData.branch_syndicate || '').trim(),
+          branch_syndicate_registration: (formData.branch_syndicate_registration || '').trim(),
+          client_classification: (formData.client_classification || '').trim(),
+          graduation_year: (formData.graduation_year || '').trim(),
+          appointment_position: (formData.appointment_position || '').trim(),
+          manager_record_before: !!formData.manager_record_before,
+          tasaheel_client: !!formData.tasaheel_client,
+          intrusion_committee: !!formData.intrusion_committee,
+          notes: (formData.notes || '').trim(),
+          total_amount: parseFloat(formData.total_amount) || 0,
+          paid_amount: parseFloat(formData.paid_amount) || 0,
+        }
+        const createResult = await dataApi.createCustomer(customerData)
+        if (!createResult?.success) {
+          setError(createResult?.error || 'فشل في حفظ بيانات العميل في قوائم العملاء')
+          setLoading(false)
+          return
+        }
+      }
+      const orderId = generateUUID()
+      const clientData = {
+        client_name: (formData.client_name || '').trim(),
+        client_phone: (formData.phone || '').trim(),
+        national_id: (formData.national_id || '').trim(),
+        client_address: (formData.address || '').trim(),
+        notes: (formData.notes || '').trim(),
+      }
+      if (SERVICES_NEEDING_PHARMACY_FIELDS.includes(selectedService)) {
+        clientData.pharmacy_name = (formData.pharmacy_name || '').trim()
+        clientData.pharmacy_address = (formData.pharmacy_address || '').trim()
+        clientData.pharmacy_location_link = (formData.pharmacy_location_link || '').trim()
+      }
+      const payload = {
+        price: cost,
+        paid_amount: 0,
+        client_data: clientData,
+      }
+      await dataApi.syncFinanceRequestRecord({
+        moduleKey: 'office_service',
+        requestId: orderId,
+        title: selectedService,
+        payload,
+      })
+      const pm = paymentMethod === 'انستاباى' ? 'bank' : 'cash'
+      await dataApi.createPendingTreasuryRequest({
+        type: 'deposit',
+        amount: cost,
+        payment_method: pm,
+        from_page: 'خدمات مكتبية',
+        linked_module_key: 'office_service',
+        linked_request_id: orderId,
+        category: selectedService,
+        notes: `${(formData.client_name || '').trim()} - ${selectedService}`,
+        transaction_date: new Date().toISOString().slice(0, 10),
+      })
+      setSuccess(isNewCustomer
+        ? 'تم التسجيل بنجاح — تم حفظ بيانات العميل في قوائم العملاء والطلب مسجل في معاينة كل الطلبات المالية (خدمات مكتبية)'
+        : 'تم التسجيل بنجاح — الطلب مسجل في معاينة كل الطلبات المالية (خدمات مكتبية) بكل التفاصيل')
+      setServiceCost('')
+      setIsNewCustomer(false)
+    } catch (err) {
+      setError(err?.response?.data?.error || err?.message || 'فشل في حفظ الطلب')
+    } finally {
+      setLoading(false)
+    }
+  }
+
   const handleRegister = async (e) => {
     e.preventDefault()
     setError('')
@@ -194,9 +356,23 @@ const CustomersList = () => {
     setLoading(true)
 
     try {
+      const trimmedName = (formData.client_name || '').trim()
+      try {
+        const result = await dataApi.getCustomers(trimmedName, true, branchFilter, { limit: 5, offset: 0, paginated: true })
+        const items = result?.items || result || []
+        const existsExact = items.some((c) => (c.client_name || '').trim() === trimmedName)
+        if (existsExact) {
+          setError('العميل موجود بالفعل')
+          setLoading(false)
+          return
+        }
+      } catch {
+        // تجاهل أخطاء البحث عن العملاء
+      }
+
       const customerData = {
         id: generateUUID(),
-        client_name: (formData.client_name || '').trim(),
+        client_name: trimmedName,
         national_id: (formData.national_id || '').trim(),
         phone: (formData.phone || '').trim(),
         email: (formData.email || '').trim(),
@@ -543,8 +719,8 @@ const CustomersList = () => {
           <div className="flex items-center gap-4">
             <LogoImg className="h-16 w-auto object-contain" alt="تساهيل" />
             <div>
-              <h1 className="text-2xl font-bold text-white">شاشة العملاء</h1>
-              <p className="text-slate-400 text-sm">للصيدليات ومخازن الأدوية</p>
+              <h1 className="text-2xl font-bold text-white">{officeServicesMode ? 'خدمات مكتبية' : 'شاشة العملاء'}</h1>
+              <p className="text-slate-400 text-sm">{officeServicesMode ? 'اختر الخدمة وبيانات العميل' : 'للصيدليات ومخازن الأدوية'}</p>
             </div>
           </div>
           <LogoImg className="h-16 w-auto object-contain" alt="تساهيل" />
@@ -552,11 +728,27 @@ const CustomersList = () => {
       </div>
 
       <div className="max-w-7xl mx-auto p-6">
+        {officeServicesMode && (
+          <div className="mb-6 rounded-2xl bg-slate-800/50 border border-white/10 p-4">
+            <label className="block text-sm font-bold text-slate-300 mb-2">اختار خدمه</label>
+            <select
+              value={selectedService}
+              onChange={(e) => setSelectedService(e.target.value)}
+              className="w-full px-4 py-3 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white focus:outline-none focus:border-cyan-500"
+            >
+              {OFFICE_SERVICES.map((opt) => (
+                <option key={opt.value || 'empty'} value={opt.value}>{opt.label}</option>
+              ))}
+            </select>
+          </div>
+        )}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Left Panel - Search & List */}
           <div className="lg:col-span-1 space-y-4">
             <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-4">
-              <p className="text-slate-400 text-xs mb-3">ابحث بالاسم، التليفون، الرقم القومي، البريد، العنوان، أو المهنة</p>
+              <p className="text-slate-400 text-xs mb-3">
+                {officeServicesMode ? 'ابحث بالاسم - اكتب مباشرة تظهر النتائج، اختر عميل ليملأ بياناته تلقائياً' : 'ابحث بالاسم، التليفون، الرقم القومي، البريد، العنوان، أو المهنة'}
+              </p>
               <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:flex-wrap">
                 <input
                   type="text"
@@ -596,8 +788,8 @@ const CustomersList = () => {
                 <div className="text-center py-12 text-slate-400">جاري التحميل...</div>
               ) : !hasSearched ? (
                 <div className="text-center py-12 text-slate-500">
-                  <p className="mb-2">لا يتم تحميل العملاء تلقائياً</p>
-                  <p className="text-sm">ابحث عن عميل معيّن أو اضغط &quot;عرض الكل&quot; لرؤية القائمة</p>
+                  <p className="mb-2">{officeServicesMode ? 'جاري تحميل العملاء...' : 'لا يتم تحميل العملاء تلقائياً'}</p>
+                  <p className="text-sm">{officeServicesMode ? 'اكتب للبحث عن عميل' : 'ابحث عن عميل معيّن أو اضغط &quot;عرض الكل&quot; لرؤية القائمة'}</p>
                 </div>
               ) : sortedCustomers.length === 0 ? (
                 <div className="text-center py-12 text-slate-500">لا توجد نتائج</div>
@@ -643,20 +835,22 @@ const CustomersList = () => {
               )}
             </div>
 
-            <div className="flex gap-2">
-              <button
-                onClick={openAccountsModal}
-                className="flex-1 py-2 rounded-xl bg-amber-600/70 hover:bg-amber-600 text-amber-200 text-sm font-medium"
-              >
-                الحسابات
-              </button>
-              <button
-                onClick={openTotalModal}
-                className="flex-1 py-2 rounded-xl bg-cyan-600/70 hover:bg-cyan-600 text-cyan-200 text-sm font-medium"
-              >
-                إجمالي العملاء
-              </button>
-            </div>
+            {!officeServicesMode && (
+              <div className="flex gap-2">
+                <button
+                  onClick={openAccountsModal}
+                  className="flex-1 py-2 rounded-xl bg-amber-600/70 hover:bg-amber-600 text-amber-200 text-sm font-medium"
+                >
+                  الحسابات
+                </button>
+                <button
+                  onClick={openTotalModal}
+                  className="flex-1 py-2 rounded-xl bg-cyan-600/70 hover:bg-cyan-600 text-cyan-200 text-sm font-medium"
+                >
+                  إجمالي العملاء
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Right Panel - Form */}
@@ -673,10 +867,94 @@ const CustomersList = () => {
                 </div>
               )}
 
-              <form onSubmit={selectedCustomer ? handleUpdate : handleRegister} className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <form onSubmit={officeServicesMode ? handleOfficeServiceSubmit : (selectedCustomer ? handleUpdate : handleRegister)} className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
-                  <label className="block text-sm font-medium text-slate-400 mb-1">اسم العميل<span className="text-red-500 text-xs mr-0.5">*</span></label>
-                  <input name="client_name" value={formData.client_name} onChange={handleChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white placeholder-slate-500" placeholder="أدخل اسم العميل" />
+                  {officeServicesMode ? (
+                    <AutoCompleteInput
+                      label="اسم العميل"
+                      name="client_name"
+                      value={formData.client_name}
+                      onChange={(val) => { setFormData((p) => ({ ...p, client_name: val })); setSelectedCustomer(null) }}
+                      onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
+                      onSelect={(c) => {
+                        setSelectedCustomer(c)
+                        setIsNewCustomer(false)
+                        setFormData({
+                          client_name: c.client_name || '',
+                          national_id: c.national_id || '',
+                          phone: c.phone || '',
+                          email: c.email || '',
+                          job: c.job || '',
+                          address: c.address || '',
+                          neighborhood: c.neighborhood || '',
+                          region: c.region || '',
+                          area1: c.area1 || '',
+                          area2: c.area2 || '',
+                          professional_license: c.professional_license || '',
+                          general_syndicate_registration: c.general_syndicate_registration || '',
+                          branch_syndicate: c.branch_syndicate || '',
+                          branch_syndicate_registration: c.branch_syndicate_registration || '',
+                          client_classification: c.client_classification || '',
+                          graduation_year: c.graduation_year || '',
+                          appointment_position: c.appointment_position || '',
+                          manager_record_before: c.manager_record_before || false,
+                          tasaheel_client: c.tasaheel_client || false,
+                          intrusion_committee: c.intrusion_committee || false,
+                          notes: c.notes || '',
+                          total_amount: c.total_amount || 0,
+                          paid_amount: c.paid_amount || 0,
+                          pharmacy_name: '',
+                          pharmacy_address: '',
+                          pharmacy_location_link: '',
+                        })
+                      }}
+                      displayField="client_name"
+                      subField="phone"
+                      required
+                    />
+                  ) : (
+                    <AutoCompleteInput
+                      label="اسم العميل"
+                      name="client_name"
+                      value={formData.client_name}
+                      onChange={(val) => { setFormData((p) => ({ ...p, client_name: val })); setSelectedCustomer(null) }}
+                      onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
+                      onSelect={(c) => {
+                        setSelectedCustomer(c)
+                        setFormData({
+                          client_name: c.client_name || '',
+                          national_id: c.national_id || '',
+                          phone: c.phone || '',
+                          email: c.email || '',
+                          job: c.job || '',
+                          address: c.address || '',
+                          neighborhood: c.neighborhood || '',
+                          region: c.region || '',
+                          area1: c.area1 || '',
+                          area2: c.area2 || '',
+                          professional_license: c.professional_license || '',
+                          general_syndicate_registration: c.general_syndicate_registration || '',
+                          branch_syndicate: c.branch_syndicate || '',
+                          branch_syndicate_registration: c.branch_syndicate_registration || '',
+                          client_classification: c.client_classification || '',
+                          graduation_year: c.graduation_year || '',
+                          appointment_position: c.appointment_position || '',
+                          manager_record_before: c.manager_record_before || false,
+                          tasaheel_client: c.tasaheel_client || false,
+                          intrusion_committee: c.intrusion_committee || false,
+                          notes: c.notes || '',
+                          total_amount: c.total_amount || 0,
+                          paid_amount: c.paid_amount || 0,
+                          pharmacy_name: '',
+                          pharmacy_address: '',
+                          pharmacy_location_link: '',
+                        })
+                      }}
+                      displayField="client_name"
+                      subField="phone"
+                      required
+                    />
+                  )}
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-slate-400 mb-1">رقم قومي</label>
@@ -704,7 +982,12 @@ const CustomersList = () => {
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-slate-400 mb-1">المحافظة</label>
-                  <input name="region" value={formData.region} onChange={handleChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="مثال: الإسكندرية" />
+                  <select name="region" value={formData.region} onChange={handleChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white">
+                    <option value="">-- اختر المحافظة --</option>
+                    {GOVERNORATES.map((g) => (
+                      <option key={g} value={g}>{g}</option>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-slate-400 mb-1">المنطقة 1</label>
@@ -755,13 +1038,70 @@ const CustomersList = () => {
                   <label className="block text-sm font-medium text-slate-400 mb-1">عميل تساهيل</label>
                   <input name="tasaheel_client" type="checkbox" checked={formData.tasaheel_client} onChange={handleChange} className="mr-2" />
                 </div>
+                {officeServicesMode && SERVICES_NEEDING_PHARMACY_FIELDS.includes(selectedService) && (
+                  <>
+                    <div className="md:col-span-2">
+                      <label className="block text-sm font-medium text-slate-400 mb-1">اسم الصيدليه<span className="text-red-500 text-xs mr-0.5">*</span></label>
+                      <input name="pharmacy_name" value={formData.pharmacy_name} onChange={handleChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="اسم الصيدلية" />
+                    </div>
+                    <div className="md:col-span-2">
+                      <label className="block text-sm font-medium text-slate-400 mb-1">العنوان<span className="text-red-500 text-xs mr-0.5">*</span></label>
+                      <input name="pharmacy_address" value={formData.pharmacy_address} onChange={handleChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="عنوان الصيدلية" />
+                    </div>
+                    <div className="md:col-span-2">
+                      <label className="block text-sm font-medium text-slate-400 mb-1">اللوكيشن<span className="text-red-500 text-xs mr-0.5">*</span></label>
+                      <input name="pharmacy_location_link" type="url" value={formData.pharmacy_location_link} onChange={handleChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="رابط اللوكيشن (مثال: https://maps.google.com/...)" />
+                    </div>
+                  </>
+                )}
+                {officeServicesMode && (
+                  <div className="md:col-span-2 flex items-center gap-2">
+                    <label className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={isNewCustomer}
+                        onChange={(e) => setIsNewCustomer(e.target.checked)}
+                        className="rounded border-slate-500 text-cyan-600 focus:ring-cyan-500"
+                      />
+                      <span className="font-medium">عميل جديد</span>
+                    </label>
+                  </div>
+                )}
                 <div className="md:col-span-2">
                   <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
                   <textarea name="notes" value={formData.notes} onChange={handleChange} rows={3} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                 </div>
+                {officeServicesMode && (
+                  <>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">تكلفة الخدمة (أرقام فقط)<span className="text-red-500 text-xs mr-0.5">*</span></label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={serviceCost}
+                        onChange={(e) => setServiceCost(e.target.value.replace(/[^0-9.]/g, ''))}
+                        className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                        placeholder="0"
+                        required
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">طريقة الدفع</label>
+                      <select
+                        value={paymentMethod}
+                        onChange={(e) => setPaymentMethod(e.target.value)}
+                        className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                      >
+                        <option value="كاش">كاش</option>
+                        <option value="انستاباى">انستاباى</option>
+                      </select>
+                    </div>
+                  </>
+                )}
                 <div className="md:col-span-2">
                   <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
-                    {loading ? 'جاري الحفظ...' : selectedCustomer ? 'حفظ التعديلات' : 'التسجيل'}
+                    {loading ? 'جاري الحفظ...' : officeServicesMode ? 'تسجيل' : (selectedCustomer ? 'حفظ التعديلات' : 'التسجيل')}
                   </button>
                 </div>
               </form>

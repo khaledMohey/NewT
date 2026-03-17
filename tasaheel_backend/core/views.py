@@ -13,7 +13,7 @@ from rest_framework.response import Response
 from django.db import connection
 from django.db.models import Q, Sum
 
-from .models import Customer, CustomerPayment, Establishment, EstablishmentType, PharmacyLicense, PharmacyLicenseType, PharmacyMarketingSale, PreliminaryInspectionSale, LicensedWarehouseMarketing, PlaceWarehouseMarketing, ClinicMedicalCenterMarketing, PharmacistRegistration, EngineeringDrawingRequest, FacilitySearchRequest, MarketingOrder, Certificate, LegalConsultation, EmployeeAccountsProfile, EmployeeAttendanceLog, EmployeeCompensation, EmployeeHoliday, EmployeePayrollCycle, EmployeePayrollLine, TreasuryTransaction, PendingTreasuryRequest, FinanceRequestIndex, FinancePaymentTransaction, FinanceExpenseTransaction
+from .models import Customer, CustomerPayment, Establishment, EstablishmentType, PharmacyLicense, PharmacyLicenseType, PharmacyMarketingSale, PreliminaryInspectionSale, LicensedWarehouseMarketing, PlaceWarehouseMarketing, ClinicMedicalCenterMarketing, PharmacistRegistration, EngineeringDrawingRequest, FacilitySearchRequest, MarketingOrder, Certificate, LegalConsultation, ManagerRegistrationPharmacy, EmployeeAccountsProfile, EmployeeAttendanceLog, EmployeeCompensation, EmployeeHoliday, EmployeePayrollCycle, EmployeePayrollLine, TreasuryTransaction, PendingTreasuryRequest, FinanceRequestIndex, FinancePaymentTransaction, FinanceExpenseTransaction
 
 
 # ============ Customers ============
@@ -455,160 +455,186 @@ def alerts_due(request):
         'facilities': [],
         'certificates': [],
         'legal_consultations': [],
+        'manager_registration_pharmacy': [],
     }
+    dismissed = set()
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT module_key, record_id FROM alerts_dismissed')
+            dismissed = {(r[0], r[1]) for r in cursor.fetchall()}
+    except Exception:
+        pass
 
-    with connection.cursor() as cursor:
-        cursor.execute('SELECT module_key, record_id FROM alerts_dismissed')
-        dismissed = {(r[0], r[1]) for r in cursor.fetchall()}
+    try:
+        def _branch_filter(qs):
+            if branch and branch in ('tagamoa', 'faisal'):
+                return qs.filter(branch=branch)
+            return qs
 
-    def _branch_filter(qs):
-        if branch and branch in ('tagamoa', 'faisal'):
-            return qs.filter(branch=branch)
-        return qs
+        # 1. Pharmacy Licenses
+        for lic in _branch_filter(PharmacyLicense.objects.all()):
+            if ('pharmacy_licenses', lic.id) in dismissed:
+                continue
+            d = _parse_date_safe(lic.proposed_end_date)
+            if not d or d < today or d > end_date:
+                continue
+            out['pharmacy_licenses'].append({
+                'id': lic.id, 'establishment_id': lic.establishment_id, 'license_type': lic.license_type,
+                'client_name': lic.client_name or '', 'client_address': lic.client_address or '',
+                'client_national_id': lic.client_national_id or '', 'client_mobile': lic.client_mobile or '',
+                'client_email': lic.client_email or '', 'client_job': lic.client_job or '',
+                'client_role': lic.client_role or '', 'service_value': float(lic.service_value or 0),
+                'amount_paid': float(lic.amount_paid or 0), 'proposed_end_date': lic.proposed_end_date,
+                'location_data': lic.location_data, 'branch': getattr(lic, 'branch', None),
+                'created_at': lic.created_at, 'updated_at': lic.updated_at,
+            })
+        out['pharmacy_licenses'].sort(key=lambda x: x['proposed_end_date'] or '')
 
-    # 1. Pharmacy Licenses
-    for lic in _branch_filter(PharmacyLicense.objects.all()):
-        if ('pharmacy_licenses', lic.id) in dismissed:
-            continue
-        d = _parse_date_safe(lic.proposed_end_date)
-        if not d or d < today or d > end_date:
-            continue
-        out['pharmacy_licenses'].append({
-            'id': lic.id, 'establishment_id': lic.establishment_id, 'license_type': lic.license_type,
-            'client_name': lic.client_name or '', 'client_address': lic.client_address or '',
-            'client_national_id': lic.client_national_id or '', 'client_mobile': lic.client_mobile or '',
-            'client_email': lic.client_email or '', 'client_job': lic.client_job or '',
-            'client_role': lic.client_role or '', 'service_value': float(lic.service_value or 0),
-            'amount_paid': float(lic.amount_paid or 0), 'proposed_end_date': lic.proposed_end_date,
-            'location_data': lic.location_data, 'branch': getattr(lic, 'branch', None),
-            'created_at': lic.created_at, 'updated_at': lic.updated_at,
-        })
-    out['pharmacy_licenses'].sort(key=lambda x: x['proposed_end_date'] or '')
+        # 2. Marketing Orders
+        for rec in _branch_filter(MarketingOrder.objects.all()):
+            if ('marketing_orders', rec.id) in dismissed:
+                continue
+            dt = _json_get(rec.client_data, 'proposed_end_date')
+            d = _parse_date_safe(dt)
+            if not d or d < today or d > end_date:
+                continue
+            cd = _json_get(rec.client_data) or {}
+            out['marketing_orders'].append({
+                'id': rec.id, 'order_type': rec.order_type, 'client_data': rec.client_data,
+                'establishment_data': rec.establishment_data, 'order_data': rec.order_data,
+                'client_name': cd.get('client_name') or '', 'proposed_end_date': dt,
+                'branch': getattr(rec, 'branch', None),
+            })
+        out['marketing_orders'].sort(key=lambda x: x['proposed_end_date'] or '')
 
-    # 2. Marketing Orders
-    for rec in _branch_filter(MarketingOrder.objects.all()):
-        if ('marketing_orders', rec.id) in dismissed:
-            continue
-        dt = _json_get(rec.client_data, 'proposed_end_date')
-        d = _parse_date_safe(dt)
-        if not d or d < today or d > end_date:
-            continue
-        cd = _json_get(rec.client_data) or {}
-        out['marketing_orders'].append({
-            'id': rec.id, 'order_type': rec.order_type, 'client_data': rec.client_data,
-            'establishment_data': rec.establishment_data, 'order_data': rec.order_data,
-            'client_name': cd.get('client_name') or '', 'proposed_end_date': dt,
-            'branch': getattr(rec, 'branch', None),
-        })
-    out['marketing_orders'].sort(key=lambda x: x['proposed_end_date'] or '')
+        # 3. Marketing Offers (pharmacy_marketing, preliminary_inspection, licensed_warehouse, place_warehouse)
+        for model, module_key, label in [
+            (PharmacyMarketingSale, 'pharmacy_marketing_sale', 'تسويق صيدلية'),
+            (PreliminaryInspectionSale, 'preliminary_inspection_sale', 'معاينة أولية'),
+            (LicensedWarehouseMarketing, 'licensed_warehouse_marketing', 'تسويق مخزن مرخص'),
+            (PlaceWarehouseMarketing, 'place_warehouse_marketing', 'مكان يصلح مخزن'),
+            (ClinicMedicalCenterMarketing, 'clinic_medical_center_marketing', 'تسويق عيادة / مركز طبي'),
+        ]:
+            for rec in _branch_filter(model.objects.all()):
+                if (module_key, rec.id) in dismissed:
+                    continue
+                dt = _json_get(rec.client_data, 'proposed_service_date')
+                d = _parse_date_safe(dt)
+                if not d or d < today or d > end_date:
+                    continue
+                cd = _json_get(rec.client_data) or {}
+                out['marketing_offers'].append({
+                    'id': rec.id, 'module_key': module_key, 'sub_label': label,
+                    'client_data': rec.client_data, 'client_name': cd.get('client_name') or '',
+                    'proposed_end_date': dt, 'branch': getattr(rec, 'branch', None),
+                })
+        out['marketing_offers'].sort(key=lambda x: x['proposed_end_date'] or '')
 
-    # 3. Marketing Offers (pharmacy_marketing, preliminary_inspection, licensed_warehouse, place_warehouse)
-    for model, module_key, label in [
-        (PharmacyMarketingSale, 'pharmacy_marketing_sale', 'تسويق صيدلية'),
-        (PreliminaryInspectionSale, 'preliminary_inspection_sale', 'معاينة أولية'),
-        (LicensedWarehouseMarketing, 'licensed_warehouse_marketing', 'تسويق مخزن مرخص'),
-        (PlaceWarehouseMarketing, 'place_warehouse_marketing', 'مكان يصلح مخزن'),
-        (ClinicMedicalCenterMarketing, 'clinic_medical_center_marketing', 'تسويق عيادة / مركز طبي'),
-    ]:
-        for rec in _branch_filter(model.objects.all()):
-            if (module_key, rec.id) in dismissed:
+        # 4. Pharmacists (engineering_drawing_request has proposed_service_date; pharmacist_registration - try request_data)
+        for rec in _branch_filter(EngineeringDrawingRequest.objects.all()):
+            if ('engineering_drawing_request', rec.id) in dismissed:
                 continue
             dt = _json_get(rec.client_data, 'proposed_service_date')
             d = _parse_date_safe(dt)
             if not d or d < today or d > end_date:
                 continue
             cd = _json_get(rec.client_data) or {}
-            out['marketing_offers'].append({
-                'id': rec.id, 'module_key': module_key, 'sub_label': label,
-                'client_data': rec.client_data, 'client_name': cd.get('client_name') or '',
+            out['pharmacists'].append({
+                'id': rec.id, 'module_key': 'engineering_drawing_request', 'sub_label': 'رسم هندسي',
+                'client_data': rec.client_data, 'store_data': rec.store_data, 'owner_data': rec.owner_data,
+                'client_name': cd.get('client_name') or '', 'proposed_end_date': dt,
+                'branch': getattr(rec, 'branch', None),
+            })
+        for rec in _branch_filter(PharmacistRegistration.objects.all()):
+            if ('pharmacist_registration', rec.id) in dismissed:
+                continue
+            dt = _json_get(rec.request_data, 'proposed_service_date') or _json_get(rec.pharmacist_data, 'proposed_service_date')
+            d = _parse_date_safe(dt)
+            if not d or d < today or d > end_date:
+                continue
+            pd = _json_get(rec.pharmacist_data) or {}
+            out['pharmacists'].append({
+                'id': rec.id, 'module_key': 'pharmacist_registration', 'sub_label': 'تسجيل صيدلي',
+                'pharmacist_data': rec.pharmacist_data, 'request_data': rec.request_data,
+                'client_name': pd.get('name') or pd.get('pharmacist_name') or '',
                 'proposed_end_date': dt, 'branch': getattr(rec, 'branch', None),
             })
-    out['marketing_offers'].sort(key=lambda x: x['proposed_end_date'] or '')
+        out['pharmacists'].sort(key=lambda x: x['proposed_end_date'] or '')
 
-    # 4. Pharmacists (engineering_drawing_request has proposed_service_date; pharmacist_registration - try request_data)
-    for rec in _branch_filter(EngineeringDrawingRequest.objects.all()):
-        if ('engineering_drawing_request', rec.id) in dismissed:
-            continue
-        dt = _json_get(rec.client_data, 'proposed_service_date')
-        d = _parse_date_safe(dt)
-        if not d or d < today or d > end_date:
-            continue
-        cd = _json_get(rec.client_data) or {}
-        out['pharmacists'].append({
-            'id': rec.id, 'module_key': 'engineering_drawing_request', 'sub_label': 'رسم هندسي',
-            'client_data': rec.client_data, 'store_data': rec.store_data, 'owner_data': rec.owner_data,
-            'client_name': cd.get('client_name') or '', 'proposed_end_date': dt,
-            'branch': getattr(rec, 'branch', None),
-        })
-    for rec in _branch_filter(PharmacistRegistration.objects.all()):
-        if ('pharmacist_registration', rec.id) in dismissed:
-            continue
-        dt = _json_get(rec.request_data, 'proposed_service_date') or _json_get(rec.pharmacist_data, 'proposed_service_date')
-        d = _parse_date_safe(dt)
-        if not d or d < today or d > end_date:
-            continue
-        pd = _json_get(rec.pharmacist_data) or {}
-        out['pharmacists'].append({
-            'id': rec.id, 'module_key': 'pharmacist_registration', 'sub_label': 'تسجيل صيدلي',
-            'pharmacist_data': rec.pharmacist_data, 'request_data': rec.request_data,
-            'client_name': pd.get('name') or pd.get('pharmacist_name') or '',
-            'proposed_end_date': dt, 'branch': getattr(rec, 'branch', None),
-        })
-    out['pharmacists'].sort(key=lambda x: x['proposed_end_date'] or '')
+        # 5. Facilities (facility_search_request - store_data.required_registration_date)
+        for rec in _branch_filter(FacilitySearchRequest.objects.all()):
+            if ('facility_search_request', rec.id) in dismissed:
+                continue
+            dt = _json_get(rec.client_data, 'required_registration_date') or _json_get(rec.store_data, 'required_registration_date') or _json_get(rec.store_data, 'last_opening_date')
+            d = _parse_date_safe(dt)
+            if not d or d < today or d > end_date:
+                continue
+            cd = _json_get(rec.client_data) or {}
+            sd = _json_get(rec.store_data) or {}
+            out['facilities'].append({
+                'id': rec.id, 'module_key': 'facility_search_request', 'search_type': rec.search_type,
+                'client_data': rec.client_data, 'store_data': rec.store_data, 'holder_data': rec.holder_data,
+                'client_name': cd.get('client_name') or sd.get('owner_name') or sd.get('establishment_name') or '',
+                'proposed_end_date': dt, 'branch': getattr(rec, 'branch', None),
+            })
+        out['facilities'].sort(key=lambda x: x['proposed_end_date'] or '')
 
-    # 5. Facilities (facility_search_request - store_data.required_registration_date)
-    for rec in _branch_filter(FacilitySearchRequest.objects.all()):
-        if ('facility_search_request', rec.id) in dismissed:
-            continue
-        dt = _json_get(rec.client_data, 'required_registration_date') or _json_get(rec.store_data, 'required_registration_date') or _json_get(rec.store_data, 'last_opening_date')
-        d = _parse_date_safe(dt)
-        if not d or d < today or d > end_date:
-            continue
-        cd = _json_get(rec.client_data) or {}
-        sd = _json_get(rec.store_data) or {}
-        out['facilities'].append({
-            'id': rec.id, 'module_key': 'facility_search_request', 'search_type': rec.search_type,
-            'client_data': rec.client_data, 'store_data': rec.store_data, 'holder_data': rec.holder_data,
-            'client_name': cd.get('client_name') or sd.get('owner_name') or sd.get('establishment_name') or '',
-            'proposed_end_date': dt, 'branch': getattr(rec, 'branch', None),
-        })
-    out['facilities'].sort(key=lambda x: x['proposed_end_date'] or '')
+        # 6. Certificates (client_data.proposed_end_date)
+        for rec in _branch_filter(Certificate.objects.all()):
+            if ('certificates', rec.id) in dismissed:
+                continue
+            dt = _json_get(rec.client_data, 'proposed_end_date') or _json_get(rec.form_data, 'proposed_end_date')
+            d = _parse_date_safe(dt)
+            if not d or d < today or d > end_date:
+                continue
+            cd = _json_get(rec.client_data) or {}
+            out['certificates'].append({
+                'id': rec.id, 'module_key': 'certificates', 'certificate_type': rec.certificate_type,
+                'client_data': rec.client_data, 'establishment_data': rec.establishment_data, 'form_data': rec.form_data,
+                'client_name': cd.get('client_name') or '', 'proposed_end_date': dt,
+                'branch': getattr(rec, 'branch', None),
+            })
+        out['certificates'].sort(key=lambda x: x['proposed_end_date'] or '')
 
-    # 6. Certificates (client_data.proposed_end_date)
-    for rec in _branch_filter(Certificate.objects.all()):
-        if ('certificates', rec.id) in dismissed:
-            continue
-        dt = _json_get(rec.client_data, 'proposed_end_date') or _json_get(rec.form_data, 'proposed_end_date')
-        d = _parse_date_safe(dt)
-        if not d or d < today or d > end_date:
-            continue
-        cd = _json_get(rec.client_data) or {}
-        out['certificates'].append({
-            'id': rec.id, 'module_key': 'certificates', 'certificate_type': rec.certificate_type,
-            'client_data': rec.client_data, 'establishment_data': rec.establishment_data, 'form_data': rec.form_data,
-            'client_name': cd.get('client_name') or '', 'proposed_end_date': dt,
-            'branch': getattr(rec, 'branch', None),
-        })
-    out['certificates'].sort(key=lambda x: x['proposed_end_date'] or '')
+        # 7. Legal Consultations (client_data.proposed_end_date)
+        for rec in _branch_filter(LegalConsultation.objects.all()):
+            if ('legal_consultations', rec.id) in dismissed:
+                continue
+            dt = _json_get(rec.client_data, 'proposed_end_date') or _json_get(rec.form_data, 'proposed_end_date')
+            d = _parse_date_safe(dt)
+            if not d or d < today or d > end_date:
+                continue
+            cd = _json_get(rec.client_data) or {}
+            out['legal_consultations'].append({
+                'id': rec.id, 'module_key': 'legal_consultations', 'consultation_type': rec.consultation_type,
+                'client_data': rec.client_data, 'establishment_data': rec.establishment_data, 'form_data': rec.form_data,
+                'client_name': cd.get('client_name') or '', 'proposed_end_date': dt,
+                'branch': getattr(rec, 'branch', None),
+            })
+        out['legal_consultations'].sort(key=lambda x: x['proposed_end_date'] or '')
 
-    # 7. Legal Consultations (client_data.proposed_end_date)
-    for rec in _branch_filter(LegalConsultation.objects.all()):
-        if ('legal_consultations', rec.id) in dismissed:
-            continue
-        dt = _json_get(rec.client_data, 'proposed_end_date') or _json_get(rec.form_data, 'proposed_end_date')
-        d = _parse_date_safe(dt)
-        if not d or d < today or d > end_date:
-            continue
-        cd = _json_get(rec.client_data) or {}
-        out['legal_consultations'].append({
-            'id': rec.id, 'module_key': 'legal_consultations', 'consultation_type': rec.consultation_type,
-            'client_data': rec.client_data, 'establishment_data': rec.establishment_data, 'form_data': rec.form_data,
-            'client_name': cd.get('client_name') or '', 'proposed_end_date': dt,
-            'branch': getattr(rec, 'branch', None),
-        })
-    out['legal_consultations'].sort(key=lambda x: x['proposed_end_date'] or '')
+        # 8. Manager Registration Pharmacy: يظهر قبل التاريخ بـ 5 أيام (من اليوم-5 إلى اليوم+90)
+        start_show = today - timedelta(days=5)
+        for rec in _branch_filter(ManagerRegistrationPharmacy.objects.all()):
+            if ('manager_registration_pharmacy', rec.id) in dismissed:
+                continue
+            d = _parse_date_safe(rec.manager_needed_date)
+            if not d or d < start_show or d > end_date:
+                continue
+            try:
+                fd = json.loads(rec.form_data) if rec.form_data else {}
+            except Exception:
+                fd = {}
+            out['manager_registration_pharmacy'].append({
+                'id': rec.id, 'module_key': 'manager_registration_pharmacy', 'sub_label': 'تسجيل مدير للصيدليات',
+                'form_data': rec.form_data, 'client_name': fd.get('owner_name') or fd.get('pharmacy_name') or '',
+                'proposed_end_date': rec.manager_needed_date, 'branch': getattr(rec, 'branch', None),
+            })
+        out['manager_registration_pharmacy'].sort(key=lambda x: x['proposed_end_date'] or '')
 
-    return Response(out)
+        return Response(out)
+    except Exception:
+        return Response(out)
 
 
 @api_view(['POST'])
@@ -623,7 +649,7 @@ def alerts_dismiss(request):
         'pharmacy_licenses', 'marketing_orders', 'pharmacy_marketing_sale', 'preliminary_inspection_sale',
         'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing',
         'engineering_drawing_request', 'pharmacist_registration', 'facility_search_request',
-        'certificates', 'legal_consultations',
+        'certificates', 'legal_consultations', 'manager_registration_pharmacy',
     }
     if module_key not in allowed:
         return Response({'success': False, 'error': f'Invalid module_key: {module_key}'}, status=status.HTTP_400_BAD_REQUEST)
@@ -643,6 +669,58 @@ def alerts_dismiss(request):
         except Exception as e:
             return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
     return Response({'success': True})
+
+
+# ============ Manager Registration Pharmacy (تسجيل مدير للصيدليات) ============
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def manager_registration_pharmacy_list(request):
+    branch = request.query_params.get('branch', '').strip() or None
+    qs = ManagerRegistrationPharmacy.objects.all().order_by('-created_at')
+    if branch and branch in ('tagamoa', 'faisal'):
+        qs = qs.filter(branch=branch)
+    out = []
+    for rec in qs:
+        try:
+            fd = json.loads(rec.form_data) if rec.form_data else {}
+        except Exception:
+            fd = {}
+        out.append({
+            'id': rec.id, 'form_data': fd, 'manager_needed_date': rec.manager_needed_date,
+            'branch': getattr(rec, 'branch', None), 'created_at': rec.created_at, 'updated_at': rec.updated_at,
+        })
+    return Response(out)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def manager_registration_pharmacy_create(request):
+    data = dict(request.data)
+    data['id'] = data.get('id') or str(uuid.uuid4())
+    now = timezone.now()
+    ctx = _user_context_from_data(data)
+    form_data = data.get('form_data')
+    if isinstance(form_data, dict):
+        form_data = json.dumps(form_data, ensure_ascii=False)
+    manager_needed_date = (data.get('manager_needed_date') or '').strip() or None
+    if not manager_needed_date:
+        return Response({'success': False, 'error': 'التاريخ المطلوب للمدير مطلوب'}, status=status.HTTP_400_BAD_REQUEST)
+    row = {
+        'id': data['id'],
+        'form_data': form_data or '{}',
+        'manager_needed_date': manager_needed_date,
+        'branch': ctx['branch'],
+        'created_by_user_id': ctx['created_by_user_id'],
+        'created_by_username': ctx['created_by_username'],
+        'created_at': now,
+        'updated_at': now,
+    }
+    try:
+        ManagerRegistrationPharmacy.objects.create(**row)
+        return Response({'success': True, 'id': row['id']}, status=status.HTTP_201_CREATED)
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
 
 # ============ Marketing Orders ============
@@ -2874,60 +2952,68 @@ def pending_treasury_approve(request, pk):
         req = PendingTreasuryRequest.objects.get(id=pk)
     except PendingTreasuryRequest.DoesNotExist:
         return Response({'success': False, 'error': 'الطلب غير موجود'}, status=status.HTTP_404_NOT_FOUND)
-    tx_type = 'deposit' if req.request_type == 'deposit' else 'expense'
-    branch_filter = (request.data.get('branch') or request.data.get('branchFilter') or req.branch or '').strip() or None
-
-    # مصروف من فلوس عميل: نضيف المصروف لحساب العميل عند الموافقة فقط (لم يكن مضافاً من قبل)
-    if tx_type == 'expense' and req.linked_module_key and req.linked_request_id and req.expense_item:
-        idx = FinanceRequestIndex.objects.filter(module_key=req.linked_module_key, request_id=req.linked_request_id).first()
-        if not idx:
-            _sync_finance_index()
-            idx = FinanceRequestIndex.objects.filter(module_key=req.linked_module_key, request_id=req.linked_request_id).first()
-        if idx:
-            expense_date = (req.expense_date or timezone.now().date().isoformat()).strip()
-            FinanceExpenseTransaction.objects.create(
-                id=str(uuid.uuid4()),
-                module_key=req.linked_module_key,
-                request_id=req.linked_request_id,
-                amount=req.amount,
-                expense_item=req.expense_item,
-                notes=req.expense_notes or '',
-                expense_date=expense_date,
-                branch=branch_filter,
-                created_by_user_id=getattr(request.user, 'id', None),
-                created_by_username=getattr(request.user, 'username', None),
-                created_at=timezone.now(),
-            )
-    data = {
-        'transaction_type': tx_type,
-        'amount': float(req.amount),
-        'category': req.category or ('إيداع معتمد' if tx_type == 'deposit' else 'سحب معتمد'),
-        'payment_method': req.payment_method or 'cash',
-        'notes': (req.notes or '') + (f' (من صفحة {req.from_page})' if req.from_page else ''),
-        'transaction_date': req.transaction_date or timezone.now().date().isoformat(),
-        'branch': branch_filter,
-    }
-    treasury_balance = _treasury_current_balance(branch_filter or None)
-    if tx_type == 'expense':
-        qs = _treasury_qs_by_branch(branch_filter or None)
-        qs_cash = qs.filter(Q(payment_method='cash') | Q(payment_method__isnull=True) | Q(payment_method__exact=''))
-        total_cash_d = _safe_float(qs_cash.filter(transaction_type='deposit').aggregate(v=Sum('amount'))['v'] or 0)
-        total_cash_e = _safe_float(qs_cash.filter(transaction_type='expense').aggregate(v=Sum('amount'))['v'] or 0)
-        total_cash_t_out = _safe_float(qs.filter(transaction_type='transfer', payment_method='cash_to_bank').aggregate(v=Sum('amount'))['v'] or 0)
-        total_cash_t_in = _safe_float(qs.filter(transaction_type='transfer', payment_method='bank_to_cash').aggregate(v=Sum('amount'))['v'] or 0)
-        total_cash = round(total_cash_d - total_cash_e - total_cash_t_out + total_cash_t_in, 2)
-        total_bank_d = _safe_float(qs.filter(payment_method='bank', transaction_type='deposit').aggregate(v=Sum('amount'))['v'] or 0)
-        total_bank_e = _safe_float(qs.filter(payment_method='bank', transaction_type='expense').aggregate(v=Sum('amount'))['v'] or 0)
-        total_bank_t_in = _safe_float(qs.filter(transaction_type='transfer', payment_method='cash_to_bank').aggregate(v=Sum('amount'))['v'] or 0)
-        total_bank_t_out = _safe_float(qs.filter(transaction_type='transfer', payment_method='bank_to_cash').aggregate(v=Sum('amount'))['v'] or 0)
-        total_bank = round(total_bank_d - total_bank_e + total_bank_t_in - total_bank_t_out, 2)
-        available = total_cash if (data['payment_method'] == 'cash') else total_bank
-        if float(req.amount) > available:
-            return Response({'success': False, 'error': 'الرصيد لا يكفي لتنفيذ السحب'}, status=status.HTTP_400_BAD_REQUEST)
-    tb = _treasury_current_balance(branch_filter or None)
-    amt = float(req.amount)
-    balance_after = round(tb + amt, 2) if tx_type == 'deposit' else round(tb - amt, 2)
     try:
+        tx_type = 'deposit' if req.request_type == 'deposit' else 'expense'
+        data = getattr(request, 'data', None) or {}
+        branch_filter = (data.get('branch') or data.get('branchFilter') or (req.branch or '')).strip() or None
+
+        # مصروف من فلوس عميل: نضيف المصروف لحساب العميل عند الموافقة فقط (لم يكن مضافاً من قبل)
+        if tx_type == 'expense' and req.linked_module_key and req.linked_request_id and req.expense_item:
+            lookup_key = MODULE_KEY_ALIASES.get(req.linked_module_key, req.linked_module_key)
+            idx = FinanceRequestIndex.objects.filter(module_key=lookup_key, request_id=str(req.linked_request_id)).first()
+            if not idx:
+                _sync_finance_index()
+                idx = FinanceRequestIndex.objects.filter(module_key=lookup_key, request_id=str(req.linked_request_id)).first()
+            if idx:
+                expense_date = req.expense_date or timezone.now().date().isoformat()
+                if hasattr(expense_date, 'isoformat'):
+                    expense_date = expense_date.isoformat()
+                expense_date = (str(expense_date).strip() or timezone.now().date().isoformat())[:20]
+                FinanceExpenseTransaction.objects.create(
+                    id=str(uuid.uuid4()),
+                    module_key=req.linked_module_key,
+                    request_id=str(req.linked_request_id),
+                    amount=req.amount,
+                    expense_item=req.expense_item,
+                    notes=req.expense_notes or '',
+                    expense_date=expense_date,
+                    branch=branch_filter,
+                    created_by_user_id=getattr(request.user, 'id', None),
+                    created_by_username=getattr(request.user, 'username', None),
+                    created_at=timezone.now(),
+                )
+        amt = _safe_float(req.amount, 0)
+        tx_date = req.transaction_date or timezone.now().date().isoformat()
+        if hasattr(tx_date, 'isoformat'):
+            tx_date = tx_date.isoformat()
+        tx_date = str(tx_date)[:20] if tx_date else timezone.now().date().isoformat()
+        data = {
+            'transaction_type': tx_type,
+            'amount': amt,
+            'category': req.category or ('إيداع معتمد' if tx_type == 'deposit' else 'سحب معتمد'),
+            'payment_method': (req.payment_method or 'cash').strip() or 'cash',
+            'notes': (req.notes or '') + (f' (من صفحة {req.from_page})' if req.from_page else ''),
+            'transaction_date': tx_date,
+            'branch': branch_filter,
+        }
+        if tx_type == 'expense':
+            qs = _treasury_qs_by_branch(branch_filter or None)
+            qs_cash = qs.filter(Q(payment_method='cash') | Q(payment_method__isnull=True) | Q(payment_method__exact=''))
+            total_cash_d = _safe_float(qs_cash.filter(transaction_type='deposit').aggregate(v=Sum('amount'))['v'] or 0)
+            total_cash_e = _safe_float(qs_cash.filter(transaction_type='expense').aggregate(v=Sum('amount'))['v'] or 0)
+            total_cash_t_out = _safe_float(qs.filter(transaction_type='transfer', payment_method='cash_to_bank').aggregate(v=Sum('amount'))['v'] or 0)
+            total_cash_t_in = _safe_float(qs.filter(transaction_type='transfer', payment_method='bank_to_cash').aggregate(v=Sum('amount'))['v'] or 0)
+            total_cash = round(total_cash_d - total_cash_e - total_cash_t_out + total_cash_t_in, 2)
+            total_bank_d = _safe_float(qs.filter(payment_method='bank', transaction_type='deposit').aggregate(v=Sum('amount'))['v'] or 0)
+            total_bank_e = _safe_float(qs.filter(payment_method='bank', transaction_type='expense').aggregate(v=Sum('amount'))['v'] or 0)
+            total_bank_t_in = _safe_float(qs.filter(transaction_type='transfer', payment_method='cash_to_bank').aggregate(v=Sum('amount'))['v'] or 0)
+            total_bank_t_out = _safe_float(qs.filter(transaction_type='transfer', payment_method='bank_to_cash').aggregate(v=Sum('amount'))['v'] or 0)
+            total_bank = round(total_bank_d - total_bank_e + total_bank_t_in - total_bank_t_out, 2)
+            available = total_cash if (data['payment_method'] == 'cash') else total_bank
+            if amt > available:
+                return Response({'success': False, 'error': 'الرصيد لا يكفي لتنفيذ السحب'}, status=status.HTTP_400_BAD_REQUEST)
+        tb = _treasury_current_balance(branch_filter or None)
+        balance_after = round(tb + amt, 2) if tx_type == 'deposit' else round(tb - amt, 2)
         TreasuryTransaction.objects.create(
             id=str(uuid.uuid4()),
             transaction_type=tx_type,
@@ -2943,10 +3029,10 @@ def pending_treasury_approve(request, pk):
             created_at=timezone.now(),
             updated_at=timezone.now(),
         )
+        req.delete()
+        return Response({'success': True})
     except Exception as e:
-        return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
-    req.delete()
-    return Response({'success': True})
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 @api_view(['POST'])
@@ -3169,21 +3255,24 @@ def _update_source_paid_amount(module_key, request_id, paid_amount):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def finance_requests(request):
-    _sync_finance_index()
-    search = request.query_params.get('search', '').strip()
-    module_key = request.query_params.get('module_key', '').strip()
-    status_filter = request.query_params.get('status', '').strip()
-    branch = request.query_params.get('branch', '').strip() or None
-    qs = FinanceRequestIndex.objects.all().exclude(module_key='customers').order_by('-updated_at')
-    if branch:
-        qs = qs.filter(Q(branch=branch) | Q(branch__isnull=True) | Q(branch=''))
-    if module_key:
-        qs = qs.filter(module_key=module_key)
-    if status_filter:
-        qs = qs.filter(status=status_filter)
-    if search:
-        qs = qs.filter(Q(title__icontains=search) | Q(customer_name__icontains=search) | Q(module_key__icontains=search) | Q(request_id__icontains=search) | Q(id__icontains=search) | Q(status__icontains=search))
-    return Response([_finance_idx_to_dict(r) for r in qs])
+    try:
+        _sync_finance_index()
+        search = request.query_params.get('search', '').strip()
+        module_key = request.query_params.get('module_key', '').strip()
+        status_filter = request.query_params.get('status', '').strip()
+        branch = request.query_params.get('branch', '').strip() or None
+        qs = FinanceRequestIndex.objects.all().exclude(module_key='customers').order_by('-updated_at')
+        if branch:
+            qs = qs.filter(Q(branch=branch) | Q(branch__isnull=True) | Q(branch=''))
+        if module_key:
+            qs = qs.filter(module_key=module_key)
+        if status_filter:
+            qs = qs.filter(status=status_filter)
+        if search:
+            qs = qs.filter(Q(title__icontains=search) | Q(customer_name__icontains=search) | Q(module_key__icontains=search) | Q(request_id__icontains=search) | Q(id__icontains=search) | Q(status__icontains=search))
+        return Response([_finance_idx_to_dict(r) for r in qs])
+    except Exception:
+        return Response([])
 
 
 @api_view(['POST'])
@@ -3328,7 +3417,8 @@ def finance_request_upsert(request):
 @permission_classes([IsAuthenticated])
 def finance_request_detail(request, module_key, request_id):
     _sync_finance_index()
-    rec = FinanceRequestIndex.objects.filter(module_key=module_key, request_id=request_id).first()
+    lookup_key = MODULE_KEY_ALIASES.get(module_key, module_key)
+    rec = FinanceRequestIndex.objects.filter(module_key=lookup_key, request_id=request_id).first()
     if not rec:
         return Response(None)
     out = _finance_idx_to_dict(rec)
@@ -3340,10 +3430,11 @@ def finance_request_detail(request, module_key, request_id):
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def finance_add_payment(request, module_key, request_id):
-    idx = FinanceRequestIndex.objects.filter(module_key=module_key, request_id=request_id).first()
+    lookup_key = MODULE_KEY_ALIASES.get(module_key, module_key)
+    idx = FinanceRequestIndex.objects.filter(module_key=lookup_key, request_id=request_id).first()
     if not idx:
         _sync_finance_index()
-        idx = FinanceRequestIndex.objects.filter(module_key=module_key, request_id=request_id).first()
+        idx = FinanceRequestIndex.objects.filter(module_key=lookup_key, request_id=request_id).first()
     if not idx:
         return Response({'success': False, 'error': 'الطلب غير موجود'}, status=status.HTTP_404_NOT_FOUND)
 
@@ -3409,10 +3500,11 @@ def finance_add_payment(request, module_key, request_id):
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def finance_add_expense(request, module_key, request_id):
-    idx = FinanceRequestIndex.objects.filter(module_key=module_key, request_id=request_id).first()
+    lookup_key = MODULE_KEY_ALIASES.get(module_key, module_key)
+    idx = FinanceRequestIndex.objects.filter(module_key=lookup_key, request_id=request_id).first()
     if not idx:
         _sync_finance_index()
-        idx = FinanceRequestIndex.objects.filter(module_key=module_key, request_id=request_id).first()
+        idx = FinanceRequestIndex.objects.filter(module_key=lookup_key, request_id=request_id).first()
     if not idx:
         return Response({'success': False, 'error': 'الطلب غير موجود'}, status=status.HTTP_404_NOT_FOUND)
 
@@ -3464,27 +3556,37 @@ def finance_request_transactions(request, module_key, request_id):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def finance_dashboard_summary(request):
-    _sync_finance_index()
-    branch = request.query_params.get('branch', '').strip() or None
-    qs = FinanceRequestIndex.objects.all().exclude(module_key='customers')
-    exp_qs = FinanceExpenseTransaction.objects.all()
-    if branch:
-        # Include records with branch=X OR branch=null/empty (uncategorized - often from Desktop)
-        qs = qs.filter(Q(branch=branch) | Q(branch__isnull=True) | Q(branch=''))
-        exp_qs = exp_qs.filter(Q(branch=branch) | Q(branch__isnull=True) | Q(branch=''))
-    total_price = _safe_float(qs.aggregate(v=Sum('price'))['v'] or 0)
-    total_paid = _safe_float(qs.aggregate(v=Sum('paid_amount'))['v'] or 0)
-    total_remaining = _safe_float(qs.aggregate(v=Sum('remaining_amount'))['v'] or 0)
-    total_expenses = _safe_float(exp_qs.aggregate(v=Sum('amount'))['v'] or 0)
-    total_client_money_remaining_with_us = total_paid - total_expenses
-    return Response({
-        'total_requests': qs.count(),
-        'total_price': total_price,
-        'total_paid': total_paid,
-        'total_remaining': total_remaining,
-        'total_expenses': total_expenses,
-        'total_client_money_remaining_with_us': total_client_money_remaining_with_us,
-    })
+    default_summary = {
+        'total_requests': 0,
+        'total_price': 0,
+        'total_paid': 0,
+        'total_remaining': 0,
+        'total_expenses': 0,
+        'total_client_money_remaining_with_us': 0,
+    }
+    try:
+        _sync_finance_index()
+        branch = request.query_params.get('branch', '').strip() or None
+        qs = FinanceRequestIndex.objects.all().exclude(module_key='customers')
+        exp_qs = FinanceExpenseTransaction.objects.all()
+        if branch:
+            qs = qs.filter(Q(branch=branch) | Q(branch__isnull=True) | Q(branch=''))
+            exp_qs = exp_qs.filter(Q(branch=branch) | Q(branch__isnull=True) | Q(branch=''))
+        total_price = _safe_float(qs.aggregate(v=Sum('price'))['v'] or 0)
+        total_paid = _safe_float(qs.aggregate(v=Sum('paid_amount'))['v'] or 0)
+        total_remaining = _safe_float(qs.aggregate(v=Sum('remaining_amount'))['v'] or 0)
+        total_expenses = _safe_float(exp_qs.aggregate(v=Sum('amount'))['v'] or 0)
+        total_client_money_remaining_with_us = total_paid - total_expenses
+        return Response({
+            'total_requests': qs.count(),
+            'total_price': total_price,
+            'total_paid': total_paid,
+            'total_remaining': total_remaining,
+            'total_expenses': total_expenses,
+            'total_client_money_remaining_with_us': total_client_money_remaining_with_us,
+        })
+    except Exception:
+        return Response(default_summary)
 
 
 @api_view(['GET'])

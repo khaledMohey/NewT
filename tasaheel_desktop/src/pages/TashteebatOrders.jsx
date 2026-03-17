@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from 'react'
 import * as dataApi from '../api/dataApi'
+import { ensureCustomerExists, ensureEstablishmentExists } from '../utils/ensureCustomerAndEstablishment'
 import AutoCompleteInput from '../components/AutoCompleteInput'
 import LogoImg from '../components/LogoImg'
 import BranchFilter from '../components/BranchFilter'
@@ -36,6 +37,14 @@ const initialEstablishmentData = {
   has_mezzanine: false,
   facade_protrusion: false,
   location_link: '',
+}
+
+const buildMapsUrl = (address) => {
+  const trimmed = (address || '').trim()
+  if (!trimmed) return null
+  // لو المستخدم كتب لينك جاهز (http/https) نستخدمه كما هو
+  if (/^https?:\/\//i.test(trimmed)) return trimmed
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(trimmed)}`
 }
 
 const TashteebatOrders = () => {
@@ -146,6 +155,31 @@ const TashteebatOrders = () => {
         order_data: { main_type: 'tashteebat' },
         price: Number(clientData.service_price || 0),
         paid_amount: Number(clientData.amount_paid || 0),
+      }
+      // تسجيل العميل والمنشأة تلقائياً في قوائم العملاء والمنشآت
+      if ((clientData.client_name || '').trim()) {
+        await ensureCustomerExists({
+          name: clientData.client_name,
+          phone: clientData.client_phone,
+          address: clientData.client_address,
+          nationalId: clientData.national_id,
+          email: clientData.client_email,
+          job: clientData.client_job,
+          clientClassification: clientData.client_role,
+          branchFilter,
+        })
+      }
+      if ((establishmentData.establishment_name || '').trim()) {
+        await ensureEstablishmentExists({
+          name: establishmentData.establishment_name,
+          address: establishmentData.address,
+          neighborhood: establishmentData.establishment_neighborhood,
+          status: establishmentData.establishment_status,
+          ownerName: establishmentData.owner_name,
+          licenseNumber: establishmentData.license_number,
+          establishmentType: 'صيدلية',
+          branchFilter,
+        })
       }
       const syncTitle = 'تساهيل تسويق طلبات - تشطيبات'
       if (selectedRecord?.id) {
@@ -262,7 +296,22 @@ const TashteebatOrders = () => {
                     />
                     <div><label className="block text-sm font-medium text-slate-400 mb-1">وظيفة العميل</label><input name="client_job" value={clientData.client_job} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
                     <div><label className="block text-sm font-medium text-slate-400 mb-1">الرقم القومي</label><input name="national_id" value={clientData.national_id} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
-                    <div><label className="block text-sm font-medium text-slate-400 mb-1">عنوان العميل</label><input name="client_address" value={clientData.client_address} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">عنوان العميل</label>
+                      <input name="client_address" value={clientData.client_address} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      {buildMapsUrl(clientData.client_address) && (
+                        <div className="mt-1">
+                          <a
+                            href={buildMapsUrl(clientData.client_address)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-xs text-cyan-400 hover:text-cyan-300 underline"
+                          >
+                            فتح على خرائط جوجل
+                          </a>
+                        </div>
+                      )}
+                    </div>
                     <div><label className="block text-sm font-medium text-slate-400 mb-1">ايميل العميل</label><input name="client_email" type="email" value={clientData.client_email} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
                     <div><label className="block text-sm font-medium text-slate-400 mb-1">تليفون العميل<span className="text-red-500 text-xs mr-0.5">*</span></label><input name="client_phone" value={clientData.client_phone} onChange={handleClientChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
                     <div><label className="block text-sm font-medium text-slate-400 mb-1">سعر الخدمة</label><input name="service_price" type="number" step="1" value={clientData.service_price} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="0.00" /></div>
@@ -291,7 +340,22 @@ const TashteebatOrders = () => {
                       displayField="establishment_name"
                       subField="address"
                     />
-                    <div><label className="block text-sm font-medium text-slate-400 mb-1">العنوان</label><input name="address" value={establishmentData.address} onChange={handleEstablishmentChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">العنوان</label>
+                      <input name="address" value={establishmentData.address} onChange={handleEstablishmentChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      {buildMapsUrl(establishmentData.address) && (
+                        <div className="mt-1">
+                          <a
+                            href={buildMapsUrl(establishmentData.address)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-xs text-cyan-400 hover:text-cyan-300 underline"
+                          >
+                            فتح على خرائط جوجل
+                          </a>
+                        </div>
+                      )}
+                    </div>
                     <div><NeighborhoodSelect name="establishment_neighborhood" value={establishmentData.establishment_neighborhood} onChange={handleEstablishmentChange} /></div>
                     <div><label className="block text-sm font-medium text-slate-400 mb-1">حالة المنشأة</label><input name="establishment_status" value={establishmentData.establishment_status} onChange={handleEstablishmentChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
                     <div><label className="block text-sm font-medium text-slate-400 mb-1">اسم الصاحب</label><input name="owner_name" value={establishmentData.owner_name} onChange={handleEstablishmentChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>

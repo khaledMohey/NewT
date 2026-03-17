@@ -22,6 +22,8 @@ const IconMoney = () => <svg className="w-7 h-7" fill="none" stroke="currentColo
 const IconTrend = () => <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M13 7h8m0 0v8m0-8l-8 8-4-4-6 6" /></svg>
 const IconWrench = () => <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" /><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
 const IconPayroll = () => <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 14l2 2 4-4M7 4h10a2 2 0 012 2v12a2 2 0 01-2 2H7a2 2 0 01-2-2V6a2 2 0 012-2zm0 5h10" /></svg>
+const IconOffice = () => <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
+const IconManager = () => <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" /></svg>
 const IconBell = () => <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" /></svg>
 const IconSearch = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
 const IconStar = () => <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" /></svg>
@@ -131,17 +133,26 @@ const sections = [
     ]
   },
   {
-    title: 'المستندات والتقارير',
+    title: 'خدمات مكتبية',
+    items: [
+      { id: 'office-services', title: 'خدمات مكتبية', Icon: IconOffice, path: '/office-services', description: '', gradient: 'from-slate-500 to-slate-600' },
+    ]
+  },
+  {
+    title: 'تسجيل مدير',
+    items: [
+      { id: 'manager-registration', title: 'تسجيل مدير', Icon: IconManager, path: '/manager-registration', description: '', gradient: 'from-violet-500 to-purple-600' },
+    ]
+  },
+  {
+    title: 'الإدارة',
     items: [
       { id: 'employees', title: 'تسجيل الموظفين', Icon: IconUsers, path: '/employees', description: 'إدارة وتسجيل الموظفين', gradient: 'from-cyan-500 to-blue-600' },
       { id: 'alerts', title: 'التنبيهات', Icon: IconBell, path: '/alerts', description: 'طلبات قريبة من موعد الإنجاز', gradient: 'from-amber-500 to-orange-600' },
-      { id: 'certificates', title: 'شهادات وفواتير', Icon: IconCert, path: '/certificates', description: 'إدارة الشهادات والفواتير', gradient: 'from-fuchsia-500 to-pink-600' },
       { id: 'reports', title: 'تقارير', Icon: IconChart, path: '/reports', description: 'عرض التقارير', gradient: 'from-cyan-500 to-blue-600' },
       { id: 'finances', title: 'الماليات', Icon: IconMoney, path: '/finances', description: 'إدارة الماليات', gradient: 'from-green-500 to-emerald-600' },
       { id: 'employee-accounts', title: 'حسابات الموظفين', Icon: IconPayroll, path: '/employee-accounts', description: 'الحضور والرواتب والخصومات', gradient: 'from-amber-500 to-yellow-600' },
       { id: 'activity-data', title: 'بيانات النشاط', Icon: IconTrend, path: '/activity-data', description: 'عرض بيانات النشاط', gradient: 'from-blue-500 to-indigo-600' },
-      { id: 'pharmacists', title: 'تساهيل الصيادلة', Icon: IconMedical, path: '/pharmacists', description: 'إدارة بيانات الصيادلة', gradient: 'from-violet-500 to-purple-600' },
-      { id: 'facilities', title: 'تسهيل المنشآت', Icon: IconHospital, path: '/facilities', description: 'إدارة تسهيلات المنشآت', gradient: 'from-sky-500 to-blue-600' },
     ]
   },
 ]
@@ -185,7 +196,7 @@ const Dashboard = () => {
     getAlertsDue({ days: 90 }).then((data) => {
       if (cancelled) return
       let count = 0
-      const keys = ['pharmacy_licenses', 'marketing_orders', 'marketing_offers', 'pharmacists', 'facilities', 'certificates', 'legal_consultations']
+      const keys = ['pharmacy_licenses', 'marketing_orders', 'marketing_offers', 'certificates', 'legal_consultations']
       keys.forEach((k) => {
         const arr = data?.[k]
         if (Array.isArray(arr)) count += arr.length
@@ -233,6 +244,8 @@ const Dashboard = () => {
         page.id === 'employees' ? user?.role === 'Admin'
         : page.id === 'alerts' ? true
         : (page.id === 'efficiency-improvement' || page.id === 'tashteebat') ? hasPermission('marketing-orders') || hasPermission('efficiency-improvement')
+        : page.id === 'office-services' ? hasPermission('marketing-orders') || hasPermission('office-services')
+        : page.id === 'manager-registration' ? hasPermission('marketing-orders') || hasPermission('manager-registration')
         : hasPermission(page.id)
       )
       return { ...section, visibleItems }
@@ -242,6 +255,8 @@ const Dashboard = () => {
   const recentFiltered = useMemo(() => {
     return recentItems.filter((r) => {
       if (r.id === 'employees' && user?.role !== 'Admin') return false
+      if (r.id === 'office-services') return hasPermission('marketing-orders') || hasPermission('office-services')
+      if (r.id === 'manager-registration') return hasPermission('marketing-orders') || hasPermission('manager-registration')
       if (r.id !== 'employees' && r.id !== 'alerts' && !hasPermission(r.id)) return false
       return true
     })
@@ -259,7 +274,7 @@ const Dashboard = () => {
 
   const Card = ({ page, badge, showPin = true }) => {
     const isPinned = pinnedIds.includes(page.id)
-    const canShow = page.id === 'employees' ? user?.role === 'Admin' : page.id === 'alerts' ? true : hasPermission(page.id)
+    const canShow = page.id === 'employees' ? user?.role === 'Admin' : page.id === 'alerts' ? true : (page.id === 'office-services' ? hasPermission('marketing-orders') || hasPermission('office-services') : page.id === 'manager-registration' ? hasPermission('marketing-orders') || hasPermission('manager-registration') : hasPermission(page.id))
     if (!canShow) return null
     return (
       <div
@@ -295,7 +310,7 @@ const Dashboard = () => {
               <h3 className="text-base font-bold text-white mb-1 group-hover:text-cyan-300 transition-colors">
                 {page.title}
               </h3>
-              <p className="text-slate-500 text-sm line-clamp-2">{page.description}</p>
+              {page.description ? <p className="text-slate-500 text-sm line-clamp-2">{page.description}</p> : null}
               <div className="mt-3 flex items-center gap-2 text-cyan-400 text-sm font-medium opacity-70 group-hover:opacity-100 transition-opacity">
                 <span>افتح</span>
                 <IconChevronLeft />
@@ -448,7 +463,7 @@ const Dashboard = () => {
               {recentFiltered.map((item) => {
                 const page = allItems.find((p) => p.id === item.id)
                 if (!page || pinnedIds.includes(page.id)) return null
-                const canShow = page.id === 'employees' ? user?.role === 'Admin' : page.id === 'alerts' ? true : hasPermission(page.id)
+                const canShow = page.id === 'employees' ? user?.role === 'Admin' : page.id === 'alerts' ? true : (page.id === 'office-services' ? hasPermission('marketing-orders') || hasPermission('office-services') : page.id === 'manager-registration' ? hasPermission('marketing-orders') || hasPermission('manager-registration') : hasPermission(page.id))
                 if (!canShow) return null
                 return (
                   <button
@@ -474,9 +489,14 @@ const Dashboard = () => {
 
           const marketingSec = visibleSections.find((s) => s.title === 'التسويق')
           const efficiencySec = visibleSections.find((s) => s.title === 'رفع كفاءة')
+          const officeSec = visibleSections.find((s) => s.title === 'خدمات مكتبية')
+          const managerRegSec = visibleSections.find((s) => s.title === 'تسجيل مدير')
           const isMarketingEfficiencyRow = section.title === 'رفع كفاءة' && marketingSec
           const isSecondOfMarketingEfficiency = section.title === 'التسويق' && efficiencySec
+          const isOfficeManagerRow = section.title === 'خدمات مكتبية' && managerRegSec
+          const isSecondOfOfficeManager = section.title === 'تسجيل مدير' && officeSec
           if (isSecondOfMarketingEfficiency) return null
+          if (isSecondOfOfficeManager) return null
           const renderSectionBlock = (sec, fitContent = false, equalHeight = false) => (
             <div key={sec.title} className={`flex flex-col ${fitContent ? 'flex-1 min-w-[180px]' : 'flex-1 min-w-0'}`}>
               <button
@@ -544,6 +564,36 @@ const Dashboard = () => {
                 <div className="flex flex-wrap gap-8 lg:gap-12 items-stretch">
                   {renderBlock('التسويق', marketingItems)}
                   {renderBlock('رفع كفاءة', efficiencyItems)}
+                </div>
+              </div>
+            )
+          }
+          if (isOfficeManagerRow) {
+            const officeItems = collapsedSections.includes('خدمات مكتبية') ? [] : (officeSec?.visibleItems || [])
+            const managerItems = collapsedSections.includes('تسجيل مدير') ? [] : (managerRegSec?.visibleItems || [])
+            const renderBlock = (title, items) => (
+              <div key={title} className="flex flex-col flex-1 min-w-0">
+                <button type="button" onClick={() => handleToggleSection(title)} className="flex items-center justify-between gap-2 mb-4 text-right hover:opacity-90 transition-opacity w-full">
+                  <h2 className="text-lg font-bold text-slate-300 flex items-center gap-2">
+                    <span className="w-1 h-6 rounded-full bg-gradient-to-b from-cyan-500 to-blue-600" />
+                    {title}
+                  </h2>
+                  <span className={`text-slate-500 transition-transform duration-200 ${collapsedSections.includes(title) ? 'rotate-90' : 'rotate-180'}`}><IconChevronDown /></span>
+                </button>
+                {items.length > 0 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 items-stretch">
+                    {items.map((page) => (
+                      <Card key={page.id} page={page} badge={page.id === 'alerts' ? alertsCount : null} />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )
+            return (
+              <div key={`row-office-manager`} className="mb-10 animate-[slide-up_0.5s_ease-out]" style={{ animationDelay: `${sectionIndex * 80}ms`, animationFillMode: 'both' }}>
+                <div className="flex flex-wrap gap-8 lg:gap-12 items-stretch">
+                  {renderBlock('خدمات مكتبية', officeItems)}
+                  {renderBlock('تسجيل مدير', managerItems)}
                 </div>
               </div>
             )

@@ -74,6 +74,9 @@ urlpatterns = [
     path('facility-search-request/', views.facility_search_request_list),
     path('facility-search-request/create/', views.facility_search_request_create),
     path('facility-search-request/<str:pk>/', views.facility_search_request_detail),
+    # Manager Registration Pharmacy (تسجيل مدير للصيدليات)
+    path('manager-registration-pharmacy/', views.manager_registration_pharmacy_list),
+    path('manager-registration-pharmacy/create/', views.manager_registration_pharmacy_create),
     # Employee Accounts
     path('employee-accounts/profiles/', views.employee_profiles),
     path('employee-accounts/profiles/<str:pk>/', views.employee_profile_detail),

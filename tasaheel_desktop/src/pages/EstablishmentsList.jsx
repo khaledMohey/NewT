@@ -4,8 +4,9 @@ import ConfirmDialog from '../components/ConfirmDialog'
 import LogoImg from '../components/LogoImg'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
 import BranchFilter from '../components/BranchFilter'
+import AutoCompleteInput from '../components/AutoCompleteInput'
 
-const DEFAULT_TYPES = ['صيدليات عامة', 'صيدليات مستشفيات', 'مخازن', 'اخرى']
+const DEFAULT_TYPES = ['صيدلية', 'مخزن', 'مستشفي', 'عيادة', 'عيادة تخصصية', 'مركز طبي', 'صيدلية خاصة بمستشفي', 'ملحق تابع مخزن ادوية', 'محل خزن تابع صيدلية', 'اخرى']
 
 const generateUUID = () => {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
@@ -181,9 +182,22 @@ const EstablishmentsList = () => {
     }
     setLoading(true)
     try {
+      const trimmedName = (formData.establishment_name || '').trim()
+      try {
+        const list = await dataApi.getEstablishments(trimmedName, true, branchFilter)
+        const existsExact = (list || []).some((x) => (x.establishment_name || '').trim() === trimmedName)
+        if (existsExact) {
+          setError('المنشأة موجودة بالفعل')
+          setLoading(false)
+          return
+        }
+      } catch {
+        // تجاهل أخطاء البحث عن المنشآت
+      }
       const data = {
         id: generateUUID(),
         ...formData,
+        establishment_name: trimmedName,
         clients_count: parseInt(formData.clients_count) || 0,
       }
       const result = await dataApi.createEstablishment(data)
@@ -388,7 +402,41 @@ const EstablishmentsList = () => {
               <form onSubmit={selectedEstablishment ? handleUpdate : handleRegister} className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-medium text-slate-400 mb-1">اسم المنشأة <span className="text-red-400">*</span></label>
-                  <input name="establishment_name" value={formData.establishment_name} onChange={handleChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                  <AutoCompleteInput
+                    label=""
+                    name="establishment_name"
+                    value={formData.establishment_name}
+                    onChange={(val) => setFormData((p) => ({ ...p, establishment_name: val }))}
+                    onSearch={(q) => dataApi.getEstablishments(q, true, branchFilter)}
+                    onSelect={(e) => {
+                      setSelectedEstablishment(e)
+                      setFormData({
+                        ...initialFormData,
+                        establishment_name: e.establishment_name || '',
+                        address: e.address || '',
+                        location: e.location || '',
+                        establishment_type: e.establishment_type || '',
+                        establishment_status: e.establishment_status || '',
+                        status_date: e.status_date || '',
+                        license_date: e.license_date || '',
+                        license_number: e.license_number || '',
+                        neighborhood: e.neighborhood || '',
+                        property_owner: e.property_owner || '',
+                        shop_possession: e.shop_possession || '',
+                        license_holder: e.license_holder || '',
+                        establishment_manager: e.establishment_manager || '',
+                        management_registration_date: e.management_registration_date || '',
+                        notes: e.notes || '',
+                        clients_count: e.clients_count || 0,
+                        tasaheel_client: !!e.tasaheel_client,
+                      })
+                    }}
+                    displayField="establishment_name"
+                    subField="address"
+                    required
+                    className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                    placeholder="اكتب لاختيار منشأة موجودة أو اكتب اسم جديد"
+                  />
                 </div>
                 <div>
                   <label className="block text-sm font-medium text-slate-400 mb-1">العنوان</label>

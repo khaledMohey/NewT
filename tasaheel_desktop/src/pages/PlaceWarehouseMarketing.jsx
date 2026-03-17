@@ -1,10 +1,18 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import * as dataApi from '../api/dataApi'
+import { ensureCustomerExists, ensureEstablishmentExists } from '../utils/ensureCustomerAndEstablishment'
 import AutoCompleteInput from '../components/AutoCompleteInput'
 import LogoImg from '../components/LogoImg'
 import BranchFilter from '../components/BranchFilter'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
+
+const buildMapsUrl = (address) => {
+  const trimmed = (address || '').trim()
+  if (!trimmed) return null
+  if (/^https?:\/\//i.test(trimmed)) return trimmed
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(trimmed)}`
+}
 
 const initialClientData = {
   client_name: '',
@@ -232,6 +240,33 @@ export default function PlaceWarehouseMarketing() {
         paid_amount: 0,
         media_json: { video: mediaVideo?.name || null, images: mediaImages.filter(Boolean).map((f) => f?.name).filter(Boolean) },
       }
+      // تسجيل العميل تلقائياً في قائمة العملاء
+      if ((clientData.client_name || '').trim()) {
+        await ensureCustomerExists({
+          name: clientData.client_name,
+          phone: clientData.client_phone,
+          address: clientData.client_address,
+          nationalId: clientData.national_id,
+          email: clientData.client_email,
+          job: clientData.client_job,
+          clientClassification: clientData.client_role,
+          branchFilter,
+        })
+      }
+      // تسجيل المنشأة (بيانات المخزن من بيانات التسويق) تلقائياً في قائمة المنشآت
+      const estName = (marketingData.store_address || '').trim() || (clientData.client_name ? `${clientData.client_name} — مخزن` : '')
+      if (estName) {
+        await ensureEstablishmentExists({
+          name: estName,
+          address: marketingData.store_address,
+          neighborhood: marketingData.neighborhood,
+          status: '',
+          ownerName: clientData.client_name,
+          licenseNumber: '',
+          establishmentType: 'مخزن',
+          branchFilter,
+        })
+      }
       if (selectedRecord?.id) {
         const res = await dataApi.updatePlaceWarehouseMarketing(selectedRecord.id, payload)
         if (res?.success) {
@@ -392,15 +427,12 @@ export default function PlaceWarehouseMarketing() {
                       value={clientData.client_name}
                       onChange={(val) => setClientData((p) => ({ ...p, client_name: val }))}
                       onSearch={(q) => dataApi.getCustomers(q, true)}
-                      onSelect={(c) => setClientData((p) => ({ ...p, client_name: c.client_name || '', client_address: c.address || '', national_id: c.national_id || '', client_phone: c.phone || '', client_email: c.email || '', client_job: c.job || '', client_role: c.client_classification || '' }))}
+                      onSelect={(c) => setClientData((p) => ({ ...p, client_name: c.client_name || '', client_phone: c.phone || '', client_job: c.job || '', client_role: c.client_classification || '' }))}
                       displayField="client_name"
                       subField="phone"
                       required
                     />
                     <Input label="وظيفة العميل" name="client_job" value={clientData.client_job} onChange={handleClientChange} />
-                    <Input label="عنوان العميل" name="client_address" value={clientData.client_address} onChange={handleClientChange} />
-                    <Input label="ايميل العميل" name="client_email" type="email" value={clientData.client_email} onChange={handleClientChange} />
-                    <Input label="الرقم القومي" name="national_id" value={clientData.national_id} onChange={handleClientChange} />
                     <Input label="تليفون العميل" name="client_phone" value={clientData.client_phone} onChange={handleClientChange} required />
                     <Input label="المبلغ المطلوب" name="requested_amount" type="number" step="1" min="0" value={clientData.requested_amount} onChange={handleClientChange} placeholder="رقم العميل — لا يظهر في الماليات" />
                     <Input label="حالة الطلب" name="order_status" value={clientData.order_status} onChange={handleClientChange} />
@@ -421,7 +453,21 @@ export default function PlaceWarehouseMarketing() {
                     ٢ — بيانات التسويق {listingType === 'sale' ? '(للبيع)' : '(للإيجار)'}
                   </h2>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <Input label="عنوان المحل" name="store_address" value={marketingData.store_address} onChange={handleMarketingChange} />
+                    <div>
+                      <Input label="عنوان المحل" name="store_address" value={marketingData.store_address} onChange={handleMarketingChange} />
+                      {buildMapsUrl(marketingData.store_address) && (
+                        <div className="mt-1">
+                          <a
+                            href={buildMapsUrl(marketingData.store_address)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-xs text-cyan-400 hover:text-cyan-300 underline"
+                          >
+                            فتح على خرائط جوجل
+                          </a>
+                        </div>
+                      )}
+                    </div>
                     <NeighborhoodSelect name="neighborhood" value={marketingData.neighborhood} onChange={handleMarketingChange} />
                     <Input label="اللوكيشن" name="location" value={marketingData.location} onChange={handleMarketingChange} />
                     <Input label="مساحة المخزن" name="warehouse_area" value={marketingData.warehouse_area} onChange={handleMarketingChange} />

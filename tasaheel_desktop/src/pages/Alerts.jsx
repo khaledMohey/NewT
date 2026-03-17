@@ -84,14 +84,25 @@ const DAYS_OPTIONS = [
   { value: 90, label: '90 يوم قادمة' },
 ]
 
+const MANAGER_PHARMACY_FORM_LABELS = {
+  owner_name: 'اسم الصاحب',
+  pharmacy_name: 'اسم الصيدلية',
+  pharmacy_address: 'عنوان الصيدلية',
+  service_type: 'نوع الخدمة',
+  manager_needed_date: 'التاريخ المطلوب للمدير',
+  salary: 'المرتب المعروض',
+  notes: 'ملاحظات',
+  establishment_id: 'رقم المنشأة',
+}
+const MANAGER_PHARMACY_SERVICE_LABELS = { temporary: 'مدير مؤقت', permanent: 'مدير دائم' }
+
 const MODULE_CONFIG = {
   pharmacy_licenses: { title: 'تراخيص الصيدليات والمخازن', path: '/pharmacy-licenses' },
   marketing_orders: { title: 'تساهيل تسويق طلبات', path: '/marketing-orders' },
   marketing_offers: { title: 'تساهيل تسويق عروض', path: '/marketing-offers' },
-  pharmacists: { title: 'تساهيل الصيادلة', path: '/pharmacists' },
-  facilities: { title: 'تسهيل المنشآت', path: '/facilities' },
   certificates: { title: 'الشهادات والفواتير', path: '/certificates' },
   legal_consultations: { title: 'استشارات قانونية', path: '/legal-consultations' },
+  manager_registration_pharmacy: { title: 'تسجيل مدير للصيدليات', path: '/manager-registration/pharmacies' },
 }
 
 const formatDate = (s) => {
@@ -130,8 +141,8 @@ const Alerts = () => {
   const [viewMode, setViewMode] = useState('list') // list | calendar
   const [calendarMonth, setCalendarMonth] = useState(new Date())
   const [data, setData] = useState({
-    pharmacy_licenses: [], marketing_orders: [], marketing_offers: [], pharmacists: [], facilities: [],
-    certificates: [], legal_consultations: [],
+    pharmacy_licenses: [], marketing_orders: [], marketing_offers: [],
+    certificates: [], legal_consultations: [], manager_registration_pharmacy: [],
   })
   const [selectedItem, setSelectedItem] = useState(null) // item عند الضغط على عرض
   const [calendarDateFilter, setCalendarDateFilter] = useState(null) // YYYY-MM-DD عند النقر على تاريخ
@@ -141,13 +152,13 @@ const Alerts = () => {
     try {
       const res = await getAlertsDue({ days: daysAhead, branch: branchFilter || '' })
       setData(res || {
-        pharmacy_licenses: [], marketing_orders: [], marketing_offers: [], pharmacists: [], facilities: [],
-        certificates: [], legal_consultations: [],
+        pharmacy_licenses: [], marketing_orders: [], marketing_offers: [],
+        certificates: [], legal_consultations: [], manager_registration_pharmacy: [],
       })
     } catch {
       setData({
-        pharmacy_licenses: [], marketing_orders: [], marketing_offers: [], pharmacists: [], facilities: [],
-        certificates: [], legal_consultations: [],
+        pharmacy_licenses: [], marketing_orders: [], marketing_offers: [],
+        certificates: [], legal_consultations: [], manager_registration_pharmacy: [],
       })
     } finally {
       setLoading(false)
@@ -167,7 +178,7 @@ const Alerts = () => {
     }
   }
 
-  const SECTIONS = ['pharmacy_licenses', 'marketing_orders', 'marketing_offers', 'pharmacists', 'facilities', 'certificates', 'legal_consultations']
+  const SECTIONS = ['pharmacy_licenses', 'marketing_orders', 'marketing_offers', 'certificates', 'legal_consultations', 'manager_registration_pharmacy']
 
   const allItems = useMemo(() => {
     const items = []
@@ -472,6 +483,7 @@ const Alerts = () => {
                         ['request_data', 'بيانات الطلب'],
                         ['form_data', 'بيانات النموذج'],
                       ]
+                      const formLabels = selectedItem.sectionKey === 'manager_registration_pharmacy' ? MANAGER_PHARMACY_FORM_LABELS : {}
                       return blocks.map(([key, title]) => {
                         const raw = selectedItem[key]
                         if (!raw) return null
@@ -485,8 +497,10 @@ const Alerts = () => {
                               <p className="text-sm font-medium text-cyan-300 mb-2">{title}</p>
                               {entries.map(([k, v]) => (
                                 <div key={k} className="border-b border-slate-600/20 pb-2 mb-2">
-                                  <p className="text-xs text-slate-500 mb-0.5">{k}</p>
-                                  <p className="text-white text-sm break-words">{typeof v === 'boolean' ? (v ? 'نعم' : 'لا') : String(v)}</p>
+                                  <p className="text-xs text-slate-500 mb-0.5">{formLabels[k] || k}</p>
+                                  <p className="text-white text-sm break-words">
+                                    {typeof v === 'boolean' ? (v ? 'نعم' : 'لا') : (selectedItem.sectionKey === 'manager_registration_pharmacy' && k === 'service_type' ? (MANAGER_PHARMACY_SERVICE_LABELS[v] || v) : String(v))}
+                                  </p>
                                 </div>
                               ))}
                             </div>

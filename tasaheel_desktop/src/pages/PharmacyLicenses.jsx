@@ -9,6 +9,7 @@ import CollapsibleSection from '../components/CollapsibleSection'
 import BranchFilter from '../components/BranchFilter'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
 import LegalConsultations from './LegalConsultations'
+import { GOVERNORATES } from '../config/governorates'
 
 const DEFAULT_LICENSE_TYPES = ['صيدلية عامة', 'محل خزن تابع صيدلية', 'صيدلية خاصة بمستشفى', 'مخازن', 'ملحق تابع مخزن ادوية', 'عيادة خاصة', 'عيادة تخصصية', 'مركز طبي متخصص', 'مستشفى']
 
@@ -23,8 +24,13 @@ const FULFILLMENT_DEADLINES = [
   { key: 'fulfillment_general_syndicate_registration', label: 'شهادة القيد من النقابة العامة', days: 45 },
   { key: 'fulfillment_engineering_drawing', label: 'الرسم الهندسي المعتمد من نقابة المهندسين', days: 14 },
 ]
-// محل خزن تابع صيدلية: نفس الاستيفاء بدون ايصال مياه
-const FULFILLMENT_DEADLINES_PHARMACY_STORAGE = FULFILLMENT_DEADLINES.filter((f) => f.key !== 'fulfillment_water')
+// محل خزن تابع صيدلية: نفس الاستيفاء بدون ايصال مياه وبدون شهادات المركزية وموافقة النقابة الفرعية وشهادة القيد من النقابة العامة
+const FULFILLMENT_DEADLINES_PHARMACY_STORAGE = FULFILLMENT_DEADLINES.filter((f) =>
+  f.key !== 'fulfillment_water' &&
+  f.key !== 'fulfillment_central_certificates' &&
+  f.key !== 'fulfillment_sub_syndicate_approval' &&
+  f.key !== 'fulfillment_general_syndicate_registration'
+)
 
 const getAlertsForRecord = (record) => {
   if (!record) return []
@@ -50,6 +56,115 @@ const getAlertsForRecord = (record) => {
     }
   }
   return alerts
+}
+
+// تحويل نوع الترخيص إلى نوع منشأة افتراضي
+const mapLicenseTypeToEstablishmentType = (licenseType) => {
+  const t = (licenseType || '').trim()
+  if (!t) return ''
+  if (t === 'صيدلية عامة' || t.startsWith('صيدلية ')) return 'صيدلية'
+  if (t.includes('مخزن') || t.includes('مخازن')) return 'مخزن'
+  if (t.includes('مستشفى')) return 'مستشفي'
+  if (t === 'عيادة خاصة') return 'عيادة'
+  if (t === 'عيادة تخصصية') return 'عيادة تخصصية'
+  if (t === 'مركز طبي متخصص') return 'مركز طبي'
+  if (t === 'صيدلية خاصة بمستشفى') return 'صيدلية خاصة بمستشفي'
+  if (t === 'ملحق تابع مخزن ادوية') return 'ملحق تابع مخزن ادوية'
+  if (t === 'محل خزن تابع صيدلية') return 'محل خزن تابع صيدلية'
+  return ''
+}
+
+// حفظ عميل جديد في قوائم العملاء إذا لم يكن موجوداً بنفس الاسم
+const ensureCustomerExists = async ({
+  name,
+  phone,
+  address,
+  nationalId,
+  email,
+  professionalLicense,
+  generalSyndicateRegistration,
+  branchSyndicateRegistration,
+  graduationYear,
+  neighborhood,
+  branchFilter,
+}) => {
+  const trimmedName = (name || '').trim()
+  if (!trimmedName) return
+  try {
+    const result = await dataApi.getCustomers(trimmedName, true, branchFilter, { limit: 1, offset: 0, paginated: true })
+    const items = result?.items || result || []
+    const exists = items.some((c) => (c.client_name || '').trim() === trimmedName)
+    if (exists) return
+  } catch {
+    // تجاهل أخطاء البحث عن العملاء
+  }
+  try {
+    await dataApi.createCustomer({
+      id: generateUUID(),
+      client_name: trimmedName,
+      phone: (phone || '').trim(),
+      address: (address || '').trim(),
+      national_id: (nationalId || '').trim(),
+      neighborhood: (neighborhood || '').trim(),
+      region: '',
+      area1: '',
+      area2: '',
+      email: (email || '').trim(),
+      job: '',
+      professional_license: (professionalLicense || '').trim(),
+      general_syndicate_registration: (generalSyndicateRegistration || '').trim(),
+      branch_syndicate: '',
+      branch_syndicate_registration: (branchSyndicateRegistration || '').trim(),
+      client_classification: '',
+      graduation_year: (graduationYear || '').trim(),
+      appointment_position: '',
+      manager_record_before: false,
+      tasaheel_client: false,
+      intrusion_committee: false,
+      notes: '',
+      total_amount: 0,
+      paid_amount: 0,
+    })
+  } catch {
+    // في حالة فشل إنشاء العميل لا نمنع حفظ الترخيص
+  }
+}
+
+// حفظ منشأة جديدة في قوائم المنشآت إذا لم تكن موجودة بنفس الاسم
+const ensureEstablishmentExists = async ({ name, licenseType, locationData, branchFilter }) => {
+  const trimmedName = (name || '').trim()
+  if (!trimmedName) return
+  const ld = locationData || {}
+  try {
+    const list = await dataApi.getEstablishments(trimmedName, true, branchFilter)
+    const exists = (list || []).some((e) => (e.establishment_name || '').trim() === trimmedName)
+    if (exists) return
+  } catch {
+    // تجاهل أخطاء البحث عن المنشآت
+  }
+  try {
+    const inferredType = mapLicenseTypeToEstablishmentType(licenseType)
+    await dataApi.createEstablishment({
+      establishment_name: trimmedName,
+      establishment_type: inferredType,
+      establishment_status: (ld.establishment_status || '').trim(),
+      establishment_manager: (ld.pharmacy_owner || ld.owner_name || ''),
+      address: (ld.establishment_address || ld.pharmacy_address || ld.shop_address || '').trim(),
+      neighborhood: (ld.establishment_neighborhood || ld.neighborhood || '').trim(),
+      location: (ld.location_link || '').trim(),
+      property_owner: (ld.property_owner || '').trim(),
+      shop_possession: (ld.shop_possession || '').trim(),
+      license_number: (ld.license_number || '').trim(),
+      license_date: (ld.license_date || '').trim(),
+      status_date: '',
+      management_registration_date: '',
+      notes: (ld.location_notes || '').trim(),
+      clients_count: 0,
+      tasaheel_client: false,
+    })
+  } catch {
+    // في حالة الفشل لا نمنع حفظ الترخيص
+  }
 }
 
 const generateUUID = () => {
@@ -163,6 +278,12 @@ const initialLocationData = {
   warehouse_fulfillment_gsdp_images: [],
   warehouse_fulfillment_transport_license: false,
   warehouse_fulfillment_transport_license_images: [],
+  warehouse_fulfillment_companies_tax_card: false,
+  warehouse_fulfillment_companies_tax_card_images: [],
+  warehouse_fulfillment_companies_commercial_registry: false,
+  warehouse_fulfillment_companies_commercial_registry_images: [],
+  warehouse_fulfillment_companies_board_authorization: false,
+  warehouse_fulfillment_companies_board_authorization_images: [],
   first_inspection_date: '',
   first_inspection_notes: '',
   second_inspection_date: '',
@@ -194,7 +315,22 @@ const initialLocationData = {
   fulfillment_possession_document_image: '',
   fulfillment_engineering_drawing: false,
   fulfillment_engineering_drawing_image: '',
-  // استيفاء المستشفى / صيدلية خاصة بمستشفى
+  // استيفاء صيدلية خاصة بمستشفى (7 بنود، صورة واحدة لكل بند)
+  pharmacy_in_hospital_fulfillment_hospital_license: false,
+  pharmacy_in_hospital_fulfillment_hospital_license_image: '',
+  pharmacy_in_hospital_fulfillment_free_treatment_letter: false,
+  pharmacy_in_hospital_fulfillment_free_treatment_letter_image: '',
+  pharmacy_in_hospital_fulfillment_hospital_authorization: false,
+  pharmacy_in_hospital_fulfillment_hospital_authorization_image: '',
+  pharmacy_in_hospital_fulfillment_delegate_id: false,
+  pharmacy_in_hospital_fulfillment_delegate_id_image: '',
+  pharmacy_in_hospital_fulfillment_delegate_fish: false,
+  pharmacy_in_hospital_fulfillment_delegate_fish_image: '',
+  pharmacy_in_hospital_fulfillment_delegate_birth_certificate: false,
+  pharmacy_in_hospital_fulfillment_delegate_birth_certificate_image: '',
+  pharmacy_in_hospital_fulfillment_engineering_drawing: false,
+  pharmacy_in_hospital_fulfillment_engineering_drawing_image: '',
+  // استيفاء المستشفى (مستشفى فقط)
   hospital_fulfillment_ownership_rent: false,
   hospital_fulfillment_ownership_rent_images: [],
   hospital_fulfillment_syndicate_registration: false,
@@ -319,7 +455,7 @@ const PharmacyLicenses = () => {
 
   useEffect(() => {
     const tab = location.state?.openTab
-    if (tab && ['التراخيص', 'متابعة الطلبات', 'نقل الملكية', 'تعديل رسم هندسي', 'استشارات قانونية'].includes(tab)) {
+    if (tab && ['التراخيص', 'متابعة الطلبات', 'نقل الملكية', 'تعديل رسم هندسي', 'تجديد مدة سريان مخزن', 'استشارات قانونية'].includes(tab)) {
       setActiveTab(tab)
     }
   }, [location.state?.openTab])
@@ -370,6 +506,74 @@ const PharmacyLicenses = () => {
     buyer_mobile: '', buyer_other_props: '', buyer_graduation: '', buyer_email: '', buyer_tasaheel: false,
   }
   const [transferData, setTransferData] = useState(initialTransferData)
+
+  // نقل ملكية مخزن: نفس بيانات ترخيص مخزن + بيانات المشتري
+  const initialTransferWarehouseData = {
+    client_name: '', client_address: '', client_national_id: '', client_mobile: '', client_email: '',
+    client_job: '', client_role: '', order_status: '', service_price: '', amount_paid: '',
+    proposed_end_date: getDefaultProposedDate(), notes: '',
+    shop_area: '', warehouse_name: '', shop_height: '', shop_address: '', floors_count: '',
+    neighborhood: '', shop_condition: '', property_license: '', shop_possession: '',
+    has_bathroom: false, has_water_meter: false, has_electricity_meter: false,
+    property_owner: '', request_status: '', location_link: '', location_notes: '', envelope_send_date: '',
+    warehouse_fulfillment_possession_document: false,
+    warehouse_fulfillment_possession_document_images: [],
+    warehouse_fulfillment_electricity: false,
+    warehouse_fulfillment_electricity_images: [],
+    warehouse_fulfillment_water: false,
+    warehouse_fulfillment_water_images: [],
+    warehouse_fulfillment_civil_defense: false,
+    warehouse_fulfillment_civil_defense_images: [],
+    transfer_warehouse_fulfillment_waiver_contract: false,
+    transfer_warehouse_fulfillment_waiver_contract_images: [],
+    warehouse_fulfillment_central_certificate: false,
+    warehouse_fulfillment_central_certificate_images: [],
+    warehouse_fulfillment_license_approval: false,
+    warehouse_fulfillment_license_approval_images: [],
+    warehouse_fulfillment_manager_national_id: false,
+    warehouse_fulfillment_manager_national_id_images: [],
+    warehouse_fulfillment_manager_syndicate_card: false,
+    warehouse_fulfillment_manager_syndicate_card_images: [],
+    warehouse_fulfillment_professional_license: false,
+    warehouse_fulfillment_professional_license_images: [],
+    warehouse_fulfillment_distribution_scope: false,
+    warehouse_fulfillment_distribution_scope_images: [],
+    warehouse_fulfillment_gsdp: false,
+    warehouse_fulfillment_gsdp_images: [],
+    warehouse_fulfillment_transport_license: false,
+    warehouse_fulfillment_transport_license_images: [],
+    warehouse_fulfillment_companies_tax_card: false,
+    warehouse_fulfillment_companies_tax_card_images: [],
+    warehouse_fulfillment_companies_commercial_registry: false,
+    warehouse_fulfillment_companies_commercial_registry_images: [],
+    warehouse_fulfillment_companies_board_authorization: false,
+    warehouse_fulfillment_companies_board_authorization_images: [],
+    buyer_name: '', buyer_address: '', buyer_national_id: '', buyer_general_reg: '', buyer_sub_reg: '',
+    buyer_mobile: '', buyer_other_props: '', buyer_graduation: '', buyer_email: '', buyer_tasaheel: false,
+  }
+  const [transferWarehouseData, setTransferWarehouseData] = useState(initialTransferWarehouseData)
+  const [transferKind, setTransferKind] = useState(null)
+
+  // تجديد مدة سريان مخزن: نفس بيانات ترخيص مخازن مع استيفاء مختلف
+  const initialRenewalWarehouseData = {
+    client_name: '', client_address: '', client_national_id: '', client_mobile: '', client_email: '',
+    client_job: '', client_role: '', service_value: '', amount_paid: '', proposed_end_date: getDefaultProposedDate(), notes: '',
+    owner_name: '', owner_address: '', owner_national_id: '', owner_mobile: '', owner_email: '',
+    shop_area: '', warehouse_name: '', shop_height: '', shop_address: '', floors_count: '',
+    neighborhood: '', shop_condition: '', property_license: '', shop_possession: '',
+    has_bathroom: false, has_water_meter: false, has_electricity_meter: false,
+    property_owner: '', request_status: '', location_link: '', location_notes: '', envelope_send_date: '',
+    renewal_fulfillment_gsdp: false, renewal_fulfillment_gsdp_images: [],
+    renewal_fulfillment_vehicle_license: false, renewal_fulfillment_vehicle_license_images: [],
+    renewal_fulfillment_commercial_registry: false, renewal_fulfillment_commercial_registry_images: [],
+    renewal_fulfillment_tax_card: false, renewal_fulfillment_tax_card_images: [],
+    renewal_fulfillment_manager_national_id: false, renewal_fulfillment_manager_national_id_images: [],
+    renewal_fulfillment_manager_card: false, renewal_fulfillment_manager_card_images: [],
+    renewal_fulfillment_manager_professional_license: false, renewal_fulfillment_manager_professional_license_images: [],
+    renewal_fulfillment_possession_document: false, renewal_fulfillment_possession_document_images: [],
+    renewal_fulfillment_original_license: false, renewal_fulfillment_original_license_images: [],
+  }
+  const [renewalWarehouseData, setRenewalWarehouseData] = useState(initialRenewalWarehouseData)
 
   const initialAreasData = {
     client_name: '', client_job: '', client_address: '', client_email: '', national_id: '', client_phone: '',
@@ -443,6 +647,16 @@ const PharmacyLicenses = () => {
     setTransferData((p) => ({ ...p, [name]: type === 'checkbox' ? checked : value }))
   }
 
+  const handleTransferWarehouseChange = (e) => {
+    const { name, value, type, checked } = e.target
+    setTransferWarehouseData((p) => ({ ...p, [name]: type === 'checkbox' ? checked : value }))
+  }
+
+  const handleRenewalWarehouseChange = (e) => {
+    const { name, value, type, checked } = e.target
+    setRenewalWarehouseData((p) => ({ ...p, [name]: type === 'checkbox' ? checked : value }))
+  }
+
   const loadLicenseTypes = async () => {
     try {
       const types = await dataApi.getPharmacyLicenseTypes()
@@ -492,6 +706,7 @@ const PharmacyLicenses = () => {
   const isHospitalPharmacy = () => ['صيدلية خاصة بمستشفى', 'مركز طبي متخصص', 'مستشفى'].includes(formData.license_type)
   const isMedicalCenter = () => formData.license_type === 'مركز طبي متخصص'
   const isHospitalOnly = () => ['صيدلية خاصة بمستشفى', 'مستشفى'].includes(formData.license_type)
+  const isPharmacyInHospital = () => formData.license_type === 'صيدلية خاصة بمستشفى'
   const isWarehouse = () => ['مخازن', 'ملحق تابع مخزن ادوية'].includes(formData.license_type)
   const isPrivateClinic = () => formData.license_type === 'عيادة خاصة'
   const isSpecialistClinic = () => formData.license_type === 'عيادة تخصصية'
@@ -520,14 +735,21 @@ const PharmacyLicenses = () => {
     return 'المستشفى'
   }
 
-  const fetchSavedRecords = async (search, licenseType) => {
+  const fetchSavedRecords = async (search, licenseType, tabFilterPrefix, licensesOnly = false) => {
     const q = (search !== undefined ? search : recordsSearch).trim()
     const typeFilter = licenseType !== undefined ? licenseType : recordsFilterLicenseType
     try {
       setFetching(true)
       setHasSearched(true)
-      const result = await dataApi.getPharmacyLicenses(q, branchFilter, typeFilter || null)
-      setSavedRecords(result || [])
+      const result = await dataApi.getPharmacyLicenses(q, branchFilter, tabFilterPrefix || licensesOnly ? null : (typeFilter || null))
+      let list = result || []
+      if (tabFilterPrefix && typeof tabFilterPrefix === 'string') {
+        list = list.filter((r) => (r.license_type || '').startsWith(tabFilterPrefix))
+      }
+      if (licensesOnly && Array.isArray(licenseTypes) && licenseTypes.length) {
+        list = list.filter((r) => licenseTypes.includes(r.license_type || ''))
+      }
+      setSavedRecords(list)
     } catch {
       setSavedRecords([])
     } finally {
@@ -541,7 +763,11 @@ const PharmacyLicenses = () => {
       setHasSearched(true)
       return
     }
-    fetchSavedRecords(recordsSearch)
+    if (activeTab === 'نقل الملكية') fetchSavedRecords(recordsSearch, 'نقل ملكية')
+    else if (activeTab === 'تعديل رسم هندسي') fetchSavedRecords(recordsSearch, null, 'تعديل رسم هندسي')
+    else if (activeTab === 'تجديد مدة سريان مخزن') fetchSavedRecords(recordsSearch, 'تجديد مدة سريان مخزن')
+    else if (activeTab === 'التراخيص') fetchSavedRecords(recordsSearch, recordsFilterLicenseType || undefined, undefined, !recordsFilterLicenseType)
+    else fetchSavedRecords(recordsSearch)
   }
 
   const sortedRecords = useMemo(() => {
@@ -569,23 +795,47 @@ const PharmacyLicenses = () => {
     })
     try {
       const ld = typeof record.location_data === 'string' ? JSON.parse(record.location_data) : record.location_data
-      if (record.license_type === 'نقل ملكية' && ld) {
-        setTransferData({ ...initialTransferData, ...ld })
+      const lt = record.license_type || ''
+      if (lt === 'نقل ملكية' && ld) {
+        if (ld.transfer_kind === 'مخزن') {
+          setTransferKind('مخزن')
+          setTransferWarehouseData({ ...initialTransferWarehouseData, ...ld })
+          setTransferData(initialTransferData)
+} else {
+        setTransferKind(ld.transfer_kind || 'صيدلية')
+          setTransferData({ ...initialTransferData, ...ld })
+          setTransferWarehouseData(initialTransferWarehouseData)
+        }
       } else {
         setTransferData(initialTransferData)
+        setTransferKind(null)
+        setTransferWarehouseData(initialTransferWarehouseData)
+      }
+      if (lt === 'تجديد مدة سريان مخزن' && ld) {
+        setRenewalWarehouseData({ ...initialRenewalWarehouseData, ...ld })
+      } else {
+        setRenewalWarehouseData(initialRenewalWarehouseData)
+      }
+      if (lt.startsWith('تعديل رسم هندسي') && ld) {
+        setAreasMode(lt.includes('حذف') ? 'delete' : 'add')
+        setAreasData({ ...initialAreasData, ...ld })
       }
       if (ld) {
-        const merged = { ...initialLocationData, ...ld }
-        // ترحيل البند القديم "ايصال كهرباء وايصال مياه" إلى البندين الجديدين
-        if (ld.fulfillment_electricity_water !== undefined) {
-          merged.fulfillment_electricity = merged.fulfillment_electricity ?? ld.fulfillment_electricity_water
-          merged.fulfillment_water = merged.fulfillment_water ?? ld.fulfillment_electricity_water
+        if (lt === 'تجديد مدة سريان مخزن') {
+          setLocationData(initialLocationData)
+        } else {
+          const merged = { ...initialLocationData, ...ld }
+          // ترحيل البند القديم "ايصال كهرباء وايصال مياه" إلى البندين الجديدين
+          if (ld.fulfillment_electricity_water !== undefined) {
+            merged.fulfillment_electricity = merged.fulfillment_electricity ?? ld.fulfillment_electricity_water
+            merged.fulfillment_water = merged.fulfillment_water ?? ld.fulfillment_electricity_water
+          }
+          if (ld.fulfillment_electricity_water_image) {
+            if (!merged.fulfillment_electricity_image) merged.fulfillment_electricity_image = ld.fulfillment_electricity_water_image
+            if (!merged.fulfillment_water_image) merged.fulfillment_water_image = ld.fulfillment_electricity_water_image
+          }
+          setLocationData(merged)
         }
-        if (ld.fulfillment_electricity_water_image) {
-          if (!merged.fulfillment_electricity_image) merged.fulfillment_electricity_image = ld.fulfillment_electricity_water_image
-          if (!merged.fulfillment_water_image) merged.fulfillment_water_image = ld.fulfillment_electricity_water_image
-        }
-        setLocationData(merged)
       } else {
         setLocationData(initialLocationData)
       }
@@ -602,6 +852,11 @@ const PharmacyLicenses = () => {
     setFormData({ ...initialFormData, proposed_end_date: getDefaultProposedDate() })
     setLocationData(initialLocationData)
     setTransferData(initialTransferData)
+    setTransferKind(null)
+    setTransferWarehouseData(initialTransferWarehouseData)
+    setRenewalWarehouseData(initialRenewalWarehouseData)
+    setAreasData(initialAreasData)
+    setAreasMode(null)
   }
 
   useEffect(() => {
@@ -624,9 +879,13 @@ const PharmacyLicenses = () => {
     setTransferData(initialTransferData)
     setAreasData(initialAreasData)
     setAreasMode(null)
+    setTransferKind(null)
+    setTransferWarehouseData(initialTransferWarehouseData)
+    setRenewalWarehouseData(initialRenewalWarehouseData)
     setExtractReplaceData(initialExtractReplaceData)
     setEngineeringData(initialEngineeringData)
     setCancelLicenseData(initialCancelLicenseData)
+    if (activeTab !== 'استشارات قانونية') setFollowUpLegalRecord(null)
   }, [activeTab])
 
   useEffect(() => {
@@ -641,9 +900,20 @@ const PharmacyLicenses = () => {
 
   const refreshFollowUpRecords = async () => {
     try {
-      const all = await dataApi.getPharmacyLicenses('', branchFilter)
-      const withAlerts = (all || []).filter((r) => getAlertsForRecord(r).length > 0)
-      setFollowUpRecords(withAlerts)
+      const [pharmacyList, legalList] = await Promise.all([
+        dataApi.getPharmacyLicenses('', branchFilter),
+        dataApi.getLegalConsultations('', branchFilter),
+      ])
+      const pharmacy = (pharmacyList || []).map((r) => ({ ...r, _followUpSource: 'pharmacy_license' }))
+      const legal = (legalList || []).map((r) => ({
+        ...r,
+        _followUpSource: 'legal_consultation',
+        id: r.id,
+        client_name: r.client_data?.client_name || '',
+        license_type: 'استشارات قانونية',
+      }))
+      const combined = [...pharmacy, ...legal].sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')))
+      setFollowUpRecords(combined)
     } catch { setFollowUpRecords([]) }
   }
 
@@ -667,7 +937,24 @@ const PharmacyLicenses = () => {
         dataApi.getFinanceRequestDetails(req.module_key, req.request_id),
         dataApi.getFinanceRequestTransactions(req.module_key, req.request_id),
       ])
-      setSelectedFinanceDetails(details)
+      let resolvedDetails = details
+      if (!resolvedDetails && req._sourceRecord) {
+        const r = req._sourceRecord
+        const isLegal = r._followUpSource === 'legal_consultation'
+        const price = isLegal ? (Number(r.price) || 0) : (Number(r.service_value) || 0)
+        const paid = isLegal ? (Number(r.paid_amount) || 0) : (Number(r.amount_paid) || 0)
+        const tot = (tx && tx.totals) ? tx.totals : {}
+        resolvedDetails = {
+          customer_name: req.customer_name || 'بدون اسم',
+          title: req.title || '',
+          price,
+          paid_amount: paid,
+          remaining_amount: Math.max(price - paid, 0),
+          request_total_expenses: Number(tot.total_expenses) || 0,
+          client_money_remaining_with_us: paid + (Number(tot.total_payments) || 0) - (Number(tot.total_expenses) || 0),
+        }
+      }
+      setSelectedFinanceDetails(resolvedDetails)
       setFinanceRequestTransactions(tx || { payments: [], expenses: [], totals: { total_payments: 0, total_expenses: 0, client_money_remaining_with_us: 0 } })
     } catch {
       setSelectedFinanceDetails(null)
@@ -832,9 +1119,20 @@ const PharmacyLicenses = () => {
     const load = async (showLoading = false) => {
       if (showLoading) setFollowUpFetching(true)
       try {
-        const all = await dataApi.getPharmacyLicenses('', branchFilter)
-        const withAlerts = (all || []).filter((r) => getAlertsForRecord(r).length > 0)
-        if (!cancelled) setFollowUpRecords(withAlerts)
+        const [pharmacyList, legalList] = await Promise.all([
+          dataApi.getPharmacyLicenses('', branchFilter),
+          dataApi.getLegalConsultations('', branchFilter),
+        ])
+        const pharmacy = (pharmacyList || []).map((r) => ({ ...r, _followUpSource: 'pharmacy_license' }))
+        const legal = (legalList || []).map((r) => ({
+          ...r,
+          _followUpSource: 'legal_consultation',
+          id: r.id,
+          client_name: r.client_data?.client_name || '',
+          license_type: 'استشارات قانونية',
+        }))
+        const combined = [...pharmacy, ...legal].sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')))
+        if (!cancelled) setFollowUpRecords(combined)
       } catch {
         if (!cancelled) setFollowUpRecords([])
       } finally {
@@ -886,6 +1184,43 @@ const PharmacyLicenses = () => {
         proposed_end_date: formData.proposed_end_date || null,
         location_data: JSON.stringify(locationData),
       }
+      // حفظ عميل جديد في قوائم العملاء إن لم يكن موجوداً
+      await ensureCustomerExists({
+        name: data.client_name,
+        phone: data.client_mobile,
+        address: data.client_address,
+        nationalId: data.client_national_id,
+        email: data.client_email,
+        professionalLicense: formData.professional_license,
+        generalSyndicateRegistration: formData.general_syndicate_registration,
+        branchSyndicateRegistration: formData.branch_syndicate_registration,
+        graduationYear: formData.graduation_year,
+        neighborhood: locationData.pharmacy_neighborhood,
+        branchFilter,
+      })
+      // حفظ بيانات صاحب الرخصة كعميل في حال كان مختلفاً عن بيانات العميل الأساسية
+      const licenseOwnerName = locationData.owner_name || locationData.pharmacy_owner || ''
+      if ((licenseOwnerName || '').trim()) {
+        await ensureCustomerExists({
+          name: licenseOwnerName,
+          phone: locationData.owner_mobile,
+          address: locationData.owner_address || locationData.pharmacy_address || locationData.shop_address || data.client_address,
+          nationalId: locationData.owner_national_id,
+          email: locationData.owner_email,
+          professionalLicense: locationData.professional_license,
+          generalSyndicateRegistration: locationData.general_registration_number,
+          branchSyndicateRegistration: locationData.sub_registration_number,
+          graduationYear: locationData.graduation_year,
+          branchFilter,
+        })
+      }
+      // حفظ منشأة جديدة في قوائم المنشآت إن لم تكن موجودة، مع أكبر قدر ممكن من البيانات المشتركة
+      await ensureEstablishmentExists({
+        name: locationData.establishment_name,
+        licenseType: formData.license_type,
+        locationData,
+        branchFilter,
+      })
       const result = await dataApi.createPharmacyLicense(data)
       if (result?.success) {
         await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: data.id, title: 'ترخيص صيدلية/مخزن', payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
@@ -909,30 +1244,168 @@ const PharmacyLicenses = () => {
     e.preventDefault()
     setLoading(true)
     try {
+      const isWarehouseTransfer = transferKind === 'مخزن'
+      const payload = isWarehouseTransfer ? transferWarehouseData : transferData
+      const locationPayload = isWarehouseTransfer ? { transfer_kind: 'مخزن', ...transferWarehouseData } : { ...transferData, transfer_kind: 'صيدلية' }
       const data = {
         id: generateUUID(),
         establishment_id: selectedEstablishment?.id || null,
         license_type: 'نقل ملكية',
-        client_name: transferData.client_name || null,
-        client_address: transferData.client_address || null,
-        client_national_id: transferData.national_id || null,
-        client_mobile: transferData.client_phone || null,
-        client_email: transferData.client_email || null,
-        client_job: transferData.client_job || null,
-        client_role: transferData.client_role || null,
-        service_value: parseFloat(transferData.service_price) || 0,
-        amount_paid: parseFloat(transferData.amount_paid) || 0,
-        proposed_end_date: transferData.proposed_end_date || null,
-        location_data: JSON.stringify(transferData),
+        client_name: payload.client_name || null,
+        client_address: payload.client_address || null,
+        client_national_id: (payload.national_id ?? payload.client_national_id) || null,
+        client_mobile: (payload.client_phone ?? payload.client_mobile) || null,
+        client_email: payload.client_email || null,
+        client_job: payload.client_job || null,
+        client_role: payload.client_role || null,
+        service_value: parseFloat(payload.service_price ?? payload.service_value) || 0,
+        amount_paid: parseFloat(payload.amount_paid) || 0,
+        proposed_end_date: payload.proposed_end_date || null,
+        location_data: JSON.stringify(locationPayload),
       }
+      // --- تسجيل العملاء والمنشآت تلقائياً (نقل الملكية) ---
+      // العميل الأساسي
+      await ensureCustomerExists({
+        name: data.client_name,
+        phone: data.client_mobile,
+        address: data.client_address,
+        nationalId: data.client_national_id,
+        email: data.client_email,
+        branchFilter,
+      })
+
+      if (!isWarehouseTransfer) {
+        // بيانات البائع
+        if ((payload.seller_name || '').trim()) {
+          await ensureCustomerExists({
+            name: payload.seller_name,
+            phone: payload.seller_mobile,
+            address: payload.seller_address,
+            nationalId: payload.seller_national_id,
+            email: payload.seller_email,
+            generalSyndicateRegistration: payload.seller_general_reg,
+            branchSyndicateRegistration: payload.seller_sub_reg,
+            graduationYear: payload.seller_graduation,
+            branchFilter,
+          })
+        }
+        // بيانات المشتري
+        if ((payload.buyer_name || '').trim()) {
+          await ensureCustomerExists({
+            name: payload.buyer_name,
+            phone: payload.buyer_mobile,
+            address: payload.buyer_address,
+            nationalId: payload.buyer_national_id,
+            email: payload.buyer_email,
+            generalSyndicateRegistration: payload.buyer_general_reg,
+            branchSyndicateRegistration: payload.buyer_sub_reg,
+            graduationYear: payload.buyer_graduation,
+            branchFilter,
+          })
+        }
+        // بيانات المنشأة (صيدلية) — تُسجّل كصيدلية تلقائياً في قوائم المنشآت
+        await ensureEstablishmentExists({
+          name: payload.establishment_name,
+          licenseType: 'صيدلية عامة',
+          locationData: payload,
+          branchFilter,
+        })
+      } else {
+        // نقل ملكية مخزن: بيانات المشتري (ونفس ربط القيد العام/الفرعي)
+        if ((payload.buyer_name || '').trim()) {
+          await ensureCustomerExists({
+            name: payload.buyer_name,
+            phone: payload.buyer_mobile,
+            address: payload.buyer_address,
+            nationalId: payload.buyer_national_id,
+            email: payload.buyer_email,
+            generalSyndicateRegistration: payload.buyer_general_reg,
+            branchSyndicateRegistration: payload.buyer_sub_reg,
+            graduationYear: payload.buyer_graduation,
+            branchFilter,
+          })
+        }
+        // بيانات المخزن/المحل — تُسجّل كمخزن تلقائياً في قوائم المنشآت
+        await ensureEstablishmentExists({
+          name: payload.warehouse_name,
+          licenseType: 'مخازن',
+          locationData: payload,
+          branchFilter,
+        })
+      }
+
       const result = await dataApi.createPharmacyLicense(data)
       if (result?.success) {
         await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: data.id, title: 'نقل ملكية', payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
         showToast('تم التسجيل بنجاح', 'success')
         setTransferData(initialTransferData)
+        setTransferWarehouseData(initialTransferWarehouseData)
+        setTransferKind(null)
         setSelectedEstablishment(null)
         setSelectedLicense(null)
         fetchSavedRecords(recordsSearch)
+      } else {
+        showToast(result?.error || 'فشل في التسجيل', 'error')
+      }
+    } catch (err) {
+      showToast('فشل في التسجيل', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleRenewalWarehouseRegister = async (e) => {
+    e.preventDefault()
+    setLoading(true)
+    try {
+      const data = {
+        id: generateUUID(),
+        establishment_id: null,
+        license_type: 'تجديد مدة سريان مخزن',
+        client_name: renewalWarehouseData.client_name || null,
+        client_address: renewalWarehouseData.client_address || null,
+        client_national_id: renewalWarehouseData.client_national_id || null,
+        client_mobile: renewalWarehouseData.client_mobile || null,
+        client_email: renewalWarehouseData.client_email || null,
+        client_job: renewalWarehouseData.client_job || null,
+        client_role: renewalWarehouseData.client_role || null,
+        service_value: parseFloat(renewalWarehouseData.service_value) || 0,
+        amount_paid: parseFloat(renewalWarehouseData.amount_paid) || 0,
+        proposed_end_date: renewalWarehouseData.proposed_end_date || null,
+        location_data: JSON.stringify(renewalWarehouseData),
+      }
+      // --- تسجيل العملاء والمنشآت تلقائياً (تجديد مدة سريان مخزن) ---
+      await ensureCustomerExists({
+        name: data.client_name,
+        phone: data.client_mobile,
+        address: data.client_address,
+        nationalId: data.client_national_id,
+        email: data.client_email,
+        branchFilter,
+      })
+      if ((renewalWarehouseData.owner_name || '').trim()) {
+        await ensureCustomerExists({
+          name: renewalWarehouseData.owner_name,
+          phone: renewalWarehouseData.owner_mobile,
+          address: renewalWarehouseData.owner_address || renewalWarehouseData.shop_address || data.client_address,
+          nationalId: renewalWarehouseData.owner_national_id,
+          email: renewalWarehouseData.owner_email,
+          branchFilter,
+        })
+      }
+      await ensureEstablishmentExists({
+        name: renewalWarehouseData.warehouse_name,
+        licenseType: 'مخازن',
+        locationData: renewalWarehouseData,
+        branchFilter,
+      })
+      const result = await dataApi.createPharmacyLicense(data)
+      if (result?.success) {
+        await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: data.id, title: 'تجديد مدة سريان مخزن', payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
+        showToast('تم التسجيل بنجاح', 'success')
+        setRenewalWarehouseData(initialRenewalWarehouseData)
+        setSelectedRecord(null)
+        fetchSavedRecords(recordsSearch, 'تجديد مدة سريان مخزن')
       } else {
         showToast(result?.error || 'فشل في التسجيل', 'error')
       }
@@ -999,6 +1472,31 @@ const PharmacyLicenses = () => {
         proposed_end_date: areasData.proposed_end_date || null,
         location_data: JSON.stringify(areasData),
       }
+      // --- تسجيل العملاء والمنشآت تلقائياً (تعديل رسم هندسي) ---
+      await ensureCustomerExists({
+        name: data.client_name,
+        phone: data.client_mobile,
+        address: data.client_address,
+        nationalId: data.client_national_id,
+        email: data.client_email,
+        branchFilter,
+      })
+      if ((areasData.owner_name || '').trim()) {
+        await ensureCustomerExists({
+          name: areasData.owner_name,
+          phone: '',
+          address: areasData.establishment_address || data.client_address,
+          nationalId: '',
+          email: '',
+          branchFilter,
+        })
+      }
+      await ensureEstablishmentExists({
+        name: areasData.establishment_name,
+        licenseType: 'صيدلية عامة',
+        locationData: areasData,
+        branchFilter,
+      })
       const result = await dataApi.createPharmacyLicense(data)
       if (result?.success) {
         await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: data.id, title: data.license_type, payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
@@ -1144,10 +1642,11 @@ const PharmacyLicenses = () => {
     }))
   }
 
-  const tabs = ['التراخيص', 'متابعة الطلبات', 'نقل الملكية', 'تعديل رسم هندسي', 'استشارات قانونية']
+  const tabs = ['التراخيص', 'متابعة الطلبات', 'نقل الملكية', 'تعديل رسم هندسي', 'تجديد مدة سريان مخزن', 'استشارات قانونية']
   const [followUpRecords, setFollowUpRecords] = useState([])
   const [followUpFetching, setFollowUpFetching] = useState(false)
-  const followUpAlertsCount = useMemo(() => followUpRecords.length, [followUpRecords])
+  const [followUpLegalRecord, setFollowUpLegalRecord] = useState(null)
+  const followUpAlertsCount = useMemo(() => followUpRecords.filter((r) => r._followUpSource !== 'legal_consultation' && getAlertsForRecord(r).length > 0).length, [followUpRecords])
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900">
@@ -1203,20 +1702,24 @@ const PharmacyLicenses = () => {
               <div className="mb-2">
                 <BranchFilter value={branchFilter} onChange={setBranchFilter} />
               </div>
-              <div className="mb-2">
-                <label className="block text-slate-500 text-xs mb-1">نوع الترخيص (للعرض)</label>
-                <select
-                  value={recordsFilterLicenseType}
-                  onChange={(e) => setRecordsFilterLicenseType(e.target.value)}
-                  className="w-full px-3 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white text-sm"
-                >
-                  <option value="">-- اختر النوع --</option>
-                  {licenseTypes.map((t) => (
-                    <option key={t} value={t}>{t}</option>
-                  ))}
-                </select>
-              </div>
-              <p className="text-slate-500 text-xs mb-2">ابحث بالاسم، التليفون، الرقم القومي، رقم الترخيص، اسم المنشأة، أو نوع الترخيص</p>
+              {activeTab === 'التراخيص' && (
+                <div className="mb-2">
+                  <label className="block text-slate-500 text-xs mb-1">نوع الترخيص (للعرض)</label>
+                  <select
+                    value={recordsFilterLicenseType}
+                    onChange={(e) => setRecordsFilterLicenseType(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white text-sm"
+                  >
+                    <option value="">-- اختر النوع --</option>
+                    {licenseTypes.map((t) => (
+                      <option key={t} value={t}>{t}</option>
+                    ))}
+                  </select>
+                </div>
+              )}
+              <p className="text-slate-500 text-xs mb-2">
+                {activeTab === 'التراخيص' ? 'ابحث بالاسم، التليفون، الرقم القومي، رقم الترخيص، اسم المنشأة، أو نوع الترخيص' : 'ابحث بالاسم، التليفون، الرقم القومي، رقم الترخيص، اسم المنشأة'}
+              </p>
               <div className="flex gap-2 mb-2 min-w-0 overflow-hidden">
                 <input
                   type="text"
@@ -1228,7 +1731,19 @@ const PharmacyLicenses = () => {
                 <button type="button" onClick={handleRecordsSearch} className="px-3 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-sm shrink-0">
                   بحث
                 </button>
-                <button type="button" onClick={() => fetchSavedRecords('', recordsFilterLicenseType || undefined)} className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm shrink-0">عرض الكل</button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeTab === 'نقل الملكية') fetchSavedRecords('', 'نقل ملكية')
+                    else if (activeTab === 'تعديل رسم هندسي') fetchSavedRecords('', null, 'تعديل رسم هندسي')
+                    else if (activeTab === 'تجديد مدة سريان مخزن') fetchSavedRecords('', 'تجديد مدة سريان مخزن')
+                    else if (activeTab === 'التراخيص') fetchSavedRecords('', recordsFilterLicenseType || undefined, undefined, !recordsFilterLicenseType)
+                    else fetchSavedRecords('', recordsFilterLicenseType || undefined)
+                  }}
+                  className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm shrink-0"
+                >
+                  عرض الكل
+                </button>
               </div>
               <div className="mb-2">
                 <select value={sortOrder} onChange={(e) => setSortOrder(e.target.value)} className="w-full border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2 text-sm">
@@ -1273,7 +1788,7 @@ const PharmacyLicenses = () => {
           {/* Right Panel - Form */}
           <div className={activeTab === 'استشارات قانونية' ? 'lg:col-span-1' : 'lg:col-span-2'}>
             <div className={`rounded-2xl border border-white/10 p-6 ${activeTab === 'استشارات قانونية' ? 'bg-transparent border-0 p-0' : 'bg-slate-800/50'}`}>
-              {activeTab === 'استشارات قانونية' && <LegalConsultations embedded />}
+              {activeTab === 'استشارات قانونية' && <LegalConsultations embedded initialRecord={followUpLegalRecord} />}
               {activeTab === 'التراخيص' && (
                 <form
                   onSubmit={selectedLicense ? handleUpdate : handleRegister}
@@ -1472,7 +1987,7 @@ const PharmacyLicenses = () => {
                     </>
                     )}
                     <div>
-                      <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني</label>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني (account)</label>
                       <input name="owner_email" type="email" value={locationData.owner_email} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                     </div>
                   </div>
@@ -1607,7 +2122,7 @@ const PharmacyLicenses = () => {
                             { key: 'warehouse_fulfillment_water', label: 'ايصال مياه', imagesKey: 'warehouse_fulfillment_water_images' },
                             { key: 'warehouse_fulfillment_civil_defense', label: 'شهادة الدفاع والحماية المدنية', imagesKey: 'warehouse_fulfillment_civil_defense_images' },
                             { key: 'warehouse_fulfillment_district_letter', label: 'خطاب الحي', imagesKey: 'warehouse_fulfillment_district_letter_images' },
-                            { key: 'warehouse_fulfillment_central_certificate', label: 'شهادة مركزية', imagesKey: 'warehouse_fulfillment_central_certificate_images' },
+                            { key: 'warehouse_fulfillment_central_certificate', label: 'شهادة مركزية لتسجيل مدير', imagesKey: 'warehouse_fulfillment_central_certificate_images' },
                             { key: 'warehouse_fulfillment_license_approval', label: 'اقرار بموافقة صاحب طلب الترخيص', imagesKey: 'warehouse_fulfillment_license_approval_images' },
                             { key: 'warehouse_fulfillment_manager_national_id', label: 'صورة الرقم القومي للمدير', imagesKey: 'warehouse_fulfillment_manager_national_id_images' },
                             { key: 'warehouse_fulfillment_manager_syndicate_card', label: 'صورة كارنية النقابة للمدير', imagesKey: 'warehouse_fulfillment_manager_syndicate_card_images' },
@@ -1615,7 +2130,15 @@ const PharmacyLicenses = () => {
                             { key: 'warehouse_fulfillment_distribution_scope', label: 'طلب من الصاحب لتحديد نطاق التوزيع', imagesKey: 'warehouse_fulfillment_distribution_scope_images' },
                             { key: 'warehouse_fulfillment_gsdp', label: 'شهادة GSDP', imagesKey: 'warehouse_fulfillment_gsdp_images' },
                             { key: 'warehouse_fulfillment_transport_license', label: 'صورة من رخصة سيارة النقل', imagesKey: 'warehouse_fulfillment_transport_license_images' },
-                          ].map(({ key, label, imagesKey }) => {
+                            { key: 'warehouse_fulfillment_companies_tax_card', label: 'للشركات بطاقة ضريبية', imagesKey: 'warehouse_fulfillment_companies_tax_card_images' },
+                            { key: 'warehouse_fulfillment_companies_commercial_registry', label: 'للشركات سجل تجاري', imagesKey: 'warehouse_fulfillment_companies_commercial_registry_images' },
+                            { key: 'warehouse_fulfillment_companies_board_authorization', label: 'للشركات تفويض رئيس مجلس الادارة بصدور الرخصة بأسم المفوض', imagesKey: 'warehouse_fulfillment_companies_board_authorization_images' },
+                          ].filter((item) => {
+                            if (formData.license_type === 'ملحق تابع مخزن ادوية') {
+                              return item.key !== 'warehouse_fulfillment_water' && item.key !== 'warehouse_fulfillment_central_certificate'
+                            }
+                            return true
+                          }).map(({ key, label, imagesKey }) => {
                             const images = Array.isArray(locationData[imagesKey]) ? locationData[imagesKey] : []
                             return (
                               <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
@@ -1711,7 +2234,7 @@ const PharmacyLicenses = () => {
                             <input name="owner_mobile" value={locationData.owner_mobile} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                           </div>
                           <div>
-                            <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني</label>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني (account)</label>
                             <input name="owner_email" type="email" value={locationData.owner_email} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                           </div>
                         </div>
@@ -1753,11 +2276,16 @@ const PharmacyLicenses = () => {
                             <input name="pharmacy_address" value={locationData.pharmacy_address} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                           </div>
                           <div>
-                            <NeighborhoodSelect name="pharmacy_neighborhood" value={locationData.pharmacy_neighborhood} onChange={handleLocationChange} label={`الحي السكني ل${getEntityLabel()}`} />
+                            <NeighborhoodSelect name="pharmacy_neighborhood" value={locationData.pharmacy_neighborhood} onChange={handleLocationChange} label="الحي السكني للصيدلية" />
                           </div>
                           <div>
                             <label className="block text-sm font-medium text-slate-400 mb-1">المحافظة</label>
-                            <input name="governorate" value={locationData.governorate} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                            <select name="governorate" value={locationData.governorate || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white">
+                              <option value="">-- اختر المحافظة --</option>
+                              {GOVERNORATES.map((g) => (
+                                <option key={g} value={g}>{g}</option>
+                              ))}
+                            </select>
                           </div>
                           <div>
                             <label className="block text-sm font-medium text-slate-400 mb-1">رقم الترخيص</label>
@@ -1862,7 +2390,79 @@ const PharmacyLicenses = () => {
                         <textarea name="location_notes" value={locationData.location_notes} onChange={handleLocationChange} rows={3} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                       </div>
 
-                      {isHospitalOnly() && (
+                      {/* استيفاء صيدلية خاصة بمستشفى: 7 بنود، صورة واحدة لكل بند */}
+                      {isPharmacyInHospital() && (
+                        <>
+                          <div className="border-t border-slate-600/50 pt-6 mt-6">
+                            <h4 className="text-md font-medium text-cyan-200/90 mb-3">استيفاء صيدلية خاصة بمستشفى</h4>
+                            <div className="space-y-4">
+                              {[
+                                { key: 'pharmacy_in_hospital_fulfillment_hospital_license', label: 'صورة رخصة المستشفي', imageKey: 'pharmacy_in_hospital_fulfillment_hospital_license_image' },
+                                { key: 'pharmacy_in_hospital_fulfillment_free_treatment_letter', label: 'خطاب من العلاج الحر', imageKey: 'pharmacy_in_hospital_fulfillment_free_treatment_letter_image' },
+                                { key: 'pharmacy_in_hospital_fulfillment_hospital_authorization', label: 'تفويض المستشفي بصدور الرخصة بأسم المفوض', imageKey: 'pharmacy_in_hospital_fulfillment_hospital_authorization_image' },
+                                { key: 'pharmacy_in_hospital_fulfillment_delegate_id', label: 'صورة بطاقة المفوض', imageKey: 'pharmacy_in_hospital_fulfillment_delegate_id_image' },
+                                { key: 'pharmacy_in_hospital_fulfillment_delegate_fish', label: 'فيش المفوض', imageKey: 'pharmacy_in_hospital_fulfillment_delegate_fish_image' },
+                                { key: 'pharmacy_in_hospital_fulfillment_delegate_birth_certificate', label: 'شهادة ميلاد المفوض', imageKey: 'pharmacy_in_hospital_fulfillment_delegate_birth_certificate_image' },
+                                { key: 'pharmacy_in_hospital_fulfillment_engineering_drawing', label: 'الرسم الهندسي', imageKey: 'pharmacy_in_hospital_fulfillment_engineering_drawing_image' },
+                              ].map(({ key, label, imageKey }) => (
+                                <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
+                                  <label className="flex items-center gap-2 cursor-pointer shrink-0">
+                                    <input name={key} type="checkbox" checked={!!locationData[key]} onChange={handleLocationChange} className="rounded accent-cyan-500" />
+                                    <span className="text-slate-300 text-sm">{label}</span>
+                                  </label>
+                                  <div className="flex-1 min-w-[200px]">
+                                    <input
+                                      type="file"
+                                      accept="image/*"
+                                      onChange={(e) => {
+                                        const file = e.target.files?.[0]
+                                        if (!file) return
+                                        const reader = new FileReader()
+                                        reader.onload = () => setLocationData((prev) => ({ ...prev, [imageKey]: reader.result }))
+                                        reader.readAsDataURL(file)
+                                        e.target.value = ''
+                                      }}
+                                      className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
+                                    />
+                                    {locationData[imageKey] && (
+                                      <div className="mt-2 flex items-center gap-2">
+                                        <a href={locationData[imageKey]} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
+                                          <img src={locationData[imageKey]} alt={label} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
+                                        </a>
+                                        <button type="button" onClick={() => setLocationData((prev) => ({ ...prev, [imageKey]: '' }))} className="text-rose-400 text-xs hover:underline">إزالة</button>
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+                          <div className="border-t border-slate-600/50 pt-6 mt-6">
+                            <h4 className="text-md font-medium text-cyan-200/90 mb-3">المعاينة</h4>
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">تاريخ معاينة أولى (mm/dd/yyyy)</label>
+                                <input name="first_inspection_date" type="date" value={locationData.first_inspection_date || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات المعاينة الأولى</label>
+                                <textarea name="first_inspection_notes" value={locationData.first_inspection_notes || ''} onChange={handleLocationChange} rows={2} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">تاريخ معاينة ثانية (mm/dd/yyyy)</label>
+                                <input name="second_inspection_date" type="date" value={locationData.second_inspection_date || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                              <div>
+                                <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات المعاينة الثانية</label>
+                                <textarea name="second_inspection_notes" value={locationData.second_inspection_notes || ''} onChange={handleLocationChange} rows={2} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                              </div>
+                            </div>
+                          </div>
+                        </>
+                      )}
+
+                      {/* استيفاء المستشفى (نوع ترخيص مستشفى فقط) */}
+                      {formData.license_type === 'مستشفى' && (
                         <>
                           <div className="border-t border-slate-600/50 pt-6 mt-6">
                             <h4 className="text-md font-medium text-cyan-200/90 mb-3">استيفاء المستشفى</h4>
@@ -2292,9 +2892,11 @@ const PharmacyLicenses = () => {
                                 { key: 'fulfillment_district_reply', label: 'جواب الحي / الجهاز' },
                                 { key: 'fulfillment_electricity', label: 'ايصال كهرباء' },
                                 ...(isPharmacyStorageBranch() ? [] : [{ key: 'fulfillment_water', label: 'ايصال مياه' }]),
-                                { key: 'fulfillment_central_certificates', label: 'شهادات المركزية' },
-                                { key: 'fulfillment_sub_syndicate_approval', label: 'موافقة النقابة الفرعية علي الاسم التجاري' },
-                                { key: 'fulfillment_general_syndicate_registration', label: 'شهادة القيد من النقابة العامة' },
+                                ...(isPharmacyStorageBranch() ? [] : [
+                                  { key: 'fulfillment_central_certificates', label: 'شهادات المركزية' },
+                                  { key: 'fulfillment_sub_syndicate_approval', label: 'موافقة النقابة الفرعية علي الاسم التجاري' },
+                                  { key: 'fulfillment_general_syndicate_registration', label: 'شهادة القيد من النقابة العامة' },
+                                ]),
                                 { key: 'fulfillment_possession_document', label: 'سند الحيازة' },
                                 { key: 'fulfillment_engineering_drawing', label: 'الرسم الهندسي المعتمد من نقابة المهندسين' },
                               ].map(({ key, label }) => {
@@ -2419,12 +3021,17 @@ const PharmacyLicenses = () => {
                             </div>
                             <div>
                               <label className="block text-sm font-medium text-slate-400 mb-1">المحافظة</label>
-                              <input
+                              <select
                                 name="hospital_governorate"
-                                value={locationData.hospital_governorate}
+                                value={locationData.hospital_governorate || ''}
                                 onChange={handleLocationChange}
                                 className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
-                              />
+                              >
+                                <option value="">-- اختر المحافظة --</option>
+                                {GOVERNORATES.map((g) => (
+                                  <option key={g} value={g}>{g}</option>
+                                ))}
+                              </select>
                             </div>
                             <div>
                               <label className="block text-sm font-medium text-slate-400 mb-1">رقم الترخيص</label>
@@ -2475,40 +3082,96 @@ const PharmacyLicenses = () => {
 
               {activeTab === 'متابعة الطلبات' && (
                 <div className="space-y-6">
-                  <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">طلبات تحتاج متابعة (استيفاء متأخر)</h3>
+                  <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">التنبيهات</h3>
+                  <p className="text-slate-400 text-sm">تنبيهات لأي حاجة متأخرة (استيفاء متأخر)</p>
                   {followUpFetching ? (
                     <p className="text-slate-500 py-4">جاري التحميل...</p>
-                  ) : followUpRecords.length === 0 ? (
-                    <p className="text-slate-500 py-4">لا توجد طلبات تحتاج متابعة</p>
-                  ) : (
-                    <div className="space-y-2 max-h-[70vh] overflow-y-auto">
-                      {followUpRecords.map((r) => {
-                        const alerts = getAlertsForRecord(r)
-                        const ld = typeof r.location_data === 'object' ? r.location_data : {}
-                        const name = ld.pharmacy_owner || r.client_name || ld.establishment_name || 'بدون اسم'
-                        return (
-                          <div
-                            key={r.id}
-                            onClick={() => {
-                              setSelectedRecord(r)
-                              setActiveTab('التراخيص')
-                            }}
-                            className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20 cursor-pointer transition-colors"
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="font-medium text-white">{name}</span>
-                              <span className="text-rose-400 text-xs font-bold">{alerts.length} تحذير</span>
+                  ) : (() => {
+                    const recordsWithAlerts = (followUpRecords || []).filter((r) => r._followUpSource !== 'legal_consultation' && getAlertsForRecord(r).length > 0)
+                    return recordsWithAlerts.length === 0 ? (
+                      <p className="text-slate-500 py-4">لا توجد تنبيهات متأخرة</p>
+                    ) : (
+                      <div className="space-y-2 max-h-64 overflow-y-auto">
+                        {recordsWithAlerts.map((r) => {
+                          const alerts = getAlertsForRecord(r)
+                          const ld = typeof r.location_data === 'object' ? r.location_data : {}
+                          const name = ld.pharmacy_owner || r.client_name || ld.establishment_name || 'بدون اسم'
+                          return (
+                            <div
+                              key={r.id}
+                              onClick={() => {
+                                setSelectedRecord(r)
+                                if ((r.license_type || '') === 'نقل ملكية') setActiveTab('نقل الملكية')
+                                else if ((r.license_type || '').startsWith('تعديل رسم هندسي')) setActiveTab('تعديل رسم هندسي')
+                                else if ((r.license_type || '') === 'تجديد مدة سريان مخزن') setActiveTab('تجديد مدة سريان مخزن')
+                                else setActiveTab('التراخيص')
+                              }}
+                              className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20 cursor-pointer transition-colors"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-medium text-white">{name}</span>
+                                <span className="text-rose-400 text-xs font-bold">{alerts.length} تحذير</span>
+                              </div>
+                              <p className="text-slate-400 text-sm mt-1">النقص: {alerts.map((a) => a.label).join('، ')}</p>
+                              <p className="text-slate-500 text-xs mt-1">اضغط لفتح الطلب وتحديث الاستيفاء</p>
                             </div>
-                            <p className="text-slate-400 text-sm mt-1">النقص: {alerts.map((a) => a.label).join('، ')}</p>
-                            <p className="text-slate-500 text-xs mt-1">اضغط لفتح الطلب وتحديث الاستيفاء</p>
-                          </div>
-                        )
-                      })}
-                    </div>
-                  )}
+                          )
+                        })}
+                      </div>
+                    )
+                  })()}
 
-                  <div className="mt-8 pt-6 border-t border-white/10">
+                  <div className="pt-6 border-t border-white/10">
                     <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2 mb-4">العملاء وحساباتهم</h3>
+                    <p className="text-slate-400 text-sm mb-4">اضغط على الطلب لفتح إيداع وسحب من فلوس العميل. أو اضغط «فتح الطلب» للانتقال لصفحة الطلب.</p>
+                    {!selectedFinanceRequest ? (
+                      <div className="space-y-2 max-h-64 overflow-y-auto mb-6">
+                        {followUpFetching ? (
+                          <p className="text-slate-500 py-4">جاري التحميل...</p>
+                        ) : followUpRecords.length === 0 ? (
+                          <p className="text-slate-500 py-4">لا توجد طلبات</p>
+                        ) : (
+                          followUpRecords.map((r) => {
+                            const isLegal = r._followUpSource === 'legal_consultation'
+                            const ld = typeof r.location_data === 'object' ? r.location_data : {}
+                            const name = isLegal ? (r.client_name || r.client_data?.client_name || 'بدون اسم') : (ld.pharmacy_owner || r.client_name || ld.establishment_name || 'بدون اسم')
+                            const typeLabel = r.license_type || 'استشارات قانونية'
+                            const financeReq = { module_key: isLegal ? 'legal_consultation' : 'pharmacy_license', request_id: r.id, customer_name: name, title: typeLabel, _sourceRecord: r }
+                            const goToRequestInTab = (e) => {
+                              e.stopPropagation()
+                              if (isLegal) {
+                                setFollowUpLegalRecord(r)
+                                setActiveTab('استشارات قانونية')
+                              } else {
+                                setSelectedRecord(r)
+                                if ((r.license_type || '') === 'نقل ملكية') setActiveTab('نقل الملكية')
+                                else if ((r.license_type || '').startsWith('تعديل رسم هندسي')) setActiveTab('تعديل رسم هندسي')
+                                else if ((r.license_type || '') === 'تجديد مدة سريان مخزن') setActiveTab('تجديد مدة سريان مخزن')
+                                else setActiveTab('التراخيص')
+                              }
+                            }
+                            return (
+                              <div
+                                key={isLegal ? `legal-${r.id}` : r.id}
+                                onClick={() => openFinanceRequestDetails(financeReq)}
+                                className="p-4 rounded-xl bg-slate-700/30 border border-slate-600/50 hover:bg-cyan-500/20 hover:border-cyan-500/40 cursor-pointer transition-colors"
+                              >
+                                <div className="flex items-center justify-between gap-2 flex-wrap">
+                                  <span className="font-medium text-white">{name}</span>
+                                  <span className="text-cyan-400 text-xs font-bold">{typeLabel}</span>
+                                </div>
+                                <div className="flex items-center gap-2 mt-2">
+                                  <button type="button" onClick={goToRequestInTab} className="text-xs px-2 py-1 rounded-lg bg-slate-600/70 hover:bg-cyan-600 text-slate-200 hover:text-white">
+                                    فتح الطلب
+                                  </button>
+                                </div>
+                                <p className="text-slate-500 text-xs mt-1">اضغط على البطاقة للحساب (إيداع / سحب)</p>
+                              </div>
+                            )
+                          })
+                        )}
+                      </div>
+                    ) : null}
                     <div className="mb-6 rounded-xl bg-slate-800/50 border border-rose-500/30 p-4">
                       <h5 className="text-sm font-bold text-rose-400 mb-2">طلب سحب من الخزنة (غير مرتبط بطلب عميل)</h5>
                       <form onSubmit={handleGeneralWithdrawSubmit} className="flex flex-wrap gap-3 items-end">
@@ -2526,27 +3189,7 @@ const PharmacyLicenses = () => {
                         <button type="submit" className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-sm">إرسال طلب السحب</button>
                       </form>
                     </div>
-                    {financeRequestsLoading ? (
-                      <p className="text-slate-500 py-4">جاري التحميل...</p>
-                    ) : !selectedFinanceRequest ? (
-                      <div className="space-y-2 max-h-64 overflow-y-auto">
-                        {financeRequestsList.length === 0 ? (
-                          <p className="text-slate-500 py-4">لا توجد طلبات مالية</p>
-                        ) : (
-                          financeRequestsList.map((r) => (
-                            <div
-                              key={`${r.module_key}-${r.request_id}`}
-                              onClick={() => openFinanceRequestDetails(r)}
-                              className="p-3 rounded-xl bg-slate-700/30 border border-slate-600/50 hover:bg-slate-700/50 cursor-pointer transition-colors"
-                            >
-                              <div className="font-medium text-white">{r.customer_name || 'بدون اسم'}</div>
-                              <p className="text-slate-400 text-sm mt-1">{r.title || '-'}</p>
-                              <p className="text-slate-500 text-xs mt-1">السعر: {Number(r.price || 0).toFixed(2)} | المدفوع: {Number(r.paid_amount || 0).toFixed(2)} | المتبقي للدفع: {Number(r.remaining_amount || 0).toFixed(2)}</p>
-                            </div>
-                          ))
-                        )}
-                      </div>
-                    ) : (
+                    {selectedFinanceRequest ? (
                       <div className="space-y-4">
                         <button type="button" onClick={() => { setSelectedFinanceRequest(null); setSelectedFinanceDetails(null) }} className="text-cyan-400 hover:text-cyan-300 text-sm">
                           ← رجوع للقائمة
@@ -2562,9 +3205,9 @@ const PharmacyLicenses = () => {
                             <span className="text-slate-400">المتبقي للدفع:</span>
                             <span className="text-amber-400">{Number(selectedFinanceDetails?.remaining_amount || selectedFinanceRequest.remaining_amount || 0).toFixed(2)}</span>
                             <span className="text-slate-400">فلوس العميل المتبقية عندنا:</span>
-                            <span className="text-cyan-400">{Number(financeRequestTransactions?.totals?.client_money_remaining_with_us || 0).toFixed(2)}</span>
+                            <span className="text-cyan-400">{Number(selectedFinanceDetails?.client_money_remaining_with_us ?? financeRequestTransactions?.totals?.client_money_remaining_with_us ?? 0).toFixed(2)}</span>
                           </div>
-                          <p className="text-slate-300 text-sm mt-3">العميل متبقي من فلوسه عندنا: {Number(financeRequestTransactions?.totals?.client_money_remaining_with_us || 0).toFixed(2)} | اتصرف منها: {Number(financeRequestTransactions?.totals?.total_expenses || 0).toFixed(2)} | الباقي: {Number(financeRequestTransactions?.totals?.client_money_remaining_with_us || 0).toFixed(2)}</p>
+                          <p className="text-slate-300 text-sm mt-3">العميل متبقي من فلوسه عندنا: {Number(selectedFinanceDetails?.client_money_remaining_with_us ?? financeRequestTransactions?.totals?.client_money_remaining_with_us ?? 0).toFixed(2)} | اتصرف منها: {Number(financeRequestTransactions?.totals?.total_expenses || 0).toFixed(2)} | الباقي: {Number(selectedFinanceDetails?.client_money_remaining_with_us ?? financeRequestTransactions?.totals?.client_money_remaining_with_us ?? 0).toFixed(2)}</p>
                         </div>
 
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -2625,16 +3268,43 @@ const PharmacyLicenses = () => {
                           </div>
                         </div>
                       </div>
-                    )}
+                    ) : null}
                   </div>
                 </div>
               )}
 
               {activeTab === 'نقل الملكية' && (
+                <>
+                  {transferKind === null ? (
+                    <div className="space-y-6">
+                      <p className="text-slate-300 font-medium">اختر نوع نقل الملكية:</p>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <button
+                          type="button"
+                          onClick={() => setTransferKind('صيدلية')}
+                          className="p-6 rounded-xl border-2 border-cyan-500/50 bg-slate-800/50 hover:bg-cyan-500/20 hover:border-cyan-400 text-right transition-all"
+                        >
+                          <span className="text-xl font-bold text-cyan-200">صيدلية</span>
+                          <p className="text-sm text-slate-400 mt-1">نقل ملكية صيدلية</p>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTransferKind('مخزن')}
+                          className="p-6 rounded-xl border-2 border-cyan-500/50 bg-slate-800/50 hover:bg-cyan-500/20 hover:border-cyan-400 text-right transition-all"
+                        >
+                          <span className="text-xl font-bold text-cyan-200">مخزن</span>
+                          <p className="text-sm text-slate-400 mt-1">نقل ملكية مخزن أدوية</p>
+                        </button>
+                      </div>
+                    </div>
+                  ) : transferKind === 'صيدلية' ? (
                 <form
                   onSubmit={handleTransferRegister}
                   className="space-y-6"
                 >
+                  <div className="flex justify-end">
+                    <button type="button" onClick={() => setTransferKind(null)} className="text-sm text-slate-400 hover:text-cyan-300">تغيير النوع (صيدلية / مخزن)</button>
+                  </div>
                   <CollapsibleSection title="بيانات العميل" defaultOpen>
                   <div className="space-y-4">
                       <div>
@@ -2671,8 +3341,8 @@ const PharmacyLicenses = () => {
                         <label className="text-sm text-slate-400">تساهيل</label>
                       </div>
                       <div>
-                        <label className="block text-sm font-medium text-slate-400 mb-1">ايميل العميل</label>
-                        <input name="client_email" type="email" value={transferData.client_email} onChange={handleTransferChange} placeholder="ايميل العميل" className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني (account)</label>
+                        <input name="client_email" type="email" value={transferData.client_email} onChange={handleTransferChange} placeholder="البريد الالكتروني (account)" className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                       </div>
                       <div>
                         <label className="block text-sm font-medium text-slate-400 mb-1">صفة العميل</label>
@@ -2899,7 +3569,7 @@ const PharmacyLicenses = () => {
                         <input name="seller_graduation" value={transferData.seller_graduation} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                       </div>
                       <div>
-                        <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني</label>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني (account)</label>
                         <input name="seller_email" type="email" value={transferData.seller_email} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                       </div>
                   </div>
@@ -2942,7 +3612,7 @@ const PharmacyLicenses = () => {
                         <input name="buyer_graduation" value={transferData.buyer_graduation} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                       </div>
                       <div>
-                        <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني</label>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني (account)</label>
                         <input name="buyer_email" type="email" value={transferData.buyer_email} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                       </div>
                       <div className="flex items-center gap-2">
@@ -2958,6 +3628,466 @@ const PharmacyLicenses = () => {
                       disabled={loading}
                       className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50"
                     >
+                      {loading ? 'جاري الحفظ...' : 'التسجيل'}
+                    </button>
+                  </div>
+                </form>
+                  ) : (
+                <form onSubmit={handleTransferRegister} className="space-y-6">
+                  <div className="flex justify-end">
+                    <button type="button" onClick={() => setTransferKind(null)} className="text-sm text-slate-400 hover:text-cyan-300">تغيير النوع (صيدلية / مخزن)</button>
+                  </div>
+                  <CollapsibleSection title="بيانات صاحب الرخصة" defaultOpen>
+                    <div className="space-y-4">
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">اسم صاحب الرخصة <span className="text-red-400">*</span></label>
+                        <input name="client_name" value={transferWarehouseData.client_name} onChange={handleTransferWarehouseChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">الرقم القومي</label>
+                        <input name="client_national_id" value={transferWarehouseData.client_national_id} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني (account)</label>
+                        <input name="client_email" type="email" value={transferWarehouseData.client_email} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">العنوان</label>
+                        <input name="client_address" value={transferWarehouseData.client_address} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">تليفون صاحب الرخصة <span className="text-red-400">*</span></label>
+                          <input name="client_mobile" value={transferWarehouseData.client_mobile} onChange={handleTransferWarehouseChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">سعر الخدمة</label>
+                          <input name="service_price" type="number" value={transferWarehouseData.service_price} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label>
+                          <input name="amount_paid" type="number" value={transferWarehouseData.amount_paid} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">الموعد المقترح لانهاء الخدمة</label>
+                          <input name="proposed_end_date" type="date" value={transferWarehouseData.proposed_end_date || ''} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
+                        <textarea name="notes" value={transferWarehouseData.notes} onChange={handleTransferWarehouseChange} rows={2} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                    </div>
+                  </CollapsibleSection>
+                  <CollapsibleSection title="بيانات المحل (مخزن)" defaultOpen={false}>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">مساحة المحل</label>
+                        <input name="shop_area" value={transferWarehouseData.shop_area} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">اسم المخزن</label>
+                        <input name="warehouse_name" value={transferWarehouseData.warehouse_name} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">ارتفاع المحل</label>
+                        <input name="shop_height" value={transferWarehouseData.shop_height} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">العنوان</label>
+                        <input name="shop_address" value={transferWarehouseData.shop_address} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">عدد الادوار</label>
+                        <input name="floors_count" value={transferWarehouseData.floors_count} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <NeighborhoodSelect name="neighborhood" value={transferWarehouseData.neighborhood} onChange={handleTransferWarehouseChange} label="الحي السكني" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">حالة المحل</label>
+                        <input name="shop_condition" value={transferWarehouseData.shop_condition} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">ترخيص العقار</label>
+                        <input name="property_license" value={transferWarehouseData.property_license} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">حيازة المحل</label>
+                        <input name="shop_possession" value={transferWarehouseData.shop_possession} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">مالك العقار</label>
+                        <input name="property_owner" value={transferWarehouseData.property_owner} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">لوكيشن</label>
+                        <input name="location_link" value={transferWarehouseData.location_link} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
+                        <textarea name="location_notes" value={transferWarehouseData.location_notes} onChange={handleTransferWarehouseChange} rows={2} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                    </div>
+                  </CollapsibleSection>
+                  <CollapsibleSection title="استيفاء (نقل ملكية مخزن)" defaultOpen={false}>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">تاريخ ارسال المظروف</label>
+                      <input name="envelope_send_date" type="date" value={transferWarehouseData.envelope_send_date || ''} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                    </div>
+                    <div className="space-y-4 mt-4">
+                      {[
+                        { key: 'warehouse_fulfillment_possession_document', label: 'سند الحيازة', imagesKey: 'warehouse_fulfillment_possession_document_images' },
+                        { key: 'warehouse_fulfillment_electricity', label: 'ايصال كهرباء', imagesKey: 'warehouse_fulfillment_electricity_images' },
+                        { key: 'warehouse_fulfillment_water', label: 'ايصال مياه', imagesKey: 'warehouse_fulfillment_water_images' },
+                        { key: 'warehouse_fulfillment_civil_defense', label: 'شهادة الدفاع والحماية المدنية', imagesKey: 'warehouse_fulfillment_civil_defense_images' },
+                        { key: 'transfer_warehouse_fulfillment_waiver_contract', label: 'عقد جدك للتنازل عن الرخصة', imagesKey: 'transfer_warehouse_fulfillment_waiver_contract_images' },
+                        { key: 'warehouse_fulfillment_central_certificate', label: 'شهادة مركزية لتسجيل مدير', imagesKey: 'warehouse_fulfillment_central_certificate_images' },
+                        { key: 'warehouse_fulfillment_license_approval', label: 'اقرار بموافقة صاحب طلب الترخيص', imagesKey: 'warehouse_fulfillment_license_approval_images' },
+                        { key: 'warehouse_fulfillment_manager_national_id', label: 'صورة الرقم القومي للمدير', imagesKey: 'warehouse_fulfillment_manager_national_id_images' },
+                        { key: 'warehouse_fulfillment_manager_syndicate_card', label: 'صورة كارنية النقابة للمدير', imagesKey: 'warehouse_fulfillment_manager_syndicate_card_images' },
+                        { key: 'warehouse_fulfillment_professional_license', label: 'صورة ترخيص مزاولة المهنة', imagesKey: 'warehouse_fulfillment_professional_license_images' },
+                        { key: 'warehouse_fulfillment_distribution_scope', label: 'طلب من الصاحب لتحديد نطاق التوزيع', imagesKey: 'warehouse_fulfillment_distribution_scope_images' },
+                        { key: 'warehouse_fulfillment_gsdp', label: 'شهادة GSDP', imagesKey: 'warehouse_fulfillment_gsdp_images' },
+                        { key: 'warehouse_fulfillment_transport_license', label: 'صورة من رخصة سيارة النقل', imagesKey: 'warehouse_fulfillment_transport_license_images' },
+                        { key: 'warehouse_fulfillment_companies_tax_card', label: 'للشركات بطاقة ضريبية', imagesKey: 'warehouse_fulfillment_companies_tax_card_images' },
+                        { key: 'warehouse_fulfillment_companies_commercial_registry', label: 'للشركات سجل تجاري', imagesKey: 'warehouse_fulfillment_companies_commercial_registry_images' },
+                        { key: 'warehouse_fulfillment_companies_board_authorization', label: 'للشركات تفويض رئيس مجلس الادارة بصدور الرخصة بأسم المفوض', imagesKey: 'warehouse_fulfillment_companies_board_authorization_images' },
+                      ].map(({ key, label, imagesKey }) => {
+                        const images = Array.isArray(transferWarehouseData[imagesKey]) ? transferWarehouseData[imagesKey] : []
+                        return (
+                          <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
+                            <label className="flex items-center gap-2 cursor-pointer shrink-0">
+                              <input name={key} type="checkbox" checked={!!transferWarehouseData[key]} onChange={handleTransferWarehouseChange} className="rounded accent-cyan-500" />
+                              <span className="text-slate-300 text-sm">{label}</span>
+                            </label>
+                            <div className="flex-1 min-w-[200px]">
+                              <input
+                                type="file"
+                                accept="image/*"
+                                multiple
+                                onChange={(e) => {
+                                  const files = Array.from(e.target.files || [])
+                                  if (!files.length) return
+                                  let completed = 0
+                                  const results = new Array(files.length)
+                                  files.forEach((file, i) => {
+                                    const reader = new FileReader()
+                                    reader.onload = () => {
+                                      results[i] = reader.result
+                                      completed++
+                                      if (completed === files.length) {
+                                        setTransferWarehouseData((prev) => ({
+                                          ...prev,
+                                          [imagesKey]: [...(Array.isArray(prev[imagesKey]) ? prev[imagesKey] : []), ...results],
+                                        }))
+                                      }
+                                    }
+                                    reader.readAsDataURL(file)
+                                  })
+                                  e.target.value = ''
+                                }}
+                                className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
+                              />
+                              {images.length > 0 && (
+                                <div className="mt-2 flex flex-wrap gap-2">
+                                  {images.map((src, idx) => (
+                                    <div key={idx} className="relative">
+                                      <a href={src} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
+                                        <img src={src} alt={`${label} ${idx + 1}`} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
+                                      </a>
+                                      <button type="button" onClick={() => setTransferWarehouseData((prev) => ({
+                                        ...prev,
+                                        [imagesKey]: (prev[imagesKey] || []).filter((_, i) => i !== idx),
+                                      }))} className="absolute -top-1 -right-1 bg-rose-500 text-white rounded-full w-5 h-5 text-xs leading-none hover:bg-rose-600">×</button>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </CollapsibleSection>
+                  <CollapsibleSection title="بيانات المشتري" defaultOpen={false}>
+                    <div className="space-y-4">
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">اسم المشتري</label>
+                        <input name="buyer_name" value={transferWarehouseData.buyer_name} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">عنوان المشتري</label>
+                        <input name="buyer_address" value={transferWarehouseData.buyer_address} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">الرقم القومي للمشتري</label>
+                        <input name="buyer_national_id" value={transferWarehouseData.buyer_national_id} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">رقم القيد العام</label>
+                          <input name="buyer_general_reg" value={transferWarehouseData.buyer_general_reg} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">رقم القيد الفرعي</label>
+                          <input name="buyer_sub_reg" value={transferWarehouseData.buyer_sub_reg} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">رقم الموبايل</label>
+                        <input name="buyer_mobile" value={transferWarehouseData.buyer_mobile} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني (account)</label>
+                        <input name="buyer_email" type="email" value={transferWarehouseData.buyer_email} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input name="buyer_tasaheel" type="checkbox" checked={!!transferWarehouseData.buyer_tasaheel} onChange={handleTransferWarehouseChange} className="rounded" />
+                        <label className="text-sm text-slate-400">تساهيل</label>
+                      </div>
+                    </div>
+                  </CollapsibleSection>
+                  <div className="pt-6 border-t border-slate-600/50">
+                    <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
+                      {loading ? 'جاري الحفظ...' : 'التسجيل'}
+                    </button>
+                  </div>
+                </form>
+                  )}
+                </>
+              )}
+
+              {activeTab === 'تجديد مدة سريان مخزن' && (
+                <form onSubmit={handleRenewalWarehouseRegister} className="space-y-6">
+                  <CollapsibleSection title="بيانات العميل" defaultOpen>
+                    <div className="space-y-4">
+                      <div>
+                        <AutoCompleteInput
+                          label="اسم العميل"
+                          name="client_name"
+                          value={renewalWarehouseData.client_name}
+                          onChange={(val) => setRenewalWarehouseData((p) => ({ ...p, client_name: val }))}
+                          onSearch={(q) => dataApi.getCustomers(q, true)}
+                          onSelect={(c) => setRenewalWarehouseData((p) => ({
+                            ...p,
+                            client_name: c.client_name || '',
+                            client_address: c.address || '',
+                            client_national_id: c.national_id || '',
+                            client_mobile: c.phone || '',
+                            client_email: c.email || '',
+                          }))}
+                          displayField="client_name"
+                          subField="phone"
+                          required
+                        />
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">تليفون العميل <span className="text-red-400">*</span></label>
+                          <input name="client_mobile" value={renewalWarehouseData.client_mobile} onChange={handleRenewalWarehouseChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">سعر الخدمة</label>
+                          <input name="service_value" type="number" value={renewalWarehouseData.service_value} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label>
+                          <input name="amount_paid" type="number" value={renewalWarehouseData.amount_paid} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">الموعد المقترح لانهاء الخدمة</label>
+                          <input name="proposed_end_date" type="date" value={renewalWarehouseData.proposed_end_date || ''} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
+                        <textarea name="notes" value={renewalWarehouseData.notes} onChange={handleRenewalWarehouseChange} rows={2} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                    </div>
+                  </CollapsibleSection>
+                  <CollapsibleSection title="بيانات صاحب الرخصة" defaultOpen={false}>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="md:col-span-2">
+                        <AutoCompleteInput
+                          label="اسم صاحب الرخصة"
+                          name="owner_name"
+                          value={renewalWarehouseData.owner_name}
+                          onChange={(val) => setRenewalWarehouseData((p) => ({ ...p, owner_name: val }))}
+                          onSearch={(q) => dataApi.getCustomers(q, true)}
+                          onSelect={(c) => setRenewalWarehouseData((p) => ({
+                            ...p,
+                            owner_name: c.client_name || '',
+                            owner_address: c.address || '',
+                            owner_national_id: c.national_id || '',
+                            owner_mobile: c.phone || '',
+                            owner_email: c.email || '',
+                          }))}
+                          displayField="client_name"
+                          subField="phone"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">الرقم القومي</label>
+                        <input name="owner_national_id" value={renewalWarehouseData.owner_national_id} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">العنوان</label>
+                        <input name="owner_address" value={renewalWarehouseData.owner_address} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">تليفون صاحب الرخصة</label>
+                        <input name="owner_mobile" value={renewalWarehouseData.owner_mobile} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني (account)</label>
+                        <input name="owner_email" type="email" value={renewalWarehouseData.owner_email} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                    </div>
+                  </CollapsibleSection>
+                  <CollapsibleSection title="بيانات المحل (مخزن)" defaultOpen={false}>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">مساحة المحل</label>
+                        <input name="shop_area" value={renewalWarehouseData.shop_area} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <AutoCompleteInput
+                          label="اسم المخزن"
+                          name="warehouse_name"
+                          value={renewalWarehouseData.warehouse_name}
+                          onChange={(val) => setRenewalWarehouseData((p) => ({ ...p, warehouse_name: val }))}
+                          onSearch={(q) => dataApi.getEstablishments(q, true)}
+                          onSelect={(e) => setRenewalWarehouseData((p) => ({
+                            ...p,
+                            warehouse_name: e.establishment_name || '',
+                            shop_address: e.address || '',
+                            neighborhood: e.neighborhood || '',
+                          }))}
+                          displayField="establishment_name"
+                          subField="address"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">ارتفاع المحل</label>
+                        <input name="shop_height" value={renewalWarehouseData.shop_height} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">العنوان</label>
+                        <input name="shop_address" value={renewalWarehouseData.shop_address} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">عدد الادوار</label>
+                        <input name="floors_count" value={renewalWarehouseData.floors_count} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <NeighborhoodSelect name="neighborhood" value={renewalWarehouseData.neighborhood} onChange={handleRenewalWarehouseChange} label="الحي السكني" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">حالة المحل</label>
+                        <input name="shop_condition" value={renewalWarehouseData.shop_condition} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">ترخيص العقار</label>
+                        <input name="property_license" value={renewalWarehouseData.property_license} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">حيازة المحل</label>
+                        <input name="shop_possession" value={renewalWarehouseData.shop_possession} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">مالك العقار</label>
+                        <input name="property_owner" value={renewalWarehouseData.property_owner} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">لوكيشن</label>
+                        <input name="location_link" value={renewalWarehouseData.location_link} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
+                        <textarea name="location_notes" value={renewalWarehouseData.location_notes} onChange={handleRenewalWarehouseChange} rows={2} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                    </div>
+                  </CollapsibleSection>
+                  <CollapsibleSection title="استيفاء (تجديد مدة سريان مخزن)" defaultOpen>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">تاريخ ارسال المظروف</label>
+                      <input name="envelope_send_date" type="date" value={renewalWarehouseData.envelope_send_date || ''} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                    </div>
+                    <div className="space-y-4 mt-4">
+                      {[
+                        { key: 'renewal_fulfillment_gsdp', label: 'GSDP', imagesKey: 'renewal_fulfillment_gsdp_images' },
+                        { key: 'renewal_fulfillment_vehicle_license', label: 'صورة رخصة السياره', imagesKey: 'renewal_fulfillment_vehicle_license_images' },
+                        { key: 'renewal_fulfillment_commercial_registry', label: 'سجل تجاري للشركات', imagesKey: 'renewal_fulfillment_commercial_registry_images' },
+                        { key: 'renewal_fulfillment_tax_card', label: 'بطاقة ضريبية للشركات', imagesKey: 'renewal_fulfillment_tax_card_images' },
+                        { key: 'renewal_fulfillment_manager_national_id', label: 'رقم قومي للمدير', imagesKey: 'renewal_fulfillment_manager_national_id_images' },
+                        { key: 'renewal_fulfillment_manager_card', label: 'كارنيه المدير', imagesKey: 'renewal_fulfillment_manager_card_images' },
+                        { key: 'renewal_fulfillment_manager_professional_license', label: 'ترخيص مزاولة المهنة للمدير', imagesKey: 'renewal_fulfillment_manager_professional_license_images' },
+                        { key: 'renewal_fulfillment_possession_document', label: 'سند حيازة', imagesKey: 'renewal_fulfillment_possession_document_images' },
+                        { key: 'renewal_fulfillment_original_license', label: 'اصل الرخصة', imagesKey: 'renewal_fulfillment_original_license_images' },
+                      ].map(({ key, label, imagesKey }) => {
+                        const images = Array.isArray(renewalWarehouseData[imagesKey]) ? renewalWarehouseData[imagesKey] : []
+                        return (
+                          <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
+                            <label className="flex items-center gap-2 cursor-pointer shrink-0">
+                              <input name={key} type="checkbox" checked={!!renewalWarehouseData[key]} onChange={handleRenewalWarehouseChange} className="rounded accent-cyan-500" />
+                              <span className="text-slate-300 text-sm">{label}</span>
+                            </label>
+                            <div className="flex-1 min-w-[200px]">
+                              <input
+                                type="file"
+                                accept="image/*"
+                                multiple
+                                onChange={(e) => {
+                                  const files = Array.from(e.target.files || [])
+                                  if (!files.length) return
+                                  let completed = 0
+                                  const results = new Array(files.length)
+                                  files.forEach((file, i) => {
+                                    const reader = new FileReader()
+                                    reader.onload = () => {
+                                      results[i] = reader.result
+                                      completed++
+                                      if (completed === files.length) {
+                                        setRenewalWarehouseData((prev) => ({
+                                          ...prev,
+                                          [imagesKey]: [...(Array.isArray(prev[imagesKey]) ? prev[imagesKey] : []), ...results],
+                                        }))
+                                      }
+                                    }
+                                    reader.readAsDataURL(file)
+                                  })
+                                  e.target.value = ''
+                                }}
+                                className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
+                              />
+                              {images.length > 0 && (
+                                <div className="mt-2 flex flex-wrap gap-2">
+                                  {images.map((src, idx) => (
+                                    <div key={idx} className="relative">
+                                      <a href={src} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
+                                        <img src={src} alt={`${label} ${idx + 1}`} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
+                                      </a>
+                                      <button type="button" onClick={() => setRenewalWarehouseData((prev) => ({
+                                        ...prev,
+                                        [imagesKey]: (prev[imagesKey] || []).filter((_, i) => i !== idx),
+                                      }))} className="absolute -top-1 -right-1 bg-rose-500 text-white rounded-full w-5 h-5 text-xs leading-none hover:bg-rose-600">×</button>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </CollapsibleSection>
+                  <div className="pt-6 border-t border-slate-600/50">
+                    <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
                       {loading ? 'جاري الحفظ...' : 'التسجيل'}
                     </button>
                   </div>
@@ -3013,7 +4143,7 @@ const PharmacyLicenses = () => {
                           <input name="client_address" value={areasData.client_address} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                         </div>
                         <div>
-                          <label className="block text-sm font-medium text-slate-400 mb-1">ايميل العميل</label>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني (account)</label>
                           <input name="client_email" type="email" value={areasData.client_email} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                         </div>
                         <div>
@@ -3199,7 +4329,7 @@ const PharmacyLicenses = () => {
                           <input name="client_address" value={areasData.client_address} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                         </div>
                         <div>
-                          <label className="block text-sm font-medium text-slate-400 mb-1">ايميل العميل</label>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني (account)</label>
                           <input name="client_email" type="email" value={areasData.client_email} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                         </div>
                         <div>
@@ -3361,7 +4491,7 @@ const PharmacyLicenses = () => {
                 </div>
               )}
 
-              {activeTab !== 'التراخيص' && activeTab !== 'متابعة الطلبات' && activeTab !== 'نقل الملكية' && activeTab !== 'تعديل رسم هندسي' && activeTab !== 'استشارات قانونية' && (
+              {activeTab !== 'التراخيص' && activeTab !== 'متابعة الطلبات' && activeTab !== 'نقل الملكية' && activeTab !== 'تعديل رسم هندسي' && activeTab !== 'تجديد مدة سريان مخزن' && activeTab !== 'استشارات قانونية' && (
                 <div className="text-center py-12 text-slate-500">
                   <p>هذا القسم قيد التطوير</p>
                   <p className="text-sm mt-2">{activeTab}</p>

@@ -33,8 +33,7 @@ const SERVICE_CATEGORIES = [
   { key: 'pharmacy_licenses', label: 'تراخيص صيدليات ومخازن', modules: ['pharmacy_license', 'pharmacy_licenses'] },
   { key: 'marketing_orders', label: 'تساهيل تسويق طلبات', modules: ['marketing_order'] },
   { key: 'marketing_offers', label: 'تساهيل تسويق عروض', modules: ['pharmacy_marketing_sale', 'preliminary_inspection_sale', 'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing'] },
-  { key: 'pharmacists', label: 'تساهيل الصيادلة', modules: ['pharmacist_registration', 'engineering_drawing_request'] },
-  { key: 'facilities', label: 'تساهيل المنشآت', modules: ['facility_search_request'] },
+  { key: 'office_services', label: 'خدمات مكتبية', modules: ['office_service'] },
   { key: 'certificates', label: 'شهادات + فواتير', modules: ['certificate'] },
   { key: 'legal', label: 'استشارات قانونية', modules: ['legal_consultation'] },
 ]
@@ -51,6 +50,7 @@ const MODULE_NAMES = {
   pharmacist_registration: 'تسجيل صيدلي',
   engineering_drawing_request: 'رسم هندسي',
   facility_search_request: 'البحث عن',
+  office_service: 'خدمات مكتبية',
   marketing_order: 'تسويق طلبات',
   certificate: 'شهادات',
   legal_consultation: 'استشارات قانونية',

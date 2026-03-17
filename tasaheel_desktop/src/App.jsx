@@ -15,6 +15,9 @@ import StoreLicenses from './pages/StoreLicenses'
 import MarketingOrders from './pages/MarketingOrders'
 import TashteebatOrders from './pages/TashteebatOrders'
 import EfficiencyImprovement from './pages/EfficiencyImprovement'
+import OfficeServices from './pages/OfficeServices'
+import ManagerRegistration from './pages/ManagerRegistration'
+import ManagerRegistrationPharmacyForm from './pages/ManagerRegistrationPharmacyForm'
 import MarketingOffers from './pages/MarketingOffers'
 import PharmacyMarketingSale from './pages/PharmacyMarketingSale'
 import PreliminaryInspectionSale from './pages/PreliminaryInspectionSale'
@@ -106,6 +109,9 @@ function App() {
             <Route path="/marketing-orders" element={<ProtectedRoute permission="marketing-orders"><MarketingOrders /></ProtectedRoute>} />
             <Route path="/tashteebat-orders" element={<ProtectedRoute permission="marketing-orders"><TashteebatOrders /></ProtectedRoute>} />
             <Route path="/efficiency-improvement" element={<ProtectedRoute permission="marketing-orders"><EfficiencyImprovement /></ProtectedRoute>} />
+            <Route path="/office-services" element={<ProtectedRoute permission="marketing-orders"><OfficeServices /></ProtectedRoute>} />
+            <Route path="/manager-registration" element={<ProtectedRoute permission="marketing-orders"><ManagerRegistration /></ProtectedRoute>} />
+            <Route path="/manager-registration/pharmacies" element={<ProtectedRoute permission="marketing-orders"><ManagerRegistrationPharmacyForm /></ProtectedRoute>} />
             <Route path="/marketing-offers" element={<ProtectedRoute permission="marketing-offers"><MarketingOffers /></ProtectedRoute>} />
             <Route path="/marketing-offers/pharmacy-sale" element={<ProtectedRoute permission="marketing-offers"><PharmacyMarketingSale /></ProtectedRoute>} />
             <Route path="/marketing-offers/preliminary-inspection" element={<ProtectedRoute permission="marketing-offers"><PreliminaryInspectionSale /></ProtectedRoute>} />

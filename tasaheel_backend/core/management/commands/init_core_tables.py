@@ -435,6 +435,18 @@ class Command(BaseCommand):
             dismissed_at DATETIME,
             UNIQUE(module_key, record_id)
         )''')
+        run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS manager_registration_pharmacy (
+                id VARCHAR(36) PRIMARY KEY,
+                form_data TEXT,
+                manager_needed_date VARCHAR(20),
+                branch VARCHAR(20),
+                created_by_user_id VARCHAR(36),
+                created_by_username VARCHAR(255),
+                created_at DATETIME,
+                updated_at DATETIME
+            )
+        ''')
         # Backward compatibility for existing DBs
         for table in ['pharmacy_marketing_sale', 'preliminary_inspection_sale', 'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing', 'pharmacist_registration', 'engineering_drawing_request', 'facility_search_request']:
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN price REAL DEFAULT 0')
@@ -912,6 +924,18 @@ class Command(BaseCommand):
             dismissed_at TIMESTAMP,
             UNIQUE(module_key, record_id)
         )''')
+        run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS manager_registration_pharmacy (
+                id VARCHAR(36) PRIMARY KEY,
+                form_data TEXT,
+                manager_needed_date VARCHAR(20),
+                branch VARCHAR(20),
+                created_by_user_id VARCHAR(36),
+                created_by_username VARCHAR(255),
+                created_at TIMESTAMP,
+                updated_at TIMESTAMP
+            )
+        ''')
         for table in ['pharmacy_marketing_sale', 'preliminary_inspection_sale', 'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing', 'pharmacist_registration', 'engineering_drawing_request', 'facility_search_request']:
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS price DECIMAL(14,2) DEFAULT 0')
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS paid_amount DECIMAL(14,2) DEFAULT 0')
@@ -924,7 +948,7 @@ class Command(BaseCommand):
         run_sql(cursor, 'ALTER TABLE treasury_transactions ADD COLUMN IF NOT EXISTS payment_method VARCHAR(20)')
         for col, typ in [('linked_module_key', 'VARCHAR(100)'), ('linked_request_id', 'VARCHAR(36)'), ('expense_item', 'VARCHAR(255)'), ('expense_date', 'VARCHAR(20)'), ('expense_notes', 'TEXT')]:
             run_sql(cursor, f'ALTER TABLE pending_treasury_requests ADD COLUMN IF NOT EXISTS {col} {typ}')
-        for table in ['pharmacy_marketing_sale', 'preliminary_inspection_sale', 'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing', 'pharmacist_registration', 'engineering_drawing_request', 'facility_search_request', 'marketing_orders', 'certificates', 'legal_consultations']:
+        for table in ['pharmacy_marketing_sale', 'preliminary_inspection_sale', 'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing', 'pharmacist_registration', 'engineering_drawing_request', 'facility_search_request', 'marketing_orders', 'certificates', 'legal_consultations', 'manager_registration_pharmacy']:
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS branch VARCHAR(20)')
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS created_by_user_id VARCHAR(36)')
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS created_by_username VARCHAR(255)')

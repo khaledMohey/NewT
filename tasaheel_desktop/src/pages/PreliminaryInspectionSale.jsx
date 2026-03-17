@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import * as dataApi from '../api/dataApi'
+import { ensureCustomerExists, ensureEstablishmentExists } from '../utils/ensureCustomerAndEstablishment'
 import AutoCompleteInput from '../components/AutoCompleteInput'
 import LogoImg from '../components/LogoImg'
 import BranchFilter from '../components/BranchFilter'
@@ -65,6 +66,13 @@ const Input = ({ label, name, value, onChange, type = 'text', placeholder = '', 
     />
   </div>
 )
+
+const buildMapsUrl = (address) => {
+  const trimmed = (address || '').trim()
+  if (!trimmed) return null
+  if (/^https?:\/\//i.test(trimmed)) return trimmed
+  return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(trimmed)}`
+}
 
 const PreliminaryInspectionSale = () => {
   const navigate = useNavigate()
@@ -196,6 +204,45 @@ const PreliminaryInspectionSale = () => {
         price: 0,
         paid_amount: 0,
         media_json: { video: mediaVideo?.name || null, images: mediaImages.filter(Boolean).map((f) => f?.name).filter(Boolean) },
+      }
+      // تسجيل العميل وصاحب المعاينة تلقائياً في قائمة العملاء
+      if ((clientData.client_name || '').trim()) {
+        await ensureCustomerExists({
+          name: clientData.client_name,
+          phone: clientData.client_phone,
+          address: clientData.client_address,
+          nationalId: clientData.national_id,
+          email: clientData.client_email,
+          job: clientData.client_job,
+          clientClassification: clientData.client_role,
+          branchFilter,
+        })
+      }
+      if ((pharmacistData.owner_name || '').trim()) {
+        await ensureCustomerExists({
+          name: pharmacistData.owner_name,
+          phone: pharmacistData.mobile,
+          address: pharmacistData.owner_address,
+          nationalId: pharmacistData.owner_national_id,
+          email: pharmacistData.email,
+          job: '',
+          clientClassification: '',
+          branchFilter,
+        })
+      }
+      // تسجيل المنشأة (بيانات التسويق) باسم صاحب المعاينة تلقائياً في قائمة المنشآت
+      if ((pharmacistData.owner_name || '').trim()) {
+        await ensureEstablishmentExists({
+          name: pharmacistData.owner_name,
+          address: marketingData.address,
+          neighborhood: marketingData.neighborhood,
+          status: '',
+          ownerName: pharmacistData.owner_name,
+          licenseNumber: pharmacistData.professional_license || '',
+          establishmentType: 'صيدلية',
+          branchFilter,
+          location: marketingData.location || marketingData.address,
+        })
       }
       if (selectedRecord?.id) {
         const res = await dataApi.updatePreliminaryInspection(selectedRecord.id, payload)
@@ -340,15 +387,12 @@ const PreliminaryInspectionSale = () => {
                       value={clientData.client_name}
                       onChange={(val) => setClientData((p) => ({ ...p, client_name: val }))}
                       onSearch={(q) => dataApi.getCustomers(q, true)}
-                      onSelect={(c) => setClientData((p) => ({ ...p, client_name: c.client_name || '', client_address: c.address || '', national_id: c.national_id || '', client_phone: c.phone || '', client_email: c.email || '', client_job: c.job || '', client_role: c.client_classification || '' }))}
+                      onSelect={(c) => setClientData((p) => ({ ...p, client_name: c.client_name || '', client_phone: c.phone || '', client_job: c.job || '', client_role: c.client_classification || '' }))}
                       displayField="client_name"
                       subField="phone"
                       required
                     />
                     <Input label="وظيفة العميل" name="client_job" value={clientData.client_job} onChange={handleClientChange} />
-                    <Input label="عنوان العميل" name="client_address" value={clientData.client_address} onChange={handleClientChange} />
-                    <Input label="ايميل العميل" name="client_email" type="email" value={clientData.client_email} onChange={handleClientChange} />
-                    <Input label="الرقم القومي" name="national_id" value={clientData.national_id} onChange={handleClientChange} />
                     <Input label="تليفون العميل" name="client_phone" value={clientData.client_phone} onChange={handleClientChange} required />
                     <Input label="المبلغ المطلوب" name="requested_amount" type="number" value={clientData.requested_amount} onChange={handleClientChange} placeholder="رقم العميل — لا يظهر في الماليات" />
                     <Input label="حالة الطلب" name="order_status" value={clientData.order_status} onChange={handleClientChange} />
@@ -370,7 +414,21 @@ const PreliminaryInspectionSale = () => {
                   </h2>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <Input label="اسم صاحب المعاينة" name="owner_name" value={pharmacistData.owner_name} onChange={handlePharmacistChange} required />
-                    <Input label="عنوان الصاحب" name="owner_address" value={pharmacistData.owner_address} onChange={handlePharmacistChange} />
+                    <div>
+                      <Input label="عنوان الصاحب" name="owner_address" value={pharmacistData.owner_address} onChange={handlePharmacistChange} />
+                      {buildMapsUrl(pharmacistData.owner_address) && (
+                        <div className="mt-1">
+                          <a
+                            href={buildMapsUrl(pharmacistData.owner_address)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-xs text-cyan-400 hover:text-cyan-300 underline"
+                          >
+                            فتح على خرائط جوجل
+                          </a>
+                        </div>
+                      )}
+                    </div>
                     <Input label="الرقم القومي للصاحب" name="owner_national_id" value={pharmacistData.owner_national_id} onChange={handlePharmacistChange} />
                     <Input label="رقم القيد العام" name="general_registration_number" value={pharmacistData.general_registration_number} onChange={handlePharmacistChange} />
                     <Input label="ترخيص مزاولة مهنة" name="professional_license" value={pharmacistData.professional_license} onChange={handlePharmacistChange} />
@@ -389,6 +447,18 @@ const PreliminaryInspectionSale = () => {
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="md:col-span-2">
                       <Input label="العنوان" name="address" value={marketingData.address} onChange={handleMarketingChange} />
+                      {buildMapsUrl(marketingData.address) && (
+                        <div className="mt-1">
+                          <a
+                            href={buildMapsUrl(marketingData.address)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-xs text-cyan-400 hover:text-cyan-300 underline"
+                          >
+                            فتح على خرائط جوجل
+                          </a>
+                        </div>
+                      )}
                     </div>
                     <Input label="مساحة المحل" name="shop_area" value={marketingData.shop_area} onChange={handleMarketingChange} />
                     <Input label="تشطيب المحل" name="shop_finishing" value={marketingData.shop_finishing} onChange={handleMarketingChange} />
