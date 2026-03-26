@@ -28,7 +28,8 @@ class User(AbstractBaseUser):
     ]
     BRANCH_CHOICES = [
         ('tagamoa', 'فرع التجمع'),
-        ('faisal', 'فرع فيصل'),
+        ('giza', 'فرع الجيزة'),
+        ('both', 'فرع التجمع + الجيزة'),
     ]
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useToast } from '../contexts/ToastContext'
+import { useAuth } from '../contexts/AuthContext'
 import LoadingSpinner from '../components/LoadingSpinner'
 import DataTable from '../components/DataTable'
 import BranchFilter from '../components/BranchFilter'
@@ -7,6 +8,8 @@ import {
   addFinanceExpense,
   addFinancePayment,
   approvePendingTreasuryRequest,
+  clearFinanceRequests,
+  clearTreasuryTransactions,
   createTreasuryTransaction,
   deleteFinanceExpense,
   deleteFinancePayment,
@@ -28,6 +31,13 @@ import {
   updateFinancePayment,
   updateTreasuryTransaction,
 } from '../api/dataApi'
+import {
+  getPaymentMethodLabel,
+  getTransferDirections,
+  loadPaymentMethods,
+  PAYMENT_METHODS_UPDATED_EVENT,
+  removePaymentMethod,
+} from '../utils/paymentMethods'
 
 const SERVICE_CATEGORIES = [
   // التراخيص + الاستشارات القانونية (تاب الاستشارات داخل نفس الصفحة)
@@ -88,8 +98,194 @@ const releaseFocus = () => {
 }
 
 const FINANCE_REQUESTS_PAGE_SIZE = 50
+const TREASURY_TRANSACTIONS_PAGE_SIZE = 20
+
+const RECEIPT_COMPANY = 'تساهيل'
+const RECEIPT_PHONE = '01034568277'
+
+const escReceipt = (s) => String(s)
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+
+/** رابط مطلق لشعار الإيصال (نافذة الطباعة تحتاج URL كامل). نفس ملفات الواجهة: lightmode ثم tasheel-logo. */
+const resolveReceiptLogoUrl = () => {
+  if (typeof window === 'undefined') return ''
+  try {
+    const base = String(import.meta.env.BASE_URL || './').replace(/\/?$/, '/')
+    return new URL(`${base}lightmode.png`, window.location.href).href
+  } catch {
+    return ''
+  }
+}
+
+const receiptLogoMarkup = (logoUrl) => {
+  if (!logoUrl) return ''
+  return `<div class="logo-wrap"><img class="logo-img" src="${escReceipt(logoUrl)}" alt="" decoding="async" /></div>`
+}
+
+const buildReceiptHtmlDocument = (thermal, { amountDisplay, dateStr, customerName, nizairHtml, logoUrl }) => {
+  const pageRule = thermal
+    ? '@page { size: 80mm auto; margin: 3mm; }'
+    : '@page { size: A4 portrait; margin: 16mm; }'
+  const css = `${pageRule}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0; background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+${thermal ? `
+body { font-family: 'Consolas', 'Courier New', 'Segoe UI', Tahoma, sans-serif; direction: rtl; color: #111; }
+.sheet { width: 72mm; max-width: 100%; margin: 0 auto; padding: 6mm 4mm 8mm; background: #fff; }
+.rule { border: none; border-top: 1px dashed #333; margin: 8px 0; opacity: 0.85; }
+.rule-thick { border-top: 2px solid #111; margin: 10px 0 8px; }
+.logo-wrap { text-align: center; margin: 0 0 8px; }
+.logo-img { display: block; margin: 0 auto; max-width: 100%; height: auto; max-height: 42px; object-fit: contain; }
+.brand { text-align: center; font-size: 17px; font-weight: 800; letter-spacing: 0.02em; margin: 0 0 4px; }
+.phone { text-align: center; font-size: 11px; direction: ltr; unicode-bidi: embed; color: #222; margin: 0 0 8px; font-weight: 600; }
+.tag { text-align: center; font-size: 10px; letter-spacing: 0.08em; color: #444; margin: 6px 0 2px; }
+.amount-wrap { text-align: center; margin: 10px 0 8px; padding: 10px 6px; border: 2px double #111; background: #fafafa; }
+.amount { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; letter-spacing: 0.02em; }
+.curr { font-size: 11px; font-weight: 700; margin-top: 4px; }
+.customer { margin: 8px 0 4px; text-align: center; font-size: 10px; color: #222; font-weight: 600; }
+.meta { text-align: center; font-size: 9px; color: #333; margin: 8px 0 6px; line-height: 1.4; }
+.nizair { font-size: 10px; line-height: 1.45; margin-top: 6px; padding-top: 6px; border-top: 1px dashed #333; text-align: right; word-break: break-word; }
+.nizair .nh { font-weight: 800; margin-bottom: 4px; font-size: 10px; }
+.footer { text-align: center; font-size: 9px; color: #555; margin-top: 10px; padding-top: 6px; border-top: 1px dashed #999; }
+` : `
+body { font-family: 'Segoe UI', 'Traditional Arabic', Tahoma, Arial, sans-serif; direction: rtl; color: #0f172a; margin: 0; display: flex; justify-content: center; align-items: flex-start; min-height: 100vh; padding: 12mm 10mm; box-sizing: border-box; background: #fff; }
+.sheet { width: 100%; max-width: 92mm; margin: 0; padding: 0; background: transparent; }
+.head-band { height: 5px; background: linear-gradient(90deg, #0d9488, #115e59); border-radius: 4px; margin-bottom: 16px; }
+.card { border: 1px solid #cbd5e1; border-radius: 14px; padding: 18px 26px 26px; background: #fff; box-shadow: 0 1px 0 rgba(15,23,42,0.06); }
+.logo-wrap { text-align: center; margin: 0 0 14px; }
+.logo-img { display: block; margin: 0 auto; max-width: 92%; height: auto; max-height: 68px; object-fit: contain; }
+.brand { text-align: center; font-size: 26px; font-weight: 800; color: #0f172a; margin: 0 0 6px; letter-spacing: 0.03em; }
+.phone { text-align: center; font-size: 14px; direction: ltr; unicode-bidi: embed; color: #475569; margin: 0 0 16px; font-weight: 600; }
+.divider { height: 1px; background: linear-gradient(90deg, transparent, #94a3b8, transparent); margin: 0 0 14px; }
+.badge { display: inline-block; width: 100%; text-align: center; font-size: 12px; font-weight: 700; color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 999px; padding: 6px 12px; margin-bottom: 14px; }
+.amount-wrap { text-align: center; padding: 18px 16px; margin: 0 0 14px; border: 3px double #0f766e; border-radius: 12px; background: linear-gradient(180deg, #f8fffc 0%, #fff 100%); }
+.amount { font-size: 34px; font-weight: 800; font-variant-numeric: tabular-nums; color: #0f766e; letter-spacing: 0.02em; }
+.curr { font-size: 13px; font-weight: 700; color: #334155; margin-top: 6px; }
+.customer { margin: 10px 0 8px; text-align: center; font-size: 13px; color: #334155; font-weight: 700; }
+.meta { text-align: center; font-size: 12px; color: #64748b; margin: 0 0 16px; }
+.nizair { text-align: right; padding: 14px 16px; background: #f8fafc; border-radius: 10px; border-right: 4px solid #14b8a6; font-size: 14px; line-height: 1.55; color: #1e293b; word-break: break-word; }
+.nizair .nh { font-size: 11px; font-weight: 800; color: #64748b; margin-bottom: 8px; letter-spacing: 0.04em; }
+.footer { text-align: center; margin-top: 18px; font-size: 11px; color: #94a3b8; }
+`}
+@media print { body { background: #fff !important; } }
+`
+  const inner = thermal
+    ? `<div class="sheet">
+<hr class="rule-thick" />
+${receiptLogoMarkup(logoUrl)}
+<div class="brand">${escReceipt(RECEIPT_COMPANY)}</div>
+<div class="phone">${escReceipt(RECEIPT_PHONE)}</div>
+<hr class="rule" />
+<div class="tag">إيصال استلام</div>
+<div class="amount-wrap"><div class="amount">${escReceipt(amountDisplay)}</div><div class="curr">جنيه مصري</div></div>
+${customerName ? `<div class="customer">اسم العميل: ${escReceipt(customerName)}</div>` : ''}
+<hr class="rule" />
+<div class="meta">${escReceipt(dateStr)}</div>
+<div class="nizair"><div class="nh">نظير</div>${nizairHtml}</div>
+<hr class="rule" />
+<p class="footer">شكراً لتعاملكم معنا</p>
+</div>`
+    : `<div class="sheet"><div class="card">
+${receiptLogoMarkup(logoUrl)}
+<div class="head-band"></div>
+<div class="brand">${escReceipt(RECEIPT_COMPANY)}</div>
+<div class="phone">${escReceipt(RECEIPT_PHONE)}</div>
+<div class="divider"></div>
+<div class="badge">إيصال استلام</div>
+<div class="amount-wrap"><div class="amount">${escReceipt(amountDisplay)}</div><div class="curr">جنيه مصري</div></div>
+${customerName ? `<div class="customer">اسم العميل: ${escReceipt(customerName)}</div>` : ''}
+<div class="meta">${escReceipt(dateStr)}</div>
+<div class="nizair"><div class="nh">نظير</div>${nizairHtml}</div>
+<p class="footer">شكراً لتعاملكم معنا</p>
+</div></div>`
+  return `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>إيصال — ${escReceipt(RECEIPT_COMPANY)}</title><style>${css}</style></head><body>${inner}<script>window.onload=function(){setTimeout(function(){window.print();},120);};<\/script></body></html>`
+}
+
+const buildReceiptPreviewScopedCss = (thermal) => {
+  const r = '.tasaheel-receipt-preview'
+  const base = `
+${r} * { box-sizing: border-box; }
+${r} { font-family: ${thermal ? "'Consolas', 'Courier New', 'Segoe UI', Tahoma, sans-serif" : "'Segoe UI', 'Traditional Arabic', Tahoma, Arial, sans-serif"}; direction: rtl; color: ${thermal ? '#111' : '#0f172a'}; background: ${thermal ? '#e5e5e5' : '#cbd5e1'}; padding: ${thermal ? '12px' : '16px'}; border-radius: 12px; }
+${r} .sheet { margin: 0 auto; background: #fff; box-shadow: 0 4px 24px rgba(0,0,0,0.12); }
+`
+  const thermalCss = `
+${r} .sheet { width: 72mm; max-width: 100%; padding: 6mm 4mm 8mm; }
+${r} .rule { border: none; border-top: 1px dashed #333; margin: 8px 0; opacity: 0.85; }
+${r} .rule-thick { border-top: 2px solid #111; margin: 10px 0 8px; }
+${r} .logo-wrap { text-align: center; margin: 0 0 8px; }
+${r} .logo-img { display: block; margin: 0 auto; max-width: 100%; height: auto; max-height: 42px; object-fit: contain; }
+${r} .brand { text-align: center; font-size: 17px; font-weight: 800; letter-spacing: 0.02em; margin: 0 0 4px; }
+${r} .phone { text-align: center; font-size: 11px; direction: ltr; unicode-bidi: embed; color: #222; margin: 0 0 8px; font-weight: 600; }
+${r} .tag { text-align: center; font-size: 10px; letter-spacing: 0.12em; color: #444; margin: 6px 0 2px; }
+${r} .amount-wrap { text-align: center; margin: 10px 0 8px; padding: 10px 6px; border: 2px double #111; background: #fafafa; }
+${r} .amount { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; }
+${r} .curr { font-size: 11px; font-weight: 700; margin-top: 4px; }
+${r} .customer { margin: 8px 0 4px; text-align: center; font-size: 10px; color: #222; font-weight: 600; }
+${r} .meta { text-align: center; font-size: 9px; color: #333; margin: 8px 0 6px; line-height: 1.4; }
+${r} .nizair { font-size: 10px; line-height: 1.45; margin-top: 6px; padding-top: 6px; border-top: 1px dashed #333; text-align: right; word-break: break-word; }
+${r} .nizair .nh { font-weight: 800; margin-bottom: 4px; font-size: 10px; }
+${r} .footer { text-align: center; font-size: 9px; color: #555; margin-top: 10px; padding-top: 6px; border-top: 1px dashed #999; }
+`
+  const a4Css = `
+${r} .sheet { max-width: 340px; }
+${r} .head-band { height: 5px; background: linear-gradient(90deg, #0d9488, #115e59); border-radius: 4px; margin-bottom: 14px; }
+${r} .card { border: 1px solid #cbd5e1; border-radius: 14px; padding: 18px 26px 26px; background: #fff; }
+${r} .logo-wrap { text-align: center; margin: 0 0 12px; }
+${r} .logo-img { display: block; margin: 0 auto; max-width: 92%; height: auto; max-height: 56px; object-fit: contain; }
+${r} .brand { text-align: center; font-size: 22px; font-weight: 800; color: #0f172a; margin: 0 0 6px; letter-spacing: 0.03em; }
+${r} .phone { text-align: center; font-size: 13px; direction: ltr; unicode-bidi: embed; color: #475569; margin: 0 0 16px; font-weight: 600; }
+${r} .divider { height: 1px; background: linear-gradient(90deg, transparent, #94a3b8, transparent); margin: 0 0 14px; }
+${r} .badge { display: inline-block; width: 100%; text-align: center; font-size: 11px; font-weight: 700; color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 999px; padding: 6px 12px; margin-bottom: 14px; }
+${r} .amount-wrap { text-align: center; padding: 16px 14px; margin: 0 0 14px; border: 3px double #0f766e; border-radius: 12px; background: linear-gradient(180deg, #f8fffc 0%, #fff 100%); }
+${r} .amount { font-size: 28px; font-weight: 800; font-variant-numeric: tabular-nums; color: #0f766e; }
+${r} .curr { font-size: 12px; font-weight: 700; color: #334155; margin-top: 6px; }
+${r} .customer { margin: 10px 0 8px; text-align: center; font-size: 12px; color: #334155; font-weight: 700; }
+${r} .meta { text-align: center; font-size: 11px; color: #64748b; margin: 0 0 16px; }
+${r} .nizair { text-align: right; padding: 12px 14px; background: #f8fafc; border-radius: 10px; border-right: 4px solid #14b8a6; font-size: 13px; line-height: 1.55; color: #1e293b; word-break: break-word; }
+${r} .nizair .nh { font-size: 10px; font-weight: 800; color: #64748b; margin-bottom: 8px; letter-spacing: 0.04em; }
+${r} .footer { text-align: center; margin-top: 16px; font-size: 10px; color: #94a3b8; }
+`
+  return base + (thermal ? thermalCss : a4Css)
+}
+
+const getReceiptPreviewInnerHtml = (thermal, amountDisplay, dateStr, customerName, nizairHtml, logoUrl) => {
+  if (thermal) {
+    return `<div class="sheet">
+<hr class="rule-thick" />
+${receiptLogoMarkup(logoUrl)}
+<div class="brand">${escReceipt(RECEIPT_COMPANY)}</div>
+<div class="phone">${escReceipt(RECEIPT_PHONE)}</div>
+<hr class="rule" />
+<div class="tag">إيصال استلام</div>
+<div class="amount-wrap"><div class="amount">${escReceipt(amountDisplay)}</div><div class="curr">جنيه مصري</div></div>
+${customerName ? `<div class="customer">اسم العميل: ${escReceipt(customerName)}</div>` : ''}
+<hr class="rule" />
+<div class="meta">${escReceipt(dateStr)}</div>
+<div class="nizair"><div class="nh">نظير</div>${nizairHtml}</div>
+<hr class="rule" />
+<p class="footer">شكراً لتعاملكم معنا</p>
+</div>`
+  }
+  return `<div class="sheet"><div class="card">
+${receiptLogoMarkup(logoUrl)}
+<div class="head-band"></div>
+<div class="brand">${escReceipt(RECEIPT_COMPANY)}</div>
+<div class="phone">${escReceipt(RECEIPT_PHONE)}</div>
+<div class="divider"></div>
+<div class="badge">إيصال استلام</div>
+<div class="amount-wrap"><div class="amount">${escReceipt(amountDisplay)}</div><div class="curr">جنيه مصري</div></div>
+${customerName ? `<div class="customer">اسم العميل: ${escReceipt(customerName)}</div>` : ''}
+<div class="meta">${escReceipt(dateStr)}</div>
+<div class="nizair"><div class="nh">نظير</div>${nizairHtml}</div>
+<p class="footer">شكراً لتعاملكم معنا</p>
+</div></div>`
+}
 
 const Finances = () => {
+  const { user } = useAuth()
   const { showToast } = useToast()
   const [activeTab, setActiveTab] = useState('treasury')
   const [loading, setLoading] = useState(false)
@@ -122,20 +318,65 @@ const Finances = () => {
   const [preferApi, setPreferApi] = useState(() => (typeof getPreferApiForData === 'function' ? getPreferApiForData() : false))
   const [treasuryDateFrom, setTreasuryDateFrom] = useState('')
   const [treasuryDateTo, setTreasuryDateTo] = useState('')
+  const [treasuryAmountFrom, setTreasuryAmountFrom] = useState('')
+  const [treasuryAmountTo, setTreasuryAmountTo] = useState('')
   const [financePaymentsInPeriod, setFinancePaymentsInPeriod] = useState(0)
   const [financeExpensesInPeriod, setFinanceExpensesInPeriod] = useState(0)
   const [financeRequestsPage, setFinanceRequestsPage] = useState(1)
+  const [treasuryTransactionsPage, setTreasuryTransactionsPage] = useState(1)
   const [editingPayment, setEditingPayment] = useState(null)
   const [editingExpense, setEditingExpense] = useState(null)
   const [editingTreasury, setEditingTreasury] = useState(null)
   const [pendingWithdrawals, setPendingWithdrawals] = useState([])
   const [pendingDeposits, setPendingDeposits] = useState([])
+  const [showReceiptModal, setShowReceiptModal] = useState(false)
+  const [receiptAmount, setReceiptAmount] = useState('')
+  const [receiptCustomerName, setReceiptCustomerName] = useState('')
+  const [receiptNizair, setReceiptNizair] = useState('')
+  const [receiptPaper, setReceiptPaper] = useState('a4') // 'a4' | 'thermal'
+  const [paymentMethods, setPaymentMethods] = useState(() => loadPaymentMethods())
 
   const loadPendingRequests = async () => {
     const { deposits, withdrawals } = await getPendingTreasuryRequests(branchFilter)
     setPendingDeposits(deposits || [])
     setPendingWithdrawals(withdrawals || [])
   }
+
+  useEffect(() => {
+    const syncMethods = () => setPaymentMethods(loadPaymentMethods())
+    syncMethods()
+    if (typeof window !== 'undefined') {
+      const onStorage = (e) => {
+        if (!e || e.key === 'tasaheel.paymentMethods.v1') syncMethods()
+      }
+      window.addEventListener('storage', onStorage)
+      window.addEventListener(PAYMENT_METHODS_UPDATED_EVENT, syncMethods)
+      return () => {
+        window.removeEventListener('storage', onStorage)
+        window.removeEventListener(PAYMENT_METHODS_UPDATED_EVENT, syncMethods)
+      }
+    }
+    return undefined
+  }, [])
+
+  const selectablePaymentMethods = useMemo(() => (Array.isArray(paymentMethods) && paymentMethods.length ? paymentMethods : [{ value: 'cash', label: 'كاش' }]), [paymentMethods])
+  const transferDirections = useMemo(() => getTransferDirections(selectablePaymentMethods), [selectablePaymentMethods])
+
+  useEffect(() => {
+    const firstMethod = selectablePaymentMethods[0]?.value || 'cash'
+    setFormData((prev) => {
+      if (prev.transaction_type === 'transfer') {
+        const validTransfer = transferDirections.some((d) => d.value === prev.payment_method)
+        return validTransfer ? prev : { ...prev, payment_method: transferDirections[0]?.value || `transfer:${firstMethod}->${firstMethod}` }
+      }
+      const valid = selectablePaymentMethods.some((m) => m.value === prev.payment_method)
+      return valid ? prev : { ...prev, payment_method: firstMethod }
+    })
+    setPaymentForm((prev) => {
+      const valid = selectablePaymentMethods.some((m) => m.value === prev.payment_method)
+      return valid ? prev : { ...prev, payment_method: firstMethod }
+    })
+  }, [selectablePaymentMethods, transferDirections])
 
   const handleApproveWithdrawal = async (req) => {
     const res = await approvePendingTreasuryRequest(req, branchFilter)
@@ -211,26 +452,137 @@ const Finances = () => {
   }
 
   useEffect(() => {
+    if (isResettingFinancesRef.current) return
     loadData()
     loadFinanceData()
   }, [branchFilter])
 
+  const handleResetFinancesPage = async () => {
+    const b = null
+    if (!window.confirm('هل أنت متأكد؟ سيتم مسح كل الحركات والطلبات من قاعدة البيانات الخاصة بصفحة الماليات نهائياً.')) return
+    isResettingFinancesRef.current = true
+    setActiveTab('treasury')
+    setBranchFilter(b)
+    setSearch('')
+    setFinanceSearch('')
+    setSelectedServiceCategory('')
+    setSortOrderTreasury('newest_first')
+    setSortOrderRequests('newest_first')
+
+    setSelectedRequest(null)
+    setSelectedDetails(null)
+    setSelectedDebtorName('')
+    setRequestTransactions({ payments: [], expenses: [], totals: { total_payments: 0, total_expenses: 0, client_money_remaining_with_us: 0 } })
+
+    const todayStr = new Date().toISOString().slice(0, 10)
+    setPaymentForm({ amount: '', payment_date: todayStr, payment_method: 'cash', notes: '' })
+    setExpenseForm({ amount: '', expense_item: '', expense_date: todayStr, notes: '' })
+    setFormData({
+      transaction_type: 'deposit',
+      amount: '',
+      category: '',
+      notes: '',
+      transaction_date: todayStr,
+      expense_from_amount: '',
+      payment_method: 'cash',
+    })
+
+    setTreasuryPaymentMethodFilter('')
+    setTreasuryDateFrom('')
+    setTreasuryDateTo('')
+    setTreasuryAmountFrom('')
+    setTreasuryAmountTo('')
+
+    setFinancePaymentsInPeriod(0)
+    setFinanceExpensesInPeriod(0)
+
+    setFinanceRequestsPage(1)
+    setTreasuryTransactionsPage(1)
+    setTransactions([])
+    setSummary({ current_balance: 0, total_deposits: 0, total_expenses: 0, total_cash: 0, total_bank: 0, transactions_count: 0 })
+    setFinanceSummary({ total_requests: 0, total_price: 0, total_paid: 0, total_remaining: 0, total_expenses: 0, total_client_money_remaining_with_us: 0 })
+    setFinanceRequests([])
+
+    setEditingPayment(null)
+    setEditingExpense(null)
+    setEditingTreasury(null)
+    setPendingWithdrawals([])
+    setPendingDeposits([])
+
+    setShowReceiptModal(false)
+    setReceiptAmount('')
+    setReceiptCustomerName('')
+    setReceiptNizair('')
+    setReceiptPaper('a4')
+
+    let ok = false
+    let clearedSummary = null
+    try {
+      setLoading(true)
+      const [trRes, finRes] = await Promise.all([clearTreasuryTransactions(), clearFinanceRequests()])
+      if (!trRes?.success || !finRes?.success) {
+        throw new Error(trRes?.error || finRes?.error || 'فشل تصفير البيانات')
+      }
+      clearedSummary = { trRes, finRes }
+      const [s, t] = await Promise.all([
+        getTreasurySummary(b),
+        getTreasuryTransactions('', b),
+      ])
+      setSummary(s || { current_balance: 0, total_deposits: 0, total_expenses: 0, total_cash: 0, total_bank: 0, transactions_count: 0 })
+      setTransactions(Array.isArray(t) ? t : [])
+
+      const [sum, reqs] = await Promise.all([
+        getFinanceSummary(b, true),
+        getFinanceRequests('', '', '', b, true),
+      ])
+      setFinanceSummary(sum || { total_requests: 0, total_price: 0, total_paid: 0, total_remaining: 0, total_expenses: 0, total_client_money_remaining_with_us: 0 })
+      setFinanceRequests(Array.isArray(reqs) ? reqs : [])
+      setFinanceRequestsPage(1)
+
+      const { deposits, withdrawals } = await getPendingTreasuryRequests(b)
+      setPendingDeposits(deposits || [])
+      setPendingWithdrawals(withdrawals || [])
+      ok = true
+    } catch (err) {
+      // ignore, UI already reset; user can refresh/sync
+      showToast(err?.response?.data?.error || err?.message || 'فشل تصفير صفحة الماليات من الداتا بيز', 'error')
+    } finally {
+      setLoading(false)
+      isResettingFinancesRef.current = false
+    }
+
+    if (ok) {
+      const trCount = clearedSummary?.trRes?.deleted_counts?.treasury_transactions
+      const finCount = clearedSummary?.finRes?.deleted_counts?.finance_request_index
+      const msg = [trCount != null ? `تم حذف ${trCount} حركة` : null, finCount != null ? `تم حذف ${finCount} طلب` : null]
+        .filter(Boolean)
+        .join(' - ') || 'تم تصفير صفحة الماليات (من الداتا بيز)'
+      showToast(msg, 'success')
+    }
+  }
+
   useEffect(() => {
+    if (isResettingFinancesRef.current) return
     if (activeTab === 'requests') loadFinanceData()
   }, [activeTab])
 
   useEffect(() => {
+    if (isResettingFinancesRef.current) return
     if (activeTab === 'treasury') {
       loadPendingRequests()
     }
   }, [activeTab, branchFilter])
 
   // Refresh treasury when sync completes (Electron)
+  const isResettingFinancesRef = useRef(false)
   const loadDataRef = useRef(loadData)
   loadDataRef.current = loadData
   useEffect(() => {
     if (typeof window !== 'undefined' && window.electronAPI?.onTreasurySynced) {
-      const unsub = window.electronAPI.onTreasurySynced(() => loadDataRef.current())
+      const unsub = window.electronAPI.onTreasurySynced(() => {
+        if (isResettingFinancesRef.current) return
+        loadDataRef.current()
+      })
       return unsub
     }
   }, [])
@@ -240,6 +592,7 @@ const Finances = () => {
     if (!isElectron() || preferApi) return
     const runSync = async () => {
       try {
+        if (isResettingFinancesRef.current) return
         const result = await window.electronAPI?.syncTreasuryNow?.()
         if (result?.success) await loadDataRef.current()
       } catch (_) {}
@@ -287,8 +640,18 @@ const Finances = () => {
         return pm === treasuryPaymentMethodFilter
       })
     }
+    if (treasuryAmountFrom !== '' || treasuryAmountTo !== '') {
+      const min = treasuryAmountFrom === '' ? null : Number(treasuryAmountFrom)
+      const max = treasuryAmountTo === '' ? null : Number(treasuryAmountTo)
+      list = list.filter((t) => {
+        const amount = Number(t.amount || 0)
+        if (min !== null && !Number.isNaN(min) && amount < min) return false
+        if (max !== null && !Number.isNaN(max) && amount > max) return false
+        return true
+      })
+    }
     return list
-  }, [sortedTransactions, treasuryDateFrom, treasuryDateTo, treasuryPaymentMethodFilter])
+  }, [sortedTransactions, treasuryDateFrom, treasuryDateTo, treasuryPaymentMethodFilter, treasuryAmountFrom, treasuryAmountTo])
 
   const treasuryDisplaySummary = useMemo(() => {
     const hasFilter = treasuryDateFrom || treasuryDateTo
@@ -330,6 +693,19 @@ const Finances = () => {
       return { ...tx, balance_after: balanceAfter }
     })
   }, [filteredTransactions, treasuryDisplaySummary.current_balance, financeSummary.total_client_money_remaining_with_us, treasuryDateFrom, treasuryDateTo])
+
+  const treasuryTransactionsTotalPages = useMemo(
+    () => Math.max(1, Math.ceil(transactionsWithBalance.length / TREASURY_TRANSACTIONS_PAGE_SIZE)),
+    [transactionsWithBalance.length]
+  )
+  const paginatedTransactionsWithBalance = useMemo(() => {
+    const start = (treasuryTransactionsPage - 1) * TREASURY_TRANSACTIONS_PAGE_SIZE
+    return transactionsWithBalance.slice(start, start + TREASURY_TRANSACTIONS_PAGE_SIZE)
+  }, [transactionsWithBalance, treasuryTransactionsPage])
+
+  useEffect(() => {
+    setTreasuryTransactionsPage(1)
+  }, [search, sortOrderTreasury, treasuryDateFrom, treasuryDateTo, treasuryPaymentMethodFilter, treasuryAmountFrom, treasuryAmountTo, branchFilter])
 
   const filteredRequests = useMemo(() => {
     const cat = SERVICE_CATEGORIES.find((c) => c.key === selectedServiceCategory)
@@ -452,6 +828,16 @@ const Finances = () => {
     loadFinanceData()
   }
 
+  const handleRemovePaymentMethod = (value) => {
+    if (value === 'cash' || value === 'bank') {
+      showToast('لا يمكن حذف الطرق الأساسية', 'error')
+      return
+    }
+    const next = removePaymentMethod(value)
+    setPaymentMethods(next)
+    showToast('تم حذف طريقة الدفع', 'info')
+  }
+
   const handleSearch = async (e) => {
     e.preventDefault()
     const t = await getTreasuryTransactions(search, branchFilter)
@@ -482,8 +868,8 @@ const Finances = () => {
       return
     }
     if (formData.transaction_type === 'transfer') {
-      const pm = formData.payment_method || 'cash_to_bank'
-      if (!['cash_to_bank', 'bank_to_cash'].includes(pm)) {
+      const pm = formData.payment_method || transferDirections[0]?.value
+      if (!transferDirections.some((d) => d.value === pm)) {
         showToast('حدد اتجاه النقل', 'error')
         return
       }
@@ -504,7 +890,9 @@ const Finances = () => {
       notes,
       transaction_date: txDate,
       branchFilter,
-      payment_method: formData.transaction_type === 'transfer' ? (formData.payment_method || 'cash_to_bank') : (formData.payment_method || 'cash'),
+      payment_method: formData.transaction_type === 'transfer'
+        ? (formData.payment_method || transferDirections[0]?.value)
+        : (formData.payment_method || selectablePaymentMethods[0]?.value || 'cash'),
       ...overrides,
     })
     if (formData.transaction_type === 'deposit' && expenseFromAmount > 0) {
@@ -557,16 +945,16 @@ const Finances = () => {
       showToast('يرجى إدخال مبلغ سداد صحيح', 'error')
       return
     }
-    const pm = (paymentForm.payment_method || 'cash').toString().toLowerCase()
-    if (!['cash', 'bank'].includes(pm)) {
-      showToast('يرجى اختيار طريقة الدفع: كاش أو فيزا', 'error')
+    const pm = (paymentForm.payment_method || selectablePaymentMethods[0]?.value || 'cash').toString().toLowerCase()
+    if (!selectablePaymentMethods.some((m) => m.value === pm)) {
+      showToast('يرجى اختيار طريقة دفع صحيحة', 'error')
       return
     }
     const res = await addFinancePayment(selectedRequest.module_key, selectedRequest.request_id, {
       amount,
       payment_date: paymentForm.payment_date,
       payment_method: pm,
-      method: pm === 'bank' ? 'فيزا' : 'كاش',
+      method: getPaymentMethodLabel(pm, selectablePaymentMethods),
       notes: paymentForm.notes,
     })
     if (!res?.success) {
@@ -694,6 +1082,57 @@ const Finances = () => {
     releaseFocus()
   }
 
+  const handlePrintReceipt = () => {
+    const amt = Number(String(receiptAmount || '').replace(/,/g, '').trim())
+    if (!Number.isFinite(amt) || amt <= 0) {
+      showToast('أدخل مبلغًا صحيحًا أكبر من صفر', 'error')
+      return
+    }
+    const nizair = String(receiptNizair || '').trim()
+    if (!nizair) {
+      showToast('حقل «نظير» مطلوب', 'error')
+      return
+    }
+    const thermal = receiptPaper === 'thermal'
+    const dateStr = new Date().toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' })
+    const amountDisplay = amt.toLocaleString('ar-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    const customerName = String(receiptCustomerName || '').trim()
+    const nizairHtml = escReceipt(nizair).replace(/\n/g, '<br/>')
+    const logoUrl = resolveReceiptLogoUrl()
+    const html = buildReceiptHtmlDocument(thermal, { amountDisplay, dateStr, customerName, nizairHtml, logoUrl })
+    const w = window.open('', '_blank', 'noopener,noreferrer,width=420,height=640')
+    if (!w) {
+      showToast('السماح بالنوافذ المنبثقة لطباعة الإيصال', 'error')
+      return
+    }
+    w.document.open()
+    w.document.write(html)
+    w.document.close()
+    w.addEventListener('afterprint', () => { try { w.close() } catch (_) {} })
+    setTimeout(() => { try { if (!w.closed) w.close() } catch (_) {} }, 120000)
+  }
+
+  const receiptPreview = useMemo(() => {
+    const amt = Number(String(receiptAmount || '').replace(/,/g, '').trim())
+    const okAmount = Number.isFinite(amt) && amt > 0
+    const amountDisplay = okAmount
+      ? amt.toLocaleString('ar-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+      : '—٫——'
+    const dateStr = new Date().toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' })
+    const customerName = String(receiptCustomerName || '').trim()
+    const nizair = String(receiptNizair || '').trim()
+    const nizairHtml = nizair
+      ? escReceipt(nizair).replace(/\n/g, '<br/>')
+      : '<span style="opacity:0.4">اكتب النظير هنا</span>'
+    const thermal = receiptPaper === 'thermal'
+    const logoUrl = resolveReceiptLogoUrl()
+    return {
+      innerHtml: getReceiptPreviewInnerHtml(thermal, amountDisplay, dateStr, customerName, nizairHtml, logoUrl),
+      scopedCss: buildReceiptPreviewScopedCss(thermal),
+      thermal,
+    }
+  }, [receiptAmount, receiptCustomerName, receiptNizair, receiptPaper])
+
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 p-6">
       <div className="max-w-7xl mx-auto">
@@ -744,6 +1183,22 @@ const Finances = () => {
                   )}
                 </>
               )}
+              <button
+                type="button"
+                onClick={() => setShowReceiptModal(true)}
+                className="px-4 py-2.5 rounded-xl text-sm font-medium bg-teal-600/90 hover:bg-teal-600 text-white shrink-0 border border-teal-500/50"
+                title="طباعة إيصال بمبلغ ونظير يدويين"
+              >
+                طباعة إيصال
+              </button>
+              <button
+                type="button"
+                onClick={handleResetFinancesPage}
+                className="px-4 py-2.5 rounded-xl text-sm font-medium bg-slate-700/50 hover:bg-slate-600 text-white shrink-0 border border-slate-600/50"
+                title="تصفير فلاتر وتصفير الواجهات داخل صفحة الماليات"
+              >
+                تصفير بيانات الماليات
+              </button>
               <BranchFilter value={branchFilter} onChange={setBranchFilter} />
               {branchFilter && Number(financeSummary?.total_requests || 0) === 0 && (preferApi || !isElectron()) && (
                 <button
@@ -780,20 +1235,6 @@ const Finances = () => {
                   </button>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => setTreasuryPaymentMethodFilter(treasuryPaymentMethodFilter === 'cash' ? '' : 'cash')}
-                className={`px-4 py-2.5 rounded-xl text-sm font-medium transition-colors shrink-0 ${treasuryPaymentMethodFilter === 'cash' ? 'bg-amber-600 text-white' : 'bg-slate-700/50 text-slate-300 hover:bg-slate-600/50 border border-slate-600/50'}`}
-              >
-                كاش
-              </button>
-              <button
-                type="button"
-                onClick={() => setTreasuryPaymentMethodFilter(treasuryPaymentMethodFilter === 'bank' ? '' : 'bank')}
-                className={`px-4 py-2.5 rounded-xl text-sm font-medium transition-colors shrink-0 ${treasuryPaymentMethodFilter === 'bank' ? 'bg-indigo-600 text-white' : 'bg-slate-700/50 text-slate-300 hover:bg-slate-600/50 border border-slate-600/50'}`}
-              >
-                حساب بنكي
-              </button>
             </div>
           </div>
 
@@ -948,8 +1389,8 @@ const Finances = () => {
             </div>
           )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            <div className="rounded-lg border border-white/10 bg-slate-900/30 p-4">
+          <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
+            <div className="rounded-lg border border-white/10 bg-slate-900/30 p-4 lg:col-span-1">
               <h2 className="font-bold text-lg text-white mb-3">إضافة حركة خزنة</h2>
               <form onSubmit={handleSave} className="space-y-3">
                 <select
@@ -959,7 +1400,9 @@ const Finances = () => {
                   setFormData((prev) => ({
                     ...prev,
                     transaction_type: v,
-                    payment_method: v === 'transfer' ? 'cash_to_bank' : (prev.payment_method && ['cash_to_bank', 'bank_to_cash'].includes(prev.payment_method) ? 'cash' : prev.payment_method || 'cash'),
+                    payment_method: v === 'transfer'
+                      ? (transferDirections[0]?.value || prev.payment_method)
+                      : (selectablePaymentMethods.some((m) => m.value === prev.payment_method) ? prev.payment_method : (selectablePaymentMethods[0]?.value || 'cash')),
                   }))
                 }}
                   className="w-full border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2"
@@ -972,50 +1415,34 @@ const Finances = () => {
                 {formData.transaction_type === 'transfer' ? (
                   <div className="flex gap-3 flex-wrap">
                     <span className="text-slate-300 text-sm">النقل:</span>
-                    <label className="flex items-center gap-2 cursor-pointer text-slate-200 text-sm">
-                      <input
-                        type="radio"
-                        name="transfer_direction"
-                        checked={(formData.payment_method || 'cash_to_bank') === 'cash_to_bank'}
-                        onChange={() => setFormData((prev) => ({ ...prev, payment_method: 'cash_to_bank' }))}
-                        className="rounded"
-                      />
-                      من كاش → حساب بنكي
-                    </label>
-                    <label className="flex items-center gap-2 cursor-pointer text-slate-200 text-sm">
-                      <input
-                        type="radio"
-                        name="transfer_direction"
-                        checked={formData.payment_method === 'bank_to_cash'}
-                        onChange={() => setFormData((prev) => ({ ...prev, payment_method: 'bank_to_cash' }))}
-                        className="rounded"
-                      />
-                      من حساب بنكي → كاش
-                    </label>
+                    {transferDirections.map((dir) => (
+                      <label key={dir.value} className="flex items-center gap-2 cursor-pointer text-slate-200 text-sm">
+                        <input
+                          type="radio"
+                          name="transfer_direction"
+                          checked={formData.payment_method === dir.value}
+                          onChange={() => setFormData((prev) => ({ ...prev, payment_method: dir.value }))}
+                          className="rounded"
+                        />
+                        {dir.label}
+                      </label>
+                    ))}
                   </div>
                 ) : (
                 <div className="flex gap-3">
                   <span className="text-slate-300 text-sm">طريقة الدفع:</span>
-                  <label className="flex items-center gap-2 cursor-pointer text-slate-200 text-sm">
-                    <input
-                      type="radio"
-                      name="payment_method"
-                      checked={(formData.payment_method || 'cash') === 'cash'}
-                      onChange={() => setFormData((prev) => ({ ...prev, payment_method: 'cash' }))}
-                      className="rounded"
-                    />
-                    كاش
-                  </label>
-                  <label className="flex items-center gap-2 cursor-pointer text-slate-200 text-sm">
-                    <input
-                      type="radio"
-                      name="payment_method"
-                      checked={(formData.payment_method || 'cash') === 'bank'}
-                      onChange={() => setFormData((prev) => ({ ...prev, payment_method: 'bank' }))}
-                      className="rounded"
-                    />
-                    حساب بنكي / انستا باي
-                  </label>
+                  {selectablePaymentMethods.map((method) => (
+                    <label key={method.value} className="flex items-center gap-2 cursor-pointer text-slate-200 text-sm">
+                      <input
+                        type="radio"
+                        name="payment_method"
+                        checked={formData.payment_method === method.value}
+                        onChange={() => setFormData((prev) => ({ ...prev, payment_method: method.value }))}
+                        className="rounded"
+                      />
+                      {method.label}
+                    </label>
+                  ))}
                 </div>
                 )}
 
@@ -1080,7 +1507,7 @@ const Finances = () => {
               </form>
             </div>
 
-            <div className="lg:col-span-2 rounded-lg border border-white/10 bg-slate-900/30 p-4 relative">
+            <div className="lg:col-span-3 rounded-lg border border-white/10 bg-slate-900/30 p-4 relative">
               <div className="flex items-center justify-between mb-3">
                 <h2 className="font-bold text-lg text-white">تقرير الخزنة</h2>
                 {loading && (
@@ -1109,6 +1536,54 @@ const Finances = () => {
                   <option value="newest_first">من الأحدث للأقدم</option>
                   <option value="oldest_first">من الأقدم للأحدث</option>
                 </select>
+                <span className="text-slate-300 text-sm mr-2">التاريخ:</span>
+                <input
+                  type="date"
+                  value={treasuryDateFrom}
+                  onChange={(e) => setTreasuryDateFrom(e.target.value)}
+                  className="border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2 text-sm"
+                />
+                <span className="text-slate-400 text-xs">إلى</span>
+                <input
+                  type="date"
+                  value={treasuryDateTo}
+                  onChange={(e) => setTreasuryDateTo(e.target.value)}
+                  className="border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2 text-sm"
+                />
+                <span className="text-slate-300 text-sm mr-2">السعر:</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={treasuryAmountFrom}
+                  onChange={(e) => setTreasuryAmountFrom(e.target.value)}
+                  placeholder="من"
+                  className="w-24 border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2 text-sm"
+                />
+                <span className="text-slate-400 text-xs">إلى</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={treasuryAmountTo}
+                  onChange={(e) => setTreasuryAmountTo(e.target.value)}
+                  placeholder="إلى"
+                  className="w-24 border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2 text-sm"
+                />
+                {(treasuryDateFrom || treasuryDateTo || treasuryAmountFrom !== '' || treasuryAmountTo !== '') && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTreasuryDateFrom('')
+                      setTreasuryDateTo('')
+                      setTreasuryAmountFrom('')
+                      setTreasuryAmountTo('')
+                    }}
+                    className="px-3 py-2 rounded-lg text-sm bg-slate-700 hover:bg-slate-600 text-white"
+                  >
+                    مسح فلاتر التقرير
+                  </button>
+                )}
               </div>
 
               <DataTable
@@ -1123,12 +1598,12 @@ const Finances = () => {
                       {v === 'deposit' ? 'إيداع' : v === 'expense' ? 'مصروف' : 'نقل'}
                     </span>
                   )},
-                  { key: 'payment_method', label: 'طريقة الدفع / النقل', render: (v) => {
+                  { key: 'payment_method', label: <span className="whitespace-nowrap">طريقة الدفع / النقل</span>, headerClassName: 'min-w-[190px]', cellClassName: 'min-w-[190px] whitespace-nowrap', render: (v) => {
                     const pm = v || 'cash'
-                    if (pm === 'cash_to_bank') return <span className="px-2 py-1 rounded text-xs bg-amber-100 text-amber-800">كاش → بنكي</span>
-                    if (pm === 'bank_to_cash') return <span className="px-2 py-1 rounded text-xs bg-indigo-100 text-indigo-800">بنكي → كاش</span>
-                    return <span className={`px-2 py-1 rounded text-xs ${pm === 'cash' ? 'bg-amber-100 text-amber-800' : 'bg-indigo-100 text-indigo-800'}`}>
-                      {pm === 'cash' ? 'كاش' : 'حساب بنكي'}
+                    const label = getPaymentMethodLabel(pm, selectablePaymentMethods)
+                    const isTransfer = String(pm).startsWith('transfer:') || pm === 'cash_to_bank' || pm === 'bank_to_cash'
+                    return <span className={`inline-flex min-w-[140px] justify-center whitespace-nowrap px-2 py-1 rounded text-xs ${isTransfer ? 'bg-violet-100 text-violet-800' : 'bg-indigo-100 text-indigo-800'}`}>
+                      {label}
                     </span>
                   }},
                   { key: 'amount', label: 'المبلغ', render: (v) => <span className="font-semibold">{Number(v || 0).toFixed(2)}</span> },
@@ -1143,9 +1618,49 @@ const Finances = () => {
                     </div>
                   ) },
                 ]}
-                data={transactionsWithBalance}
+                data={paginatedTransactionsWithBalance}
+                getRowTitle={(row) => {
+                  const txType = row.transaction_type === 'deposit' ? 'إيداع' : row.transaction_type === 'expense' ? 'مصروف' : 'نقل'
+                  const pm = row.payment_method || 'cash'
+                  const pmLabel = getPaymentMethodLabel(pm, selectablePaymentMethods)
+                  return [
+                    `التاريخ: ${row.transaction_date || '-'}`,
+                    `النوع: ${txType}`,
+                    `طريقة الدفع / النقل: ${pmLabel}`,
+                    `المبلغ: ${Number(row.amount || 0).toFixed(2)}`,
+                    `البند: ${row.category || '-'}`,
+                    `المستخدم: ${row.created_by_username || '-'}`,
+                    `الرصيد بعد الحركة: ${Number(row.balance_after || 0).toFixed(2)}`,
+                    `ملاحظات: ${row.notes || '-'}`,
+                  ].join('\n')
+                }}
                 emptyMessage="لا توجد حركات خزنة حتى الآن"
               />
+              {transactionsWithBalance.length > 0 && (
+                <div className="mt-3 flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-slate-400 text-sm">
+                    صفحة {treasuryTransactionsPage} من {treasuryTransactionsTotalPages} — عرض {paginatedTransactionsWithBalance.length} من {transactionsWithBalance.length} حركة
+                  </span>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setTreasuryTransactionsPage((p) => Math.max(1, p - 1))}
+                      disabled={treasuryTransactionsPage <= 1}
+                      className="px-4 py-2 rounded-lg text-sm font-medium bg-slate-700 hover:bg-slate-600 text-white disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-slate-700"
+                    >
+                      السابق
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTreasuryTransactionsPage((p) => Math.min(treasuryTransactionsTotalPages, p + 1))}
+                      disabled={treasuryTransactionsPage >= treasuryTransactionsTotalPages}
+                      className="px-4 py-2 rounded-lg text-sm font-medium bg-slate-700 hover:bg-slate-600 text-white disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-slate-700"
+                    >
+                      التالي
+                    </button>
+                  </div>
+                </div>
+              )}
               {editingTreasury && (
                 <div className="mt-3 p-3 rounded-lg border border-slate-600 bg-slate-800/80 space-y-2">
                   <p className="text-slate-200 text-sm font-medium">تعديل حركة الخزنة</p>
@@ -1389,14 +1904,12 @@ const Finances = () => {
                         </div>
                         <div className="flex items-center gap-4">
                           <span className="text-slate-300 text-sm">طريقة الدفع <span className="text-rose-400">*</span></span>
-                          <label className="flex items-center gap-2 cursor-pointer">
-                            <input type="radio" name="payment_method" checked={(paymentForm.payment_method || 'cash') === 'cash'} onChange={() => setPaymentForm((p) => ({ ...p, payment_method: 'cash' }))} className="w-4 h-4 accent-emerald-500" />
-                            <span className="text-white">كاش</span>
-                          </label>
-                          <label className="flex items-center gap-2 cursor-pointer">
-                            <input type="radio" name="payment_method" checked={(paymentForm.payment_method || 'cash') === 'bank'} onChange={() => setPaymentForm((p) => ({ ...p, payment_method: 'bank' }))} className="w-4 h-4 accent-emerald-500" />
-                            <span className="text-white">فيزا / حساب بنكي</span>
-                          </label>
+                          {selectablePaymentMethods.map((method) => (
+                            <label key={method.value} className="flex items-center gap-2 cursor-pointer">
+                              <input type="radio" name="payment_method" checked={(paymentForm.payment_method || selectablePaymentMethods[0]?.value) === method.value} onChange={() => setPaymentForm((p) => ({ ...p, payment_method: method.value }))} className="w-4 h-4 accent-emerald-500" />
+                              <span className="text-white">{method.label}</span>
+                            </label>
+                          ))}
                         </div>
                         <input value={paymentForm.notes} onChange={(e) => setPaymentForm((p) => ({ ...p, notes: e.target.value }))} placeholder="ملاحظات" className="w-full border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2" />
                         <button className="w-full rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white py-2">تسجيل السداد</button>
@@ -1419,7 +1932,7 @@ const Finances = () => {
                           {(requestTransactions.payments || []).map((p) => (
                             <div key={`p-${p.id}`} className="text-sm bg-emerald-500/10 border border-emerald-500/20 rounded p-2 text-emerald-200">
                               <div className="flex items-center justify-between gap-2">
-                                <span>سداد: {Number(p.amount || 0).toFixed(2)} — {p.payment_date || '-'} — {p.method || 'كاش'}</span>
+                                <span>سداد: {Number(p.amount || 0).toFixed(2)} — {p.payment_date || '-'} — {getPaymentMethodLabel(p.payment_method || p.method, selectablePaymentMethods)}</span>
                                 <div className="flex gap-1 shrink-0">
                                   <button type="button" onClick={() => setEditingPayment(editingPayment?.id === p.id ? null : p)} className="px-2 py-1 rounded bg-slate-600 hover:bg-slate-500 text-white text-xs">تعديل</button>
                                   <button type="button" onClick={() => handleDeletePayment(p)} className="px-2 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white text-xs">حذف</button>
@@ -1429,9 +1942,10 @@ const Finances = () => {
                                 <div className="mt-2 flex flex-wrap gap-2 p-2 rounded bg-slate-800/80">
                                   <input type="number" step="0.01" min="0" defaultValue={p.amount} id={`edit-p-amt-${p.id}`} placeholder="المبلغ" className="w-24 border border-slate-600 rounded px-2 py-1 text-sm" />
                                   <input type="date" defaultValue={(p.payment_date || '').slice(0, 10)} id={`edit-p-date-${p.id}`} className="border border-slate-600 rounded px-2 py-1 text-sm" />
-                                  <select defaultValue={(p.method || 'كاش').toLowerCase().includes('فيزا') ? 'bank' : 'cash'} id={`edit-p-method-${p.id}`} className="border border-slate-600 rounded px-2 py-1 text-sm">
-                                    <option value="cash">كاش</option>
-                                    <option value="bank">فيزا</option>
+                                  <select defaultValue={p.payment_method || selectablePaymentMethods[0]?.value || 'cash'} id={`edit-p-method-${p.id}`} className="border border-slate-600 rounded px-2 py-1 text-sm">
+                                    {selectablePaymentMethods.map((method) => (
+                                      <option key={method.value} value={method.value}>{method.label}</option>
+                                    ))}
                                   </select>
                                   <button type="button" onClick={async () => {
                                     const amt = Number(document.getElementById(`edit-p-amt-${p.id}`)?.value || 0)
@@ -1559,6 +2073,112 @@ const Finances = () => {
           )}
         </div>
       </div>
+
+      {showReceiptModal && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="receipt-modal-title"
+          onClick={(e) => { if (e.target === e.currentTarget) setShowReceiptModal(false) }}
+        >
+          <div className="w-full max-w-5xl max-h-[92vh] overflow-y-auto rounded-2xl border border-white/10 bg-slate-800 p-5 md:p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+            <h2 id="receipt-modal-title" className="text-lg font-bold text-white mb-1">طباعة إيصال</h2>
+            <p className="text-slate-500 text-xs mb-4">المعاينة تتغير فورًا عند اختيار A4 أو حراري وبعد إدخال المبلغ والنظير.</p>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 lg:gap-6">
+              <div className="space-y-3">
+                <div className="rounded-xl border border-white/10 bg-slate-900/40 p-3 text-center">
+                  <p className="text-white font-bold text-lg tracking-wide">{RECEIPT_COMPANY}</p>
+                  <p className="text-teal-300/90 text-sm font-semibold mt-0.5" dir="ltr">{RECEIPT_PHONE}</p>
+                </div>
+                <div>
+                  <label className="block text-slate-300 text-sm mb-1">المبلغ (ج.م)</label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={receiptAmount}
+                    onChange={(e) => setReceiptAmount(e.target.value)}
+                    placeholder="مثال: 150 أو 150.50"
+                    className="w-full border border-slate-600/50 bg-slate-700/50 text-white rounded-xl px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 text-sm mb-1">اسم العميل</label>
+                  <input
+                    type="text"
+                    value={receiptCustomerName}
+                    onChange={(e) => setReceiptCustomerName(e.target.value)}
+                    placeholder="اختياري"
+                    className="w-full border border-slate-600/50 bg-slate-700/50 text-white rounded-xl px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="block text-slate-300 text-sm mb-1">نظير</label>
+                  <textarea
+                    value={receiptNizair}
+                    onChange={(e) => setReceiptNizair(e.target.value)}
+                    rows={3}
+                    placeholder="اكتب وصف النظير..."
+                    className="w-full border border-slate-600/50 bg-slate-700/50 text-white rounded-xl px-3 py-2 text-sm resize-y min-h-[72px]"
+                  />
+                </div>
+                <div>
+                  <span className="block text-slate-300 text-sm mb-2">شكل الطباعة</span>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setReceiptPaper('a4')}
+                      className={`px-3 py-2 rounded-lg text-sm font-medium ${receiptPaper === 'a4' ? 'bg-cyan-600 text-white' : 'bg-slate-700/50 text-slate-300 border border-slate-600/50'}`}
+                    >
+                      A4
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setReceiptPaper('thermal')}
+                      className={`px-3 py-2 rounded-lg text-sm font-medium ${receiptPaper === 'thermal' ? 'bg-cyan-600 text-white' : 'bg-slate-700/50 text-slate-300 border border-slate-600/50'}`}
+                    >
+                      إيصال حراري (~80mm)
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2 justify-end pt-2 border-t border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => setShowReceiptModal(false)}
+                    className="px-4 py-2 rounded-xl text-sm bg-slate-600 text-white hover:bg-slate-500"
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePrintReceipt}
+                    className="px-4 py-2 rounded-xl text-sm bg-teal-600 text-white hover:bg-teal-500 font-medium"
+                  >
+                    طباعة
+                  </button>
+                </div>
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-slate-300 text-sm font-medium">معاينة الإيصال</span>
+                  <span className="text-xs text-slate-500">{receiptPreview.thermal ? 'عرض حراري ضيق' : 'عرض A4 / نسخة رسمية'}</span>
+                </div>
+                <div
+                  className={`rounded-xl overflow-hidden border border-slate-600/50 ${receiptPreview.thermal ? 'flex justify-center' : ''}`}
+                  style={{ minHeight: receiptPreview.thermal ? 320 : 280 }}
+                >
+                  <div
+                    className={`tasaheel-receipt-preview ${receiptPreview.thermal ? 'w-full max-w-[220px] py-3' : 'w-full py-4'}`}
+                  >
+                    <style dangerouslySetInnerHTML={{ __html: receiptPreview.scopedCss }} />
+                    <div dangerouslySetInnerHTML={{ __html: receiptPreview.innerHtml }} />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

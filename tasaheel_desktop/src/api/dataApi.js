@@ -68,7 +68,7 @@ const withUserContext = (payload = {}) => {
     ...payload,
     created_by_user_id: u.id ?? null,
     created_by_username: u.username ?? null,
-    branch: u.branch ?? null,
+    branch: u.branch === 'both' ? null : (u.branch ?? null),
   }
 }
 
@@ -1222,12 +1222,14 @@ export const upsertFinanceRequest = async (payload) => {
   }
 }
 
-export const getFinanceSummary = async (branchFilter = null) => {
+export const getFinanceSummary = async (branchFilter = null, skipSync = false) => {
   if (isElectron() && !(await useApiForData())) {
     return await window.electronAPI.dbGetFinanceSummary(branchFilter)
   }
   try {
-    const { data } = await api().get('/api/core/finance/dashboard/summary/', { params: { branch: branchFilter || '' } })
+    const params = { branch: branchFilter || '' }
+    if (skipSync) params.skip_sync = '1'
+    const { data } = await api().get('/api/core/finance/dashboard/summary/', { params })
     return data || { total_requests: 0, total_price: 0, total_paid: 0, total_remaining: 0, total_expenses: 0, total_client_money_remaining_with_us: 0 }
   } catch (err) {
     return { total_requests: 0, total_price: 0, total_paid: 0, total_remaining: 0, total_expenses: 0, total_client_money_remaining_with_us: 0 }
@@ -1262,12 +1264,14 @@ export const getFinanceExpensesTotalInPeriod = async (dateFrom, dateTo, branchFi
   }
 }
 
-export const getFinanceRequests = async (search = '', moduleKey = '', status = '', branchFilter = null) => {
+export const getFinanceRequests = async (search = '', moduleKey = '', status = '', branchFilter = null, skipSync = false) => {
   if (isElectron() && !(await useApiForData())) {
     return await window.electronAPI.dbGetFinanceRequests(search, moduleKey, status, branchFilter)
   }
   try {
-    const { data } = await api().get('/api/core/finance/requests/', { params: { search, module_key: moduleKey, status, branch: branchFilter || '' } })
+    const params = { search, module_key: moduleKey, status, branch: branchFilter || '' }
+    if (skipSync) params.skip_sync = '1'
+    const { data } = await api().get('/api/core/finance/requests/', { params })
     return data || []
   } catch (err) {
     return []
@@ -1360,6 +1364,18 @@ export const updateFinanceExpense = async (expenseId, payload) => {
   }
 }
 
+export const clearFinanceRequests = async () => {
+  if (isElectron() && !(await useApiForData()) && window.electronAPI?.dbClearFinanceRequests) {
+    return await window.electronAPI.dbClearFinanceRequests()
+  }
+  try {
+    const { data } = await api().post('/api/core/finance/requests/clear/')
+    return data || { success: true }
+  } catch (err) {
+    return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
+  }
+}
+
 export const deleteTreasuryTransaction = async (txId) => {
   if (isElectron() && !(await useApiForData())) {
     return await window.electronAPI?.dbDeleteTreasuryTransaction?.(txId) ?? { success: false, error: 'غير متاح' }
@@ -1379,6 +1395,25 @@ export const updateTreasuryTransaction = async (txId, payload) => {
   try {
     await api().patch(`/api/core/treasury/transactions/${txId}/`, payload)
     return { success: true }
+  } catch (err) {
+    return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
+  }
+}
+
+export const clearTreasuryTransactions = async () => {
+  if (isElectron() && !(await useApiForData())) {
+    // In local Electron mode, pending treasury requests are kept in localStorage.
+    try {
+      localStorage.removeItem('pending_treasury_deposits')
+      localStorage.removeItem('pending_treasury_withdrawals')
+    } catch (_) {}
+    if (window.electronAPI?.dbClearTreasuryTransactions) {
+      return await window.electronAPI.dbClearTreasuryTransactions()
+    }
+  }
+  try {
+    const { data } = await api().post('/api/core/treasury/transactions/clear/')
+    return data || { success: true }
   } catch (err) {
     return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
   }

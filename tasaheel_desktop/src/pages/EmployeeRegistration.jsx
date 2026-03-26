@@ -42,6 +42,10 @@ const EmployeeRegistration = () => {
 
   const [apiMode, setApiMode] = useState(!window.electronAPI)
 
+  const normalizeBranchForApi = (branch) => {
+    return branch ?? ''
+  }
+
   useEffect(() => {
     const check = async () => {
       if (window.electronAPI) {
@@ -97,7 +101,7 @@ const EmployeeRegistration = () => {
         password: formData.password,
         password_confirm: formData.password_confirm,
         role: 'Employee',
-        branch: formData.branch,
+        branch: (window.electronAPI && !apiMode) ? formData.branch : normalizeBranchForApi(formData.branch),
         is_active: formData.is_active,
         permissions: formData.permissions,
       }
@@ -135,7 +139,7 @@ const EmployeeRegistration = () => {
     try {
       const payload = {
         username: editModal.username,
-        branch: editModal.branch,
+        branch: (window.electronAPI && !apiMode) ? editModal.branch : normalizeBranchForApi(editModal.branch),
         is_active: editModal.is_active,
         permissions: editModal.permissions,
       }
@@ -218,7 +222,7 @@ const EmployeeRegistration = () => {
     setError('')
     setLoading(true)
     try {
-      const { data } = await api().post('/api/manager/profile/', managerForm)
+      const { data } = await api().post('/api/manager/profile/', { ...managerForm, branch: normalizeBranchForApi(managerForm.branch) })
       setSuccess('تم تحديث بيانات المدير بنجاح')
       setManagerModal(false)
       setManagerForm({ old_password: '', new_username: '', new_password: '', password_confirm: '', branch: '', max_devices: '' })
@@ -292,7 +296,8 @@ const EmployeeRegistration = () => {
                 <label className="block text-sm font-medium text-slate-300 mb-2">الفرع</label>
                 <select value={formData.branch} onChange={e => setFormData(p => ({ ...p, branch: e.target.value }))} required className="w-full px-4 py-3 bg-slate-800/50 border border-slate-600/50 rounded-xl text-white focus:outline-none focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/30">
                   <option value="tagamoa">فرع التجمع</option>
-                  <option value="faisal">فرع الهرم</option>
+                  <option value="giza">فرع الجيزة</option>
+                  <option value="both">الفرعين (الجيزة + التجمع)</option>
                 </select>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -339,7 +344,7 @@ const EmployeeRegistration = () => {
                           <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-500/30 to-blue-600/30 flex items-center justify-center text-cyan-300 font-bold">{emp.username.charAt(0)}</div>
                           <div>
                             <h3 className="font-semibold text-white">{emp.username}</h3>
-                            <p className="text-sm text-slate-400">{emp.role === 'Admin' ? 'مدير' : 'موظف'} {emp.branch ? `• ${emp.branch === 'tagamoa' ? 'فرع التجمع' : emp.branch === 'faisal' ? 'فرع الهرم' : emp.branch}` : ''}</p>
+                            <p className="text-sm text-slate-400">{emp.role === 'Admin' ? 'مدير' : 'موظف'} {emp.branch ? `• ${emp.branch === 'tagamoa' ? 'فرع التجمع' : emp.branch === 'giza' ? 'فرع الجيزة' : emp.branch === 'both' ? 'فرع التجمع + الجيزة' : emp.branch}` : ''}</p>
                           </div>
                         </div>
                         {Array.isArray(emp.permissions) && emp.permissions.length > 0 && (
@@ -380,7 +385,8 @@ const EmployeeRegistration = () => {
                 <select value={editModal.branch || ''} onChange={e => setEditModal(p => ({ ...p, branch: e.target.value || null }))} className="w-full px-4 py-2.5 bg-slate-800/50 border border-slate-600/50 rounded-xl text-white focus:outline-none focus:border-cyan-500">
                   <option value="">-- اختر الفرع --</option>
                   <option value="tagamoa">فرع التجمع</option>
-                  <option value="faisal">فرع الهرم</option>
+                  <option value="giza">فرع الجيزة</option>
+                  <option value="both">الفرعين (الجيزة + التجمع)</option>
                 </select>
               </div>
               <div>
@@ -476,7 +482,8 @@ const EmployeeRegistration = () => {
                 <select value={managerForm.branch || ''} onChange={e => setManagerForm(p => ({ ...p, branch: e.target.value || '' }))} className="w-full px-4 py-2.5 bg-slate-800/50 border border-slate-600/50 rounded-xl text-white focus:outline-none focus:border-cyan-500">
                   <option value="">بدون فرع</option>
                   <option value="tagamoa">فرع التجمع</option>
-                  <option value="faisal">فرع الهرم</option>
+                  <option value="giza">فرع الجيزة</option>
+                  <option value="both">الفرعين (الجيزة + التجمع)</option>
                 </select>
               </div>
               <div>

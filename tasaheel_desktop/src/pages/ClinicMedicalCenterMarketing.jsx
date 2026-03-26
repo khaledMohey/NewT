@@ -22,6 +22,7 @@ const initialClientData = {
   notes: '',
   registration_date: '',
   is_done: false,
+  offer_category: '',
 }
 
 const initialMarketingData = {
@@ -385,6 +386,20 @@ export default function ClinicMedicalCenterMarketing() {
                     <Input label="المساحة" name="area" value={marketingData.area} onChange={handleMarketingChange} placeholder="متر مربع" />
                     <Input label="عدد الغرف" name="rooms_count" value={marketingData.rooms_count} onChange={handleMarketingChange} type="number" min="0" />
                     <Input label="المبلغ المطلوب" name="requested_amount" value={marketingData.requested_amount} onChange={handleMarketingChange} type="number" min="0" placeholder="رقم العميل — لا يظهر في الماليات" />
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">الفئة</label>
+                      <select
+                        name="offer_category"
+                        value={clientData.offer_category || ''}
+                        onChange={handleClientChange}
+                        className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white focus:outline-none focus:border-cyan-500"
+                      >
+                        <option value="">— اختر —</option>
+                        <option value="A">A</option>
+                        <option value="B">B</option>
+                        <option value="C">C</option>
+                      </select>
+                    </div>
                     <Input label="تاريخ تسجيل الطلب" name="registration_date" type="date" value={clientData.registration_date || (!selectedRecord?.id ? new Date().toISOString().split('T')[0] : '')} onChange={handleClientChange} />
                     <div className="md:col-span-2">
                       <label className="block text-sm font-medium text-slate-400 mb-1">الملاحظات</label>

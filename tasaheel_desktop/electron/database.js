@@ -3347,6 +3347,15 @@ class Database {
     return { success: true }
   }
 
+  async clearTreasuryTransactions() {
+    if (!this.sqlite) return { success: false, error: 'غير متاح' }
+    this._sqlRun('DELETE FROM treasury_transactions')
+    // Remove queued sync operations for treasury so sync won't repopulate old data
+    this._sqlRun("DELETE FROM sync_queue WHERE tbl='treasury_transactions'")
+    this._saveSqlite()
+    return { success: true }
+  }
+
   async updateTreasuryTransaction(txId, payload = {}) {
     if (!this.sqlite) return { success: false, error: 'غير متاح' }
     const tx = this._sqlGet('SELECT * FROM treasury_transactions WHERE id = ?', [txId])
@@ -3366,6 +3375,17 @@ class Database {
     const now = new Date().toISOString()
     this._sqlRun('UPDATE treasury_transactions SET amount=?, transaction_type=?, category=?, notes=?, transaction_date=?, payment_method=?, updated_at=? WHERE id=?',
       [amount, finalType, category, notes, transactionDate, pm, now, txId])
+    return { success: true }
+  }
+
+  async clearFinanceRequests() {
+    if (!this.sqlite) return { success: false, error: 'غير متاح' }
+    this._sqlRun('DELETE FROM finance_request_index')
+    this._sqlRun('DELETE FROM finance_payment_transactions')
+    this._sqlRun('DELETE FROM finance_expense_transactions')
+    // Finance sync queue uses finance_request_index as the trigger table.
+    this._sqlRun("DELETE FROM sync_queue WHERE tbl='finance_request_index'")
+    this._saveSqlite()
     return { success: true }
   }
 }

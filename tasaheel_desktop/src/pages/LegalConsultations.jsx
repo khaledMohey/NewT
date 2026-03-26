@@ -203,6 +203,8 @@ const initialCompanyFormationData = {
   fulfillment_share_percentage_images: [],
 }
 
+const FULFILLMENT_ORDER_STORAGE_KEY = 'tasaheel.legalConsultations.fulfillmentOrder.v1'
+
 const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
   const [selectedOption, setSelectedOption] = useState(null)
   const [savedRecords, setSavedRecords] = useState([])
@@ -221,6 +223,45 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [sortOrder, setSortOrder] = useState('newest_first') // newest_first | oldest_first
+  const [fulfillmentOrderMap, setFulfillmentOrderMap] = useState(() => {
+    try {
+      const raw = localStorage.getItem(FULFILLMENT_ORDER_STORAGE_KEY)
+      const parsed = raw ? JSON.parse(raw) : {}
+      return parsed && typeof parsed === 'object' ? parsed : {}
+    } catch {
+      return {}
+    }
+  })
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(FULFILLMENT_ORDER_STORAGE_KEY, JSON.stringify(fulfillmentOrderMap || {}))
+    } catch {
+      // ignore localStorage failures
+    }
+  }, [fulfillmentOrderMap])
+
+  const getOrderedFulfillmentItems = (sectionKey, items) => {
+    const list = Array.isArray(items) ? items : []
+    const savedOrder = Array.isArray(fulfillmentOrderMap?.[sectionKey]) ? fulfillmentOrderMap[sectionKey] : []
+    if (!savedOrder.length) return list
+    const rank = new Map(savedOrder.map((k, i) => [k, i]))
+    return [...list].sort((a, b) => {
+      const ai = rank.has(a.key) ? rank.get(a.key) : Number.MAX_SAFE_INTEGER
+      const bi = rank.has(b.key) ? rank.get(b.key) : Number.MAX_SAFE_INTEGER
+      if (ai !== bi) return ai - bi
+      return list.findIndex((x) => x.key === a.key) - list.findIndex((x) => x.key === b.key)
+    })
+  }
+
+  const moveFulfillmentItem = (sectionKey, orderedItems, fromIndex, toIndex) => {
+    if (!Array.isArray(orderedItems)) return
+    if (toIndex < 0 || toIndex >= orderedItems.length || fromIndex === toIndex) return
+    const next = [...orderedItems]
+    const [moved] = next.splice(fromIndex, 1)
+    next.splice(toIndex, 0, moved)
+    setFulfillmentOrderMap((prev) => ({ ...(prev || {}), [sectionKey]: next.map((x) => x.key) }))
+  }
 
   const sortedRecords = useMemo(() => {
     let list = savedRecords
@@ -524,13 +565,13 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
 
         <div className="space-y-4 border-t border-slate-600/50 pt-6">
           <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">استيفاء</h3>
-          {[
+          {getOrderedFulfillmentItems('company_formation', [
             { key: 'fulfillment_partner_ids', label: 'صور بطائق الشركاء', imagesKey: 'fulfillment_partner_ids_images' },
             { key: 'fulfillment_formation_power', label: 'توكيل تأسيس من جميع الشركاء', imagesKey: 'fulfillment_formation_power_images' },
             { key: 'fulfillment_rent_ownership', label: 'عقد ايجار او تمليك(سند ملكية)', imagesKey: 'fulfillment_rent_ownership_images' },
             { key: 'fulfillment_powers', label: 'الإختصاصات لجميع الشركاء أم مدير واحد فقط', imagesKey: 'fulfillment_powers_images' },
             { key: 'fulfillment_share_percentage', label: 'نسبة الحصص لكل شريك', imagesKey: 'fulfillment_share_percentage_images' },
-          ].map(({ key, label, imagesKey }) => {
+          ]).map(({ key, label, imagesKey }, idx, arr) => {
             const images = Array.isArray(companyFormationData[imagesKey]) ? companyFormationData[imagesKey] : []
             return (
               <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
@@ -538,6 +579,20 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
                   <input name={key} type="checkbox" checked={!!companyFormationData[key]} onChange={handleCompanyFormationChange} className="rounded accent-cyan-500" />
                   <span className="text-slate-300 text-sm">{label}</span>
                 </label>
+                <div className="shrink-0 min-w-[180px]">
+                  <label className="block text-[11px] text-slate-400 mb-1">تاريخ الحصول على المستند</label>
+                  <input
+                    name={`${key}_document_date`}
+                    type="date"
+                    value={companyFormationData[`${key}_document_date`] || ''}
+                    onChange={handleCompanyFormationChange}
+                    className="w-full px-2 py-1 rounded bg-slate-700/50 border border-slate-600/50 text-white text-xs"
+                  />
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button type="button" onClick={() => moveFulfillmentItem('company_formation', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
+                  <button type="button" onClick={() => moveFulfillmentItem('company_formation', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
+                </div>
                 <div className="flex-1 min-w-[200px]">
                   <input
                     type="file"

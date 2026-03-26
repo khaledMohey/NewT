@@ -28,7 +28,7 @@ def customer_list(request):
     limit = min(max(int(limitParam or 150), 1), 100000)
     offset = max(0, int(request.query_params.get('offset', 0) or 0))
     qs = Customer.objects.all().order_by('-created_at')
-    if branch and branch in ('tagamoa', 'faisal'):
+    if branch and branch in ('tagamoa', 'giza'):
         qs = qs.filter(branch=branch)
     if search:
         if by_name:
@@ -53,7 +53,7 @@ def customer_list(request):
 
 def _branch_from_data(data):
     b = (data.get('branch') or '').strip() or None
-    return b if b in ('tagamoa', 'faisal') else None
+    return b if b in ('tagamoa', 'giza') else None
 
 def _user_context_from_data(data):
     return {
@@ -163,7 +163,7 @@ def establishment_list(request):
     by_name = request.query_params.get('byName', 'false').lower() == 'true'
     branch = request.query_params.get('branch', '').strip() or None
     qs = Establishment.objects.all().order_by('-created_at')
-    if branch and branch in ('tagamoa', 'faisal'):
+    if branch and branch in ('tagamoa', 'giza'):
         qs = qs.filter(branch=branch)
     if search:
         if by_name:
@@ -323,7 +323,7 @@ def pharmacy_license_list(request):
     branch = request.query_params.get('branch', '').strip() or None
     license_type = request.query_params.get('license_type', '').strip() or None
     qs = PharmacyLicense.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'faisal'):
+    if branch and branch in ('tagamoa', 'giza'):
         qs = qs.filter(branch=branch)
     if license_type:
         qs = qs.filter(license_type=license_type)
@@ -467,11 +467,38 @@ def alerts_due(request):
 
     try:
         def _branch_filter(qs):
-            if branch and branch in ('tagamoa', 'faisal'):
+            if branch and branch in ('tagamoa', 'giza'):
                 return qs.filter(branch=branch)
             return qs
 
         # 1. Pharmacy Licenses
+        issue_fulfillment_keys = {
+            'صيدلية عامة': [
+                'fulfillment_electricity',
+                'fulfillment_water',
+                'fulfillment_possession_document',
+                'fulfillment_district_reply',
+                'fulfillment_central_certificates',
+                'fulfillment_sub_syndicate_approval',
+                'fulfillment_general_syndicate_registration',
+                'fulfillment_engineering_drawing',
+            ],
+            'محل خزن تابع صيدلية': [
+                'fulfillment_electricity',
+                'fulfillment_possession_document',
+                'fulfillment_district_reply',
+                'fulfillment_engineering_drawing',
+            ],
+        }
+        issue_prefix_by_type = {
+            'صيدلية خاصة بمستشفى': 'pharmacy_in_hospital_fulfillment_',
+            'مخازن': 'warehouse_fulfillment_',
+            'ملحق تابع مخزن ادوية': 'warehouse_fulfillment_',
+            'مستشفى': 'hospital_fulfillment_',
+            'عيادة خاصة': 'clinic_fulfillment_',
+            'عيادة تخصصية': 'specialist_clinic_fulfillment_',
+            'مركز طبي متخصص': 'specialist_clinic_fulfillment_',
+        }
         for lic in _branch_filter(PharmacyLicense.objects.all()):
             if ('pharmacy_licenses', lic.id) in dismissed:
                 continue
@@ -488,6 +515,56 @@ def alerts_due(request):
                 'location_data': lic.location_data, 'branch': getattr(lic, 'branch', None),
                 'created_at': lic.created_at, 'updated_at': lic.updated_at,
             })
+
+            # تنبيه صدور الرخصة: بعد أسبوع من اكتمال استيفاء أنواع التراخيص المحددة
+            try:
+                ld = json.loads(lic.location_data) if lic.location_data else {}
+            except Exception:
+                ld = {}
+            is_complete = False
+            keys = issue_fulfillment_keys.get(lic.license_type or '')
+            if keys and isinstance(ld, dict):
+                is_complete = all(bool(ld.get(k)) and bool(str(ld.get(f'{k}_image') or '').strip()) for k in keys)
+            else:
+                prefix = issue_prefix_by_type.get(lic.license_type or '')
+                if prefix and isinstance(ld, dict):
+                    bool_keys = [k for k, v in ld.items() if k.startswith(prefix) and isinstance(v, bool)]
+                    if bool_keys:
+                        is_complete = all(
+                            bool(ld.get(k)) and (
+                                bool(str(ld.get(f'{k}_image') or '').strip()) or
+                                (isinstance(ld.get(f'{k}_images'), list) and len(ld.get(f'{k}_images')) > 0)
+                            )
+                            for k in bool_keys
+                        )
+
+            started_at = _parse_date_safe(ld.get('license_issue_followup_started_at'))
+            issued_done = bool(ld.get('license_issued_done'))
+            if is_complete and started_at and not issued_done:
+                due_issue_date = started_at + timedelta(days=7)
+                if today <= due_issue_date <= end_date:
+                    out['pharmacy_licenses'].append({
+                        'id': f'{lic.id}__license_issue',
+                        'record_id': lic.id,
+                        'alert_kind': 'license_issue',
+                        'establishment_id': lic.establishment_id,
+                        'license_type': lic.license_type,
+                        'client_name': lic.client_name or '',
+                        'client_address': lic.client_address or '',
+                        'client_national_id': lic.client_national_id or '',
+                        'client_mobile': lic.client_mobile or '',
+                        'client_email': lic.client_email or '',
+                        'client_job': lic.client_job or '',
+                        'client_role': lic.client_role or '',
+                        'service_value': float(lic.service_value or 0),
+                        'amount_paid': float(lic.amount_paid or 0),
+                        'proposed_end_date': due_issue_date.isoformat(),
+                        'location_data': lic.location_data,
+                        'branch': getattr(lic, 'branch', None),
+                        'created_at': lic.created_at,
+                        'updated_at': lic.updated_at,
+                        'sub_label': 'تنبيه صدور الرخصة',
+                    })
         out['pharmacy_licenses'].sort(key=lambda x: x['proposed_end_date'] or '')
 
         # 2. Marketing Orders
@@ -678,7 +755,7 @@ def alerts_dismiss(request):
 def manager_registration_pharmacy_list(request):
     branch = request.query_params.get('branch', '').strip() or None
     qs = ManagerRegistrationPharmacy.objects.all().order_by('-created_at')
-    if branch and branch in ('tagamoa', 'faisal'):
+    if branch and branch in ('tagamoa', 'giza'):
         qs = qs.filter(branch=branch)
     out = []
     for rec in qs:
@@ -752,7 +829,7 @@ def marketing_orders_list(request):
     search = request.query_params.get('search', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = MarketingOrder.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'faisal'):
+    if branch and branch in ('tagamoa', 'giza'):
         qs = qs.filter(branch=branch)
     if search:
         search_escaped = _search_escape_ascii(search)
@@ -855,7 +932,7 @@ def certificates_list(request):
     search = request.query_params.get('search', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = Certificate.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'faisal'):
+    if branch and branch in ('tagamoa', 'giza'):
         qs = qs.filter(branch=branch)
     if search:
         qs = qs.filter(Q(client_data__icontains=search) | Q(establishment_data__icontains=search) | Q(form_data__icontains=search) | Q(certificate_type__icontains=search))
@@ -948,7 +1025,7 @@ def legal_consultations_list(request):
     search = request.query_params.get('search', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = LegalConsultation.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'faisal'):
+    if branch and branch in ('tagamoa', 'giza'):
         qs = qs.filter(branch=branch)
     if search:
         qs = qs.filter(Q(client_data__icontains=search) | Q(establishment_data__icontains=search) | Q(form_data__icontains=search) | Q(consultation_type__icontains=search))
@@ -1048,7 +1125,7 @@ def pharmacy_marketing_sale_list(request):
     search = request.query_params.get('search', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = PharmacyMarketingSale.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'faisal'):
+    if branch and branch in ('tagamoa', 'giza'):
         qs = qs.filter(branch=branch)
     if search:
         # Match both raw UTF-8 and ASCII-escaped (legacy) encoding
@@ -1160,7 +1237,7 @@ def preliminary_inspection_list(request):
     search = request.query_params.get('search', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = PreliminaryInspectionSale.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'faisal'):
+    if branch and branch in ('tagamoa', 'giza'):
         qs = qs.filter(branch=branch)
     if search:
         search_escaped = _search_escape_ascii(search)
@@ -1250,7 +1327,7 @@ def licensed_warehouse_marketing_list(request):
     search = request.query_params.get('search', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = LicensedWarehouseMarketing.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'faisal'):
+    if branch and branch in ('tagamoa', 'giza'):
         qs = qs.filter(branch=branch)
     if search:
         search_escaped = _search_escape_ascii(search)
@@ -1349,7 +1426,7 @@ def place_warehouse_marketing_list(request):
     search = request.query_params.get('search', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = PlaceWarehouseMarketing.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'faisal'):
+    if branch and branch in ('tagamoa', 'giza'):
         qs = qs.filter(branch=branch)
     if search:
         search_escaped = _search_escape_ascii(search)
@@ -1438,7 +1515,7 @@ def clinic_medical_center_marketing_list(request):
     search = request.query_params.get('search', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = ClinicMedicalCenterMarketing.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'faisal'):
+    if branch and branch in ('tagamoa', 'giza'):
         qs = qs.filter(branch=branch)
     if search:
         search_escaped = _search_escape_ascii(search)
@@ -1527,7 +1604,7 @@ def pharmacist_registration_list(request):
     search = request.query_params.get('search', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = PharmacistRegistration.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'faisal'):
+    if branch and branch in ('tagamoa', 'giza'):
         qs = qs.filter(branch=branch)
     if search:
         search_escaped = _search_escape_ascii(search)
@@ -1619,7 +1696,7 @@ def engineering_drawing_request_list(request):
     search = request.query_params.get('search', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = EngineeringDrawingRequest.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'faisal'):
+    if branch and branch in ('tagamoa', 'giza'):
         qs = qs.filter(branch=branch)
     if search:
         search_escaped = _search_escape_ascii(search)
@@ -1710,7 +1787,7 @@ def facility_search_request_list(request):
     search_type = request.query_params.get('search_type', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = FacilitySearchRequest.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'faisal'):
+    if branch and branch in ('tagamoa', 'giza'):
         qs = qs.filter(branch=branch)
     if search_type:
         qs = qs.filter(search_type=search_type)
@@ -2865,11 +2942,32 @@ def treasury_transactions(request):
         return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
 
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def treasury_clear_transactions(request):
+    """
+    Delete ALL treasury transactions + pending treasury requests.
+    Used for testing to reset the finances page.
+    """
+    try:
+        deleted_t, _ = TreasuryTransaction.objects.all().delete()
+        deleted_pending, _ = PendingTreasuryRequest.objects.all().delete()
+        return Response({
+            'success': True,
+            'deleted_counts': {
+                'treasury_transactions': deleted_t,
+                'pending_treasury_requests': deleted_pending,
+            },
+        })
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
 # ============ Pending Treasury Requests (إيداع/سحب معلق - تظهر لكل الأجهزة) ============
 
 def _pending_treasury_qs(branch_filter):
     qs = PendingTreasuryRequest.objects.all()
-    if branch_filter and branch_filter in ('tagamoa', 'faisal'):
+    if branch_filter and branch_filter in ('tagamoa', 'giza'):
         qs = qs.filter(branch=branch_filter)
     return qs
 
@@ -3256,7 +3354,9 @@ def _update_source_paid_amount(module_key, request_id, paid_amount):
 @permission_classes([IsAuthenticated])
 def finance_requests(request):
     try:
-        _sync_finance_index()
+        skip_sync = (request.query_params.get('skip_sync', '') or '').strip().lower() in ('1', 'true', 'yes')
+        if not skip_sync:
+            _sync_finance_index()
         search = request.query_params.get('search', '').strip()
         module_key = request.query_params.get('module_key', '').strip()
         status_filter = request.query_params.get('status', '').strip()
@@ -3273,6 +3373,73 @@ def finance_requests(request):
         return Response([_finance_idx_to_dict(r) for r in qs])
     except Exception:
         return Response([])
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def finance_clear_requests(request):
+    """
+    Delete ALL finance request index + related payment/expense transactions.
+    Used for testing to reset the finances page.
+    """
+    try:
+        deleted_idx, _ = FinanceRequestIndex.objects.all().delete()
+        deleted_pay, _ = FinancePaymentTransaction.objects.all().delete()
+        deleted_exp, _ = FinanceExpenseTransaction.objects.all().delete()
+        return Response({
+            'success': True,
+            'deleted_counts': {
+                'finance_request_index': deleted_idx,
+                'finance_payment_transactions': deleted_pay,
+                'finance_expense_transactions': deleted_exp,
+            },
+        })
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def admin_clear_all_requests(request):
+    """
+    DANGEROUS: Delete ALL requests across all modules (but keep Customers + Establishments).
+    Also clears central finance index + related finance payment/expense transactions.
+    Intended for test environments / resetting the system for clean testing.
+    """
+    # basic guard: allow only staff/superuser when available
+    try:
+        u = getattr(request, 'user', None)
+        is_staff = bool(getattr(u, 'is_staff', False))
+        is_super = bool(getattr(u, 'is_superuser', False))
+        if (hasattr(u, 'is_staff') or hasattr(u, 'is_superuser')) and not (is_staff or is_super):
+            return Response({'success': False, 'error': 'غير مصرح'}, status=status.HTTP_403_FORBIDDEN)
+    except Exception:
+        pass
+
+    try:
+        # Core requests across pages (DO NOT delete customers/establishments)
+        PharmacyLicense.objects.all().delete()
+        PharmacyMarketingSale.objects.all().delete()
+        PreliminaryInspectionSale.objects.all().delete()
+        LicensedWarehouseMarketing.objects.all().delete()
+        PlaceWarehouseMarketing.objects.all().delete()
+        ClinicMedicalCenterMarketing.objects.all().delete()
+        PharmacistRegistration.objects.all().delete()
+        EngineeringDrawingRequest.objects.all().delete()
+        FacilitySearchRequest.objects.all().delete()
+        MarketingOrder.objects.all().delete()
+        Certificate.objects.all().delete()
+        LegalConsultation.objects.all().delete()
+        ManagerRegistrationPharmacy.objects.all().delete()
+
+        # Finance artifacts tied to requests
+        FinanceRequestIndex.objects.all().delete()
+        FinancePaymentTransaction.objects.all().delete()
+        FinanceExpenseTransaction.objects.all().delete()
+
+        return Response({'success': True})
+    except Exception as e:
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 @api_view(['POST'])
@@ -3565,7 +3732,9 @@ def finance_dashboard_summary(request):
         'total_client_money_remaining_with_us': 0,
     }
     try:
-        _sync_finance_index()
+        skip_sync = (request.query_params.get('skip_sync', '') or '').strip().lower() in ('1', 'true', 'yes')
+        if not skip_sync:
+            _sync_finance_index()
         branch = request.query_params.get('branch', '').strip() or None
         qs = FinanceRequestIndex.objects.all().exclude(module_key='customers')
         exp_qs = FinanceExpenseTransaction.objects.all()

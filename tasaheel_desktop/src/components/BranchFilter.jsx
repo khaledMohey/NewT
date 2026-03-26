@@ -1,10 +1,10 @@
 /**
- * فلتر الفرع - يعرض قائمة منسدلة لاختيار الفرع (التجمع / فيصل / الكل)
+ * فلتر الفرع - يعرض قائمة منسدلة لاختيار الفرع (التجمع / الجيزة / الكل)
  */
 const BRANCH_OPTIONS = [
   { value: '', label: 'الكل' },
   { value: 'tagamoa', label: 'فرع التجمع' },
-  { value: 'faisal', label: 'فرع فيصل' },
+  { value: 'giza', label: 'فرع الجيزة' },
 ]
 
 const BranchFilter = ({ value, onChange, className = '', inline }) => {

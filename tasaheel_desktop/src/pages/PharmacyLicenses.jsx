@@ -32,12 +32,103 @@ const FULFILLMENT_DEADLINES_PHARMACY_STORAGE = FULFILLMENT_DEADLINES.filter((f) 
   f.key !== 'fulfillment_general_syndicate_registration'
 )
 
+const LICENSE_ISSUE_ELIGIBLE_TYPES = new Set([
+  'صيدلية عامة',
+  'محل خزن تابع صيدلية',
+  'ملحق تابع مخزن ادوية',
+  'صيدلية خاصة بمستشفى',
+  'مخازن',
+  'عيادة خاصة',
+  'عيادة تخصصية',
+  'مركز طبي متخصص',
+  'مستشفى',
+])
+const LICENSE_ISSUE_WAIT_DAYS = 7
+const LICENSE_ISSUE_START_KEY = 'license_issue_followup_started_at'
+const LICENSE_ISSUED_DONE_KEY = 'license_issued_done'
+const LICENSE_ISSUED_DONE_AT_KEY = 'license_issued_done_at'
+const FULFILLMENT_ORDER_STORAGE_KEY = 'tasaheel.pharmacyLicenses.fulfillmentOrder.v1'
+
+const normalizeLocationData = (value) => {
+  if (!value) return {}
+  if (typeof value === 'object') return value
+  if (typeof value === 'string') {
+    try { return JSON.parse(value || '{}') } catch { return {} }
+  }
+  return {}
+}
+
+const toDateOnly = (d) => {
+  const dt = d instanceof Date ? d : new Date(d)
+  if (Number.isNaN(dt.getTime())) return ''
+  return dt.toISOString().slice(0, 10)
+}
+
+const getFulfillmentDeadlinesForType = (licenseType) => {
+  if (licenseType === 'صيدلية عامة') return FULFILLMENT_DEADLINES
+  if (licenseType === 'محل خزن تابع صيدلية') return FULFILLMENT_DEADLINES_PHARMACY_STORAGE
+  return []
+}
+
+const isLicenseFulfillmentFullyComplete = (licenseType, locationDataRaw) => {
+  const ld = normalizeLocationData(locationDataRaw)
+  const deadlines = getFulfillmentDeadlinesForType(licenseType)
+  if (deadlines.length) {
+    return deadlines.every(({ key }) => !!ld[key] && !!String(ld[`${key}_image`] || '').trim())
+  }
+
+  const prefixByType = {
+    'صيدلية خاصة بمستشفى': 'pharmacy_in_hospital_fulfillment_',
+    'مخازن': 'warehouse_fulfillment_',
+    'ملحق تابع مخزن ادوية': 'warehouse_fulfillment_',
+    'مستشفى': 'hospital_fulfillment_',
+    'عيادة خاصة': 'clinic_fulfillment_',
+    'عيادة تخصصية': 'specialist_clinic_fulfillment_',
+    'مركز طبي متخصص': 'specialist_clinic_fulfillment_',
+  }
+  const prefix = prefixByType[licenseType]
+  if (!prefix) return false
+  const keys = Object.keys(ld).filter((k) => k.startsWith(prefix) && typeof ld[k] === 'boolean')
+  if (!keys.length) return false
+  return keys.every((k) => {
+    if (!ld[k]) return false
+    const singleImage = String(ld[`${k}_image`] || '').trim()
+    const multiImages = ld[`${k}_images`]
+    if (singleImage) return true
+    if (Array.isArray(multiImages) && multiImages.length > 0) return true
+    return false
+  })
+}
+
+const getLicenseIssueAlertForRecord = (record) => {
+  if (!record) return null
+  const lt = record.license_type || ''
+  if (!LICENSE_ISSUE_ELIGIBLE_TYPES.has(lt)) return null
+  const ld = normalizeLocationData(record.location_data)
+  const completedAt = String(ld[LICENSE_ISSUE_START_KEY] || '').trim()
+  if (!completedAt) return null
+  if (ld[LICENSE_ISSUED_DONE_KEY]) return null
+  const start = new Date(completedAt.replace(/-/g, '/'))
+  if (Number.isNaN(start.getTime())) return null
+  const due = new Date(start)
+  due.setDate(due.getDate() + LICENSE_ISSUE_WAIT_DAYS)
+  due.setHours(0, 0, 0, 0)
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  if (today < due) return null
+  return {
+    kind: 'license_issue',
+    label: 'صدور الرخصة',
+    dueDate: toDateOnly(due),
+  }
+}
+
 const getAlertsForRecord = (record) => {
   if (!record) return []
   const lt = record.license_type
   const deadlines = lt === 'صيدلية عامة' ? FULFILLMENT_DEADLINES : lt === 'محل خزن تابع صيدلية' ? FULFILLMENT_DEADLINES_PHARMACY_STORAGE : []
   if (!deadlines.length) return []
-  const ld = typeof record.location_data === 'object' ? record.location_data : (typeof record.location_data === 'string' ? (() => { try { return JSON.parse(record.location_data || '{}') } catch { return {} } })() : {})
+  const ld = normalizeLocationData(record.location_data)
   const firstDate = ld.first_inspection_date
   if (!firstDate) return []
   const inspDate = new Date(String(firstDate).replace(/-/g, '/'))
@@ -251,6 +342,9 @@ const initialLocationData = {
   request_status: '',
   // استيفاء
   envelope_send_date: '',
+  license_issue_followup_started_at: '',
+  license_issued_done: false,
+  license_issued_done_at: '',
   // استيفاء المخزن (كل بند: checkbox + صور متعددة)
   warehouse_fulfillment_possession_document: false,
   warehouse_fulfillment_possession_document_images: [],
@@ -455,13 +549,27 @@ const PharmacyLicenses = () => {
   const { showToast } = useToast()
   const location = useLocation()
   const [activeTab, setActiveTab] = useState('التراخيص')
+  const [fulfillmentOrderMap, setFulfillmentOrderMap] = useState(() => {
+    try {
+      const raw = localStorage.getItem(FULFILLMENT_ORDER_STORAGE_KEY)
+      return raw ? JSON.parse(raw) : {}
+    } catch {
+      return {}
+    }
+  })
 
   useEffect(() => {
     const tab = location.state?.openTab
-    if (tab && ['التراخيص', 'متابعة الطلبات', 'نقل الملكية', 'تعديل رسم هندسي', 'تجديد مدة سريان مخزن', 'استشارات قانونية'].includes(tab)) {
+    if (tab && ['التراخيص', 'حسابات عملاء التراخيص', 'نقل الملكية', 'تعديل رسم هندسي', 'تجديد مدة سريان مخزن', 'استشارات قانونية'].includes(tab)) {
       setActiveTab(tab)
     }
   }, [location.state?.openTab])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(FULFILLMENT_ORDER_STORAGE_KEY, JSON.stringify(fulfillmentOrderMap || {}))
+    } catch {}
+  }, [fulfillmentOrderMap])
   const [licenseTypes, setLicenseTypes] = useState(DEFAULT_LICENSE_TYPES)
   const [establishmentTypes, setEstablishmentTypes] = useState([])
   const [showAddType, setShowAddType] = useState(false)
@@ -478,7 +586,7 @@ const PharmacyLicenses = () => {
   const [treasuryWithdrawForm, setTreasuryWithdrawForm] = useState({ amount: '', category: '', payment_method: 'cash', notes: '' })
   const [treasurySubmitLoading, setTreasurySubmitLoading] = useState(false)
 
-  // العملاء وحساباتهم (finance requests in متابعة الطلبات)
+  // العملاء وحساباتهم (finance requests in حسابات عملاء التراخيص)
   const [financeRequestsList, setFinanceRequestsList] = useState([])
   const [financeRequestsLoading, setFinanceRequestsLoading] = useState(false)
   const [selectedFinanceRequest, setSelectedFinanceRequest] = useState(null)
@@ -911,6 +1019,24 @@ const PharmacyLicenses = () => {
     setShowAddType(formData.license_type === 'اخرى')
   }, [formData.license_type])
 
+  useEffect(() => {
+    if (activeTab !== 'التراخيص') return
+    if (!LICENSE_ISSUE_ELIGIBLE_TYPES.has(formData.license_type || '')) return
+    setLocationData((prev) => {
+      const complete = isLicenseFulfillmentFullyComplete(formData.license_type, prev)
+      const hasStart = !!String(prev?.[LICENSE_ISSUE_START_KEY] || '').trim()
+      const isDone = !!prev?.[LICENSE_ISSUED_DONE_KEY]
+      const today = toDateOnly(new Date())
+      if (complete && !hasStart) {
+        return { ...prev, [LICENSE_ISSUE_START_KEY]: today }
+      }
+      if (!complete && hasStart && !isDone) {
+        return { ...prev, [LICENSE_ISSUE_START_KEY]: '' }
+      }
+      return prev
+    })
+  }, [activeTab, formData.license_type, locationData])
+
   const refreshFollowUpRecords = async () => {
     try {
       const [pharmacyList, legalList] = await Promise.all([
@@ -929,6 +1055,32 @@ const PharmacyLicenses = () => {
       setFollowUpRecords(combined)
       setFollowUpPage(1)
     } catch { setFollowUpRecords([]) }
+  }
+
+  const handleMarkLicenseIssued = async (record, e) => {
+    e?.stopPropagation?.()
+    if (!record?.id) return
+    const ld = normalizeLocationData(record.location_data)
+    if (ld[LICENSE_ISSUED_DONE_KEY]) return
+    const payloadLocation = {
+      ...ld,
+      [LICENSE_ISSUED_DONE_KEY]: true,
+      [LICENSE_ISSUED_DONE_AT_KEY]: toDateOnly(new Date()),
+    }
+    try {
+      const res = await dataApi.updatePharmacyLicense(record.id, { location_data: JSON.stringify(payloadLocation) })
+      if (res?.success === false) {
+        showToast(res?.error || 'فشل تحديث حالة الصدور', 'error')
+        return
+      }
+      showToast('تم تأكيد صدور الرخصة', 'success')
+      await refreshFollowUpRecords()
+      if (selectedRecord?.id === record.id) {
+        setSelectedRecord((prev) => (prev ? { ...prev, location_data: payloadLocation } : prev))
+      }
+    } catch {
+      showToast('فشل تحديث حالة الصدور', 'error')
+    }
   }
 
   const loadFinanceRequestsList = async () => {
@@ -1153,7 +1305,7 @@ const PharmacyLicenses = () => {
         if (!cancelled && showLoading) setFollowUpFetching(false)
       }
     }
-    if (activeTab === 'متابعة الطلبات') {
+    if (activeTab === 'حسابات عملاء التراخيص') {
       load(true)
       loadFinanceRequestsList()
     }
@@ -1682,11 +1834,44 @@ const PharmacyLicenses = () => {
     }))
   }
 
-  const tabs = ['التراخيص', 'متابعة الطلبات', 'نقل الملكية', 'تعديل رسم هندسي', 'تجديد مدة سريان مخزن', 'استشارات قانونية']
+  const getOrderedFulfillmentItems = (sectionKey, items) => {
+    const list = Array.isArray(items) ? items : []
+    const order = Array.isArray(fulfillmentOrderMap?.[sectionKey]) ? fulfillmentOrderMap[sectionKey] : []
+    if (!order.length) return list
+    const map = new Map(list.map((it) => [it.key, it]))
+    const ordered = []
+    order.forEach((k) => {
+      const it = map.get(k)
+      if (it) {
+        ordered.push(it)
+        map.delete(k)
+      }
+    })
+    map.forEach((it) => ordered.push(it))
+    return ordered
+  }
+
+  const moveFulfillmentItem = (sectionKey, items, fromIndex, toIndex) => {
+    if (toIndex < 0 || toIndex >= items.length) return
+    const next = [...items]
+    const [moved] = next.splice(fromIndex, 1)
+    next.splice(toIndex, 0, moved)
+    setFulfillmentOrderMap((prev) => ({ ...(prev || {}), [sectionKey]: next.map((x) => x.key) }))
+  }
+
+  const tabs = ['التراخيص', 'حسابات عملاء التراخيص', 'نقل الملكية', 'تعديل رسم هندسي', 'تجديد مدة سريان مخزن', 'استشارات قانونية']
   const [followUpRecords, setFollowUpRecords] = useState([])
   const [followUpFetching, setFollowUpFetching] = useState(false)
   const [followUpLegalRecord, setFollowUpLegalRecord] = useState(null)
-  const followUpAlertsCount = useMemo(() => followUpRecords.filter((r) => r._followUpSource !== 'legal_consultation' && getAlertsForRecord(r).length > 0).length, [followUpRecords])
+  const followUpRecordsWithAlerts = useMemo(() => {
+    return (followUpRecords || []).filter((r) => {
+      if (r._followUpSource === 'legal_consultation') return false
+      const regular = getAlertsForRecord(r)
+      const issue = getLicenseIssueAlertForRecord(r)
+      return regular.length > 0 || !!issue
+    })
+  }, [followUpRecords])
+  const followUpAlertsCount = useMemo(() => followUpRecordsWithAlerts.length, [followUpRecordsWithAlerts])
   const followUpTotalPages = useMemo(() => Math.max(1, Math.ceil((followUpRecords || []).length / PAGE_SIZE)), [followUpRecords.length])
   const paginatedFollowUpRecords = useMemo(() => {
     const p = Math.min(Math.max(1, followUpPage), followUpTotalPages)
@@ -1728,7 +1913,7 @@ const PharmacyLicenses = () => {
               }`}
             >
               {tab}
-              {tab === 'متابعة الطلبات' && followUpAlertsCount > 0 && (
+              {tab === 'حسابات عملاء التراخيص' && followUpAlertsCount > 0 && (
                 <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] flex items-center justify-center rounded-full bg-rose-500 text-white text-xs font-bold px-1">
                   {followUpAlertsCount > 99 ? '99+' : followUpAlertsCount}
                 </span>
@@ -2185,7 +2370,7 @@ const PharmacyLicenses = () => {
                           <input name="envelope_send_date" type="date" value={locationData.envelope_send_date || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                         </div>
                         <div className="space-y-4 mt-4">
-                          {[
+                          {getOrderedFulfillmentItems('warehouse_or_annex', [
                             { key: 'warehouse_fulfillment_possession_document', label: 'سند الحيازة', imagesKey: 'warehouse_fulfillment_possession_document_images' },
                             { key: 'warehouse_fulfillment_electricity', label: 'ايصال كهرباء', imagesKey: 'warehouse_fulfillment_electricity_images' },
                             { key: 'warehouse_fulfillment_water', label: 'ايصال مياه', imagesKey: 'warehouse_fulfillment_water_images' },
@@ -2202,12 +2387,12 @@ const PharmacyLicenses = () => {
                             { key: 'warehouse_fulfillment_companies_tax_card', label: 'للشركات بطاقة ضريبية', imagesKey: 'warehouse_fulfillment_companies_tax_card_images' },
                             { key: 'warehouse_fulfillment_companies_commercial_registry', label: 'للشركات سجل تجاري', imagesKey: 'warehouse_fulfillment_companies_commercial_registry_images' },
                             { key: 'warehouse_fulfillment_companies_board_authorization', label: 'للشركات تفويض رئيس مجلس الادارة بصدور الرخصة بأسم المفوض', imagesKey: 'warehouse_fulfillment_companies_board_authorization_images' },
-                          ].filter((item) => {
+                          ]).filter((item) => {
                             if (formData.license_type === 'ملحق تابع مخزن ادوية') {
                               return item.key !== 'warehouse_fulfillment_water' && item.key !== 'warehouse_fulfillment_central_certificate'
                             }
                             return true
-                          }).map(({ key, label, imagesKey }) => {
+                          }).map(({ key, label, imagesKey }, idx, arr) => {
                             const images = Array.isArray(locationData[imagesKey]) ? locationData[imagesKey] : []
                             return (
                               <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
@@ -2215,6 +2400,20 @@ const PharmacyLicenses = () => {
                                   <input name={key} type="checkbox" checked={!!locationData[key]} onChange={handleLocationChange} className="rounded accent-cyan-500" />
                                   <span className="text-slate-300 text-sm">{label}</span>
                                 </label>
+                                <div className="shrink-0 min-w-[180px]">
+                                  <label className="block text-[11px] text-slate-400 mb-1">تاريخ الحصول على المستند</label>
+                                  <input
+                                    name={`${key}_document_date`}
+                                    type="date"
+                                    value={locationData[`${key}_document_date`] || ''}
+                                    onChange={handleLocationChange}
+                                    className="w-full px-2 py-1 rounded bg-slate-700/50 border border-slate-600/50 text-white text-xs"
+                                  />
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button type="button" onClick={() => moveFulfillmentItem('warehouse_or_annex', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
+                                  <button type="button" onClick={() => moveFulfillmentItem('warehouse_or_annex', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
+                                </div>
                                 <div className="flex-1 min-w-[200px]">
                                   <input
                                     type="file"
@@ -2465,7 +2664,7 @@ const PharmacyLicenses = () => {
                           <div className="border-t border-slate-600/50 pt-6 mt-6">
                             <h4 className="text-md font-medium text-cyan-200/90 mb-3">استيفاء صيدلية خاصة بمستشفى</h4>
                             <div className="space-y-4">
-                              {[
+                              {getOrderedFulfillmentItems('pharmacy_in_hospital', [
                                 { key: 'pharmacy_in_hospital_fulfillment_hospital_license', label: 'صورة رخصة المستشفي', imageKey: 'pharmacy_in_hospital_fulfillment_hospital_license_image' },
                                 { key: 'pharmacy_in_hospital_fulfillment_free_treatment_letter', label: 'خطاب من العلاج الحر', imageKey: 'pharmacy_in_hospital_fulfillment_free_treatment_letter_image' },
                                 { key: 'pharmacy_in_hospital_fulfillment_hospital_authorization', label: 'تفويض المستشفي بصدور الرخصة بأسم المفوض', imageKey: 'pharmacy_in_hospital_fulfillment_hospital_authorization_image' },
@@ -2473,12 +2672,26 @@ const PharmacyLicenses = () => {
                                 { key: 'pharmacy_in_hospital_fulfillment_delegate_fish', label: 'فيش المفوض', imageKey: 'pharmacy_in_hospital_fulfillment_delegate_fish_image' },
                                 { key: 'pharmacy_in_hospital_fulfillment_delegate_birth_certificate', label: 'شهادة ميلاد المفوض', imageKey: 'pharmacy_in_hospital_fulfillment_delegate_birth_certificate_image' },
                                 { key: 'pharmacy_in_hospital_fulfillment_engineering_drawing', label: 'الرسم الهندسي', imageKey: 'pharmacy_in_hospital_fulfillment_engineering_drawing_image' },
-                              ].map(({ key, label, imageKey }) => (
+                              ]).map(({ key, label, imageKey }, idx, arr) => (
                                 <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
                                   <label className="flex items-center gap-2 cursor-pointer shrink-0">
                                     <input name={key} type="checkbox" checked={!!locationData[key]} onChange={handleLocationChange} className="rounded accent-cyan-500" />
                                     <span className="text-slate-300 text-sm">{label}</span>
                                   </label>
+                                  <div className="shrink-0 min-w-[180px]">
+                                    <label className="block text-[11px] text-slate-400 mb-1">تاريخ الحصول على المستند</label>
+                                    <input
+                                      name={`${key}_document_date`}
+                                      type="date"
+                                      value={locationData[`${key}_document_date`] || ''}
+                                      onChange={handleLocationChange}
+                                      className="w-full px-2 py-1 rounded bg-slate-700/50 border border-slate-600/50 text-white text-xs"
+                                    />
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button type="button" onClick={() => moveFulfillmentItem('pharmacy_in_hospital', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
+                                    <button type="button" onClick={() => moveFulfillmentItem('pharmacy_in_hospital', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
+                                  </div>
                                   <div className="flex-1 min-w-[200px]">
                                     <input
                                       type="file"
@@ -2536,7 +2749,7 @@ const PharmacyLicenses = () => {
                           <div className="border-t border-slate-600/50 pt-6 mt-6">
                             <h4 className="text-md font-medium text-cyan-200/90 mb-3">استيفاء المستشفى</h4>
                             <div className="space-y-4">
-                              {[
+                              {getOrderedFulfillmentItems('hospital', [
                                 { key: 'hospital_fulfillment_ownership_rent', label: 'عقد ملكية / ايجار المنشأة', imagesKey: 'hospital_fulfillment_ownership_rent_images' },
                                 { key: 'hospital_fulfillment_syndicate_registration', label: 'شهادة تسجيل النقابة للمستشفي', imagesKey: 'hospital_fulfillment_syndicate_registration_images' },
                                 { key: 'hospital_fulfillment_engineering_drawing', label: 'رسم هندسي معتمد', imagesKey: 'hospital_fulfillment_engineering_drawing_images' },
@@ -2550,7 +2763,7 @@ const PharmacyLicenses = () => {
                                 { key: 'hospital_fulfillment_waste_incinerator', label: 'ما يفيد الاشتراك او التعاقد مع محرقة النفايات', imagesKey: 'hospital_fulfillment_waste_incinerator_images' },
                                 { key: 'hospital_fulfillment_civil_defense', label: 'شهادة من الدفاع المدني للحماية من الحريق', imagesKey: 'hospital_fulfillment_civil_defense_images' },
                                 { key: 'hospital_fulfillment_central_administration_letter', label: 'خطاب من الادارة المركزية للمؤسسات العلاجية غير الحكومية', imagesKey: 'hospital_fulfillment_central_administration_letter_images' },
-                              ].map(({ key, label, imagesKey }) => {
+                              ]).map(({ key, label, imagesKey }, idx, arr) => {
                                 const images = Array.isArray(locationData[imagesKey]) ? locationData[imagesKey] : []
                                 return (
                                   <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
@@ -2558,6 +2771,20 @@ const PharmacyLicenses = () => {
                                       <input name={key} type="checkbox" checked={!!locationData[key]} onChange={handleLocationChange} className="rounded accent-cyan-500" />
                                       <span className="text-slate-300 text-sm">{label}</span>
                                     </label>
+                                    <div className="shrink-0 min-w-[180px]">
+                                      <label className="block text-[11px] text-slate-400 mb-1">تاريخ الحصول على المستند</label>
+                                      <input
+                                        name={`${key}_document_date`}
+                                        type="date"
+                                        value={locationData[`${key}_document_date`] || ''}
+                                        onChange={handleLocationChange}
+                                        className="w-full px-2 py-1 rounded bg-slate-700/50 border border-slate-600/50 text-white text-xs"
+                                      />
+                                    </div>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button type="button" onClick={() => moveFulfillmentItem('hospital', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
+                                      <button type="button" onClick={() => moveFulfillmentItem('hospital', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
+                                    </div>
                                     <div className="flex-1 min-w-[200px]">
                                       <input
                                         type="file"
@@ -2637,7 +2864,7 @@ const PharmacyLicenses = () => {
                           <div className="border-t border-slate-600/50 pt-6 mt-6">
                             <h4 className="text-md font-medium text-cyan-200/90 mb-3">استيفاء المركز الطبي المتخصص</h4>
                             <div className="space-y-4">
-                              {[
+                              {getOrderedFulfillmentItems('specialist_clinic', [
                                 { key: 'specialist_clinic_fulfillment_name_match', label: 'مطابقة اسم العيادة بالنقابة', imagesKey: 'specialist_clinic_fulfillment_name_match_images' },
                                 { key: 'specialist_clinic_fulfillment_syndicate_registration', label: 'شهادة تسجيل النقابة', imagesKey: 'specialist_clinic_fulfillment_syndicate_registration_images' },
                                 { key: 'specialist_clinic_fulfillment_possession_document', label: 'سند الحيازة', imagesKey: 'specialist_clinic_fulfillment_possession_document_images' },
@@ -2657,7 +2884,7 @@ const PharmacyLicenses = () => {
                                 { key: 'specialist_clinic_fulfillment_environmental_approval', label: 'الموافقة البيئية', imagesKey: 'specialist_clinic_fulfillment_environmental_approval_images' },
                                 { key: 'specialist_clinic_fulfillment_civil_defense', label: 'شهادة الحماية المدنية', imagesKey: 'specialist_clinic_fulfillment_civil_defense_images' },
                                 { key: 'specialist_clinic_fulfillment_investment_authority', label: 'شركات تسجيل هيئة الاستثمار', imagesKey: 'specialist_clinic_fulfillment_investment_authority_images' },
-                              ].map(({ key, label, imagesKey }) => {
+                              ]).map(({ key, label, imagesKey }, idx, arr) => {
                                 const images = Array.isArray(locationData[imagesKey]) ? locationData[imagesKey] : []
                                 return (
                                   <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
@@ -2665,6 +2892,20 @@ const PharmacyLicenses = () => {
                                       <input name={key} type="checkbox" checked={!!locationData[key]} onChange={handleLocationChange} className="rounded accent-cyan-500" />
                                       <span className="text-slate-300 text-sm">{label}</span>
                                     </label>
+                                    <div className="shrink-0 min-w-[180px]">
+                                      <label className="block text-[11px] text-slate-400 mb-1">تاريخ الحصول على المستند</label>
+                                      <input
+                                        name={`${key}_document_date`}
+                                        type="date"
+                                        value={locationData[`${key}_document_date`] || ''}
+                                        onChange={handleLocationChange}
+                                        className="w-full px-2 py-1 rounded bg-slate-700/50 border border-slate-600/50 text-white text-xs"
+                                      />
+                                    </div>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button type="button" onClick={() => moveFulfillmentItem('specialist_clinic', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
+                                      <button type="button" onClick={() => moveFulfillmentItem('specialist_clinic', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
+                                    </div>
                                     <div className="flex-1 min-w-[200px]">
                                       <input
                                         type="file"
@@ -2744,7 +2985,7 @@ const PharmacyLicenses = () => {
                           <div className="border-t border-slate-600/50 pt-6 mt-6">
                             <h4 className="text-md font-medium text-cyan-200/90 mb-3">استيفاء العيادة الخاصة</h4>
                             <div className="space-y-4">
-                              {[
+                              {getOrderedFulfillmentItems('private_clinic', [
                                 { key: 'clinic_fulfillment_rent_ownership', label: 'عقد ايجار او تمليك', imagesKey: 'clinic_fulfillment_rent_ownership_images' },
                                 { key: 'clinic_fulfillment_id_photo', label: 'صورة البطاقة', imagesKey: 'clinic_fulfillment_id_photo_images' },
                                 { key: 'clinic_fulfillment_syndicate_card', label: 'صورة كارنيه النقابة للطبيب', imagesKey: 'clinic_fulfillment_syndicate_card_images' },
@@ -2763,7 +3004,7 @@ const PharmacyLicenses = () => {
                                 { key: 'clinic_fulfillment_clinic_room_photo', label: 'صورة حجرة الكشف ومدخل العيادة', imagesKey: 'clinic_fulfillment_clinic_room_photo_images' },
                                 { key: 'clinic_fulfillment_civil_defense', label: 'شهادة الحماية المدنية', imagesKey: 'clinic_fulfillment_civil_defense_images' },
                                 { key: 'clinic_fulfillment_district_reply', label: 'جواب الحي / الجهاز (إداري)', imagesKey: 'clinic_fulfillment_district_reply_images' },
-                              ].map(({ key, label, imagesKey }) => {
+                              ]).map(({ key, label, imagesKey }, idx, arr) => {
                                 const images = Array.isArray(locationData[imagesKey]) ? locationData[imagesKey] : []
                                 return (
                                   <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
@@ -2771,6 +3012,20 @@ const PharmacyLicenses = () => {
                                       <input name={key} type="checkbox" checked={!!locationData[key]} onChange={handleLocationChange} className="rounded accent-cyan-500" />
                                       <span className="text-slate-300 text-sm">{label}</span>
                                     </label>
+                                    <div className="shrink-0 min-w-[180px]">
+                                      <label className="block text-[11px] text-slate-400 mb-1">تاريخ الحصول على المستند</label>
+                                      <input
+                                        name={`${key}_document_date`}
+                                        type="date"
+                                        value={locationData[`${key}_document_date`] || ''}
+                                        onChange={handleLocationChange}
+                                        className="w-full px-2 py-1 rounded bg-slate-700/50 border border-slate-600/50 text-white text-xs"
+                                      />
+                                    </div>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button type="button" onClick={() => moveFulfillmentItem('private_clinic', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
+                                      <button type="button" onClick={() => moveFulfillmentItem('private_clinic', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
+                                    </div>
                                     <div className="flex-1 min-w-[200px]">
                                       <input
                                         type="file"
@@ -2850,7 +3105,7 @@ const PharmacyLicenses = () => {
                           <div className="border-t border-slate-600/50 pt-6 mt-6">
                             <h4 className="text-md font-medium text-cyan-200/90 mb-3">استيفاء العيادة التخصصية</h4>
                             <div className="space-y-4">
-                              {[
+                              {getOrderedFulfillmentItems('specialist_clinic', [
                                 { key: 'specialist_clinic_fulfillment_name_match', label: 'مطابقة اسم العيادة بالنقابة', imagesKey: 'specialist_clinic_fulfillment_name_match_images' },
                                 { key: 'specialist_clinic_fulfillment_syndicate_registration', label: 'شهادة تسجيل النقابة', imagesKey: 'specialist_clinic_fulfillment_syndicate_registration_images' },
                                 { key: 'specialist_clinic_fulfillment_possession_document', label: 'سند الحيازة', imagesKey: 'specialist_clinic_fulfillment_possession_document_images' },
@@ -2870,7 +3125,7 @@ const PharmacyLicenses = () => {
                                 { key: 'specialist_clinic_fulfillment_environmental_approval', label: 'الموافقة البيئية', imagesKey: 'specialist_clinic_fulfillment_environmental_approval_images' },
                                 { key: 'specialist_clinic_fulfillment_civil_defense', label: 'شهادة الحماية المدنية', imagesKey: 'specialist_clinic_fulfillment_civil_defense_images' },
                                 { key: 'specialist_clinic_fulfillment_investment_authority', label: 'شركات تسجيل هيئة الاستثمار', imagesKey: 'specialist_clinic_fulfillment_investment_authority_images' },
-                              ].map(({ key, label, imagesKey }) => {
+                              ]).map(({ key, label, imagesKey }, idx, arr) => {
                                 const images = Array.isArray(locationData[imagesKey]) ? locationData[imagesKey] : []
                                 return (
                                   <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
@@ -2878,6 +3133,20 @@ const PharmacyLicenses = () => {
                                       <input name={key} type="checkbox" checked={!!locationData[key]} onChange={handleLocationChange} className="rounded accent-cyan-500" />
                                       <span className="text-slate-300 text-sm">{label}</span>
                                     </label>
+                                    <div className="shrink-0 min-w-[180px]">
+                                      <label className="block text-[11px] text-slate-400 mb-1">تاريخ الحصول على المستند</label>
+                                      <input
+                                        name={`${key}_document_date`}
+                                        type="date"
+                                        value={locationData[`${key}_document_date`] || ''}
+                                        onChange={handleLocationChange}
+                                        className="w-full px-2 py-1 rounded bg-slate-700/50 border border-slate-600/50 text-white text-xs"
+                                      />
+                                    </div>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button type="button" onClick={() => moveFulfillmentItem('specialist_clinic', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
+                                      <button type="button" onClick={() => moveFulfillmentItem('specialist_clinic', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
+                                    </div>
                                     <div className="flex-1 min-w-[200px]">
                                       <input
                                         type="file"
@@ -2957,7 +3226,7 @@ const PharmacyLicenses = () => {
                           <div className="border-t border-slate-600/50 pt-6 mt-6">
                             <h4 className="text-md font-medium text-cyan-200/90 mb-3">استيفاء</h4>
                             <div className="space-y-4">
-                              {[
+                              {getOrderedFulfillmentItems('general_or_storage_pharmacy', [
                                 { key: 'fulfillment_district_reply', label: 'جواب الحي / الجهاز' },
                                 { key: 'fulfillment_electricity', label: 'ايصال كهرباء' },
                                 ...(isPharmacyStorageBranch() ? [] : [{ key: 'fulfillment_water', label: 'ايصال مياه' }]),
@@ -2968,7 +3237,7 @@ const PharmacyLicenses = () => {
                                 ]),
                                 { key: 'fulfillment_possession_document', label: 'سند الحيازة' },
                                 { key: 'fulfillment_engineering_drawing', label: 'الرسم الهندسي المعتمد من نقابة المهندسين' },
-                              ].map(({ key, label }) => {
+                              ]).map(({ key, label }, idx, arr) => {
                                 const hasAlert = selectedLicense && getAlertsForRecord(selectedLicense).some((a) => a.key === key)
                                 return (
                                 <div key={key} className={`flex flex-wrap items-start gap-3 p-3 rounded-xl border ${hasAlert ? 'bg-rose-500/10 border-rose-500/50' : 'bg-slate-800/50 border-slate-600/30'}`}>
@@ -2982,6 +3251,20 @@ const PharmacyLicenses = () => {
                                     />
                                     <span className="text-slate-300 text-sm">{label}</span>
                                   </label>
+                                  <div className="shrink-0 min-w-[180px]">
+                                    <label className="block text-[11px] text-slate-400 mb-1">تاريخ الحصول على المستند</label>
+                                    <input
+                                      name={`${key}_document_date`}
+                                      type="date"
+                                      value={locationData[`${key}_document_date`] || ''}
+                                      onChange={handleLocationChange}
+                                      className="w-full px-2 py-1 rounded bg-slate-700/50 border border-slate-600/50 text-white text-xs"
+                                    />
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button type="button" onClick={() => moveFulfillmentItem('general_or_storage_pharmacy', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
+                                    <button type="button" onClick={() => moveFulfillmentItem('general_or_storage_pharmacy', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
+                                  </div>
                                   <div className="flex-1 min-w-[200px]">
                                     <input
                                       type="file"
@@ -3149,21 +3432,22 @@ const PharmacyLicenses = () => {
                 </form>
               )}
 
-              {activeTab === 'متابعة الطلبات' && (
+              {activeTab === 'حسابات عملاء التراخيص' && (
                 <div className="space-y-6">
                   <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">التنبيهات</h3>
-                  <p className="text-slate-400 text-sm">تنبيهات لأي حاجة متأخرة (استيفاء متأخر)</p>
+                  <p className="text-slate-400 text-sm">تنبيهات لأي حاجة متأخرة (استيفاء متأخر + صدور الرخصة بعد أسبوع من اكتمال الاستيفاء)</p>
                   {followUpFetching ? (
                     <p className="text-slate-500 py-4">جاري التحميل...</p>
                   ) : (() => {
-                    const recordsWithAlerts = (followUpRecords || []).filter((r) => r._followUpSource !== 'legal_consultation' && getAlertsForRecord(r).length > 0)
+                    const recordsWithAlerts = followUpRecordsWithAlerts
                     return recordsWithAlerts.length === 0 ? (
                       <p className="text-slate-500 py-4">لا توجد تنبيهات متأخرة</p>
                     ) : (
                       <div className="space-y-2 max-h-64 overflow-y-auto">
                         {recordsWithAlerts.map((r) => {
                           const alerts = getAlertsForRecord(r)
-                          const ld = typeof r.location_data === 'object' ? r.location_data : {}
+                          const issueAlert = getLicenseIssueAlertForRecord(r)
+                          const ld = normalizeLocationData(r.location_data)
                           const name = ld.pharmacy_owner || r.client_name || ld.establishment_name || 'بدون اسم'
                           return (
                             <div
@@ -3179,9 +3463,21 @@ const PharmacyLicenses = () => {
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <span className="font-medium text-white">{name}</span>
-                                <span className="text-rose-400 text-xs font-bold">{alerts.length} تحذير</span>
+                                <span className="text-rose-400 text-xs font-bold">{alerts.length + (issueAlert ? 1 : 0)} تحذير</span>
                               </div>
-                              <p className="text-slate-400 text-sm mt-1">النقص: {alerts.map((a) => a.label).join('، ')}</p>
+                              {alerts.length > 0 && <p className="text-slate-400 text-sm mt-1">النقص: {alerts.map((a) => a.label).join('، ')}</p>}
+                              {issueAlert && (
+                                <div className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-amber-500/10 border border-amber-500/30 px-3 py-2">
+                                  <p className="text-amber-200 text-xs">تنبيه: {issueAlert.label} (مستحق منذ {issueAlert.dueDate})</p>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleMarkLicenseIssued(r, e)}
+                                    className="px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
+                                  >
+                                    تم الصدور
+                                  </button>
+                                </div>
+                              )}
                               <p className="text-slate-500 text-xs mt-1">اضغط لفتح الطلب وتحديث الاستيفاء</p>
                             </div>
                           )
@@ -3539,7 +3835,7 @@ const PharmacyLicenses = () => {
                   <div className="border-t border-slate-600/50 pt-6">
                     <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2 mb-4">استيفاء</h3>
                     <div className="space-y-4">
-                      {fulfillmentDocs.map((doc) => {
+                      {getOrderedFulfillmentItems('transfer_pharmacy', fulfillmentDocs.map((doc) => ({ key: doc, label: doc }))).map(({ key: doc, label }, idx, arr) => {
                         const images = (() => {
                           const val = transferData.fulfillment_images?.[doc]
                           if (Array.isArray(val)) return val
@@ -3560,8 +3856,22 @@ const PharmacyLicenses = () => {
                                 }
                                 className="rounded accent-cyan-500"
                               />
-                              <span className="text-slate-300 text-sm">{doc}</span>
+                              <span className="text-slate-300 text-sm">{label}</span>
                             </label>
+                            <div className="shrink-0 min-w-[180px]">
+                              <label className="block text-[11px] text-slate-400 mb-1">تاريخ الحصول على المستند</label>
+                              <input
+                                name={`${doc}_document_date`}
+                                type="date"
+                                value={transferData[`${doc}_document_date`] || ''}
+                                onChange={handleTransferChange}
+                                className="w-full px-2 py-1 rounded bg-slate-700/50 border border-slate-600/50 text-white text-xs"
+                              />
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button type="button" onClick={() => moveFulfillmentItem('transfer_pharmacy', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
+                              <button type="button" onClick={() => moveFulfillmentItem('transfer_pharmacy', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
+                            </div>
                             <div className="flex-1 min-w-[200px]">
                               <input
                                 type="file"
@@ -3602,7 +3912,7 @@ const PharmacyLicenses = () => {
                                   {images.map((src, idx) => (
                                     <div key={idx} className="relative">
                                       <a href={src} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
-                                        <img src={src} alt={`${doc} ${idx + 1}`} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
+                                        <img src={src} alt={`${label} ${idx + 1}`} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
                                       </a>
                                       <button type="button" onClick={() => setTransferData((p) => {
                                         const v = p.fulfillment_images?.[doc]
@@ -3830,7 +4140,7 @@ const PharmacyLicenses = () => {
                       <input name="envelope_send_date" type="date" value={transferWarehouseData.envelope_send_date || ''} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                     </div>
                     <div className="space-y-4 mt-4">
-                      {[
+                      {getOrderedFulfillmentItems('transfer_warehouse', [
                         { key: 'warehouse_fulfillment_possession_document', label: 'سند الحيازة', imagesKey: 'warehouse_fulfillment_possession_document_images' },
                         { key: 'warehouse_fulfillment_electricity', label: 'ايصال كهرباء', imagesKey: 'warehouse_fulfillment_electricity_images' },
                         { key: 'warehouse_fulfillment_water', label: 'ايصال مياه', imagesKey: 'warehouse_fulfillment_water_images' },
@@ -3847,7 +4157,7 @@ const PharmacyLicenses = () => {
                         { key: 'warehouse_fulfillment_companies_tax_card', label: 'للشركات بطاقة ضريبية', imagesKey: 'warehouse_fulfillment_companies_tax_card_images' },
                         { key: 'warehouse_fulfillment_companies_commercial_registry', label: 'للشركات سجل تجاري', imagesKey: 'warehouse_fulfillment_companies_commercial_registry_images' },
                         { key: 'warehouse_fulfillment_companies_board_authorization', label: 'للشركات تفويض رئيس مجلس الادارة بصدور الرخصة بأسم المفوض', imagesKey: 'warehouse_fulfillment_companies_board_authorization_images' },
-                      ].map(({ key, label, imagesKey }) => {
+                      ]).map(({ key, label, imagesKey }, idx, arr) => {
                         const images = Array.isArray(transferWarehouseData[imagesKey]) ? transferWarehouseData[imagesKey] : []
                         return (
                           <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
@@ -3855,6 +4165,20 @@ const PharmacyLicenses = () => {
                               <input name={key} type="checkbox" checked={!!transferWarehouseData[key]} onChange={handleTransferWarehouseChange} className="rounded accent-cyan-500" />
                               <span className="text-slate-300 text-sm">{label}</span>
                             </label>
+                            <div className="shrink-0 min-w-[180px]">
+                              <label className="block text-[11px] text-slate-400 mb-1">تاريخ الحصول على المستند</label>
+                              <input
+                                name={`${key}_document_date`}
+                                type="date"
+                                value={transferWarehouseData[`${key}_document_date`] || ''}
+                                onChange={handleTransferWarehouseChange}
+                                className="w-full px-2 py-1 rounded bg-slate-700/50 border border-slate-600/50 text-white text-xs"
+                              />
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button type="button" onClick={() => moveFulfillmentItem('transfer_warehouse', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
+                              <button type="button" onClick={() => moveFulfillmentItem('transfer_warehouse', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
+                            </div>
                             <div className="flex-1 min-w-[200px]">
                               <input
                                 type="file"
@@ -4111,7 +4435,7 @@ const PharmacyLicenses = () => {
                       <input name="envelope_send_date" type="date" value={renewalWarehouseData.envelope_send_date || ''} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                     </div>
                     <div className="space-y-4 mt-4">
-                      {[
+                      {getOrderedFulfillmentItems('renewal_warehouse', [
                         { key: 'renewal_fulfillment_gsdp', label: 'GSDP', imagesKey: 'renewal_fulfillment_gsdp_images' },
                         { key: 'renewal_fulfillment_vehicle_license', label: 'صورة رخصة السياره', imagesKey: 'renewal_fulfillment_vehicle_license_images' },
                         { key: 'renewal_fulfillment_commercial_registry', label: 'سجل تجاري للشركات', imagesKey: 'renewal_fulfillment_commercial_registry_images' },
@@ -4121,7 +4445,7 @@ const PharmacyLicenses = () => {
                         { key: 'renewal_fulfillment_manager_professional_license', label: 'ترخيص مزاولة المهنة للمدير', imagesKey: 'renewal_fulfillment_manager_professional_license_images' },
                         { key: 'renewal_fulfillment_possession_document', label: 'سند حيازة', imagesKey: 'renewal_fulfillment_possession_document_images' },
                         { key: 'renewal_fulfillment_original_license', label: 'اصل الرخصة', imagesKey: 'renewal_fulfillment_original_license_images' },
-                      ].map(({ key, label, imagesKey }) => {
+                      ]).map(({ key, label, imagesKey }, idx, arr) => {
                         const images = Array.isArray(renewalWarehouseData[imagesKey]) ? renewalWarehouseData[imagesKey] : []
                         return (
                           <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
@@ -4129,6 +4453,20 @@ const PharmacyLicenses = () => {
                               <input name={key} type="checkbox" checked={!!renewalWarehouseData[key]} onChange={handleRenewalWarehouseChange} className="rounded accent-cyan-500" />
                               <span className="text-slate-300 text-sm">{label}</span>
                             </label>
+                            <div className="shrink-0 min-w-[180px]">
+                              <label className="block text-[11px] text-slate-400 mb-1">تاريخ الحصول على المستند</label>
+                              <input
+                                name={`${key}_document_date`}
+                                type="date"
+                                value={renewalWarehouseData[`${key}_document_date`] || ''}
+                                onChange={handleRenewalWarehouseChange}
+                                className="w-full px-2 py-1 rounded bg-slate-700/50 border border-slate-600/50 text-white text-xs"
+                              />
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button type="button" onClick={() => moveFulfillmentItem('renewal_warehouse', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
+                              <button type="button" onClick={() => moveFulfillmentItem('renewal_warehouse', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
+                            </div>
                             <div className="flex-1 min-w-[200px]">
                               <input
                                 type="file"
@@ -4333,16 +4671,30 @@ const PharmacyLicenses = () => {
                         <div className="border-t border-slate-600/50 pt-6">
                           <h4 className="text-md font-medium text-cyan-200/90 mb-3">المستندات</h4>
                           <div className="space-y-4">
-                            {[
+                            {getOrderedFulfillmentItems('engineering_drawing', [
                               { key: 'license_photo', label: 'صورة الرخصة', imgKey: 'license_photo_image' },
                               { key: 'district_reply', label: 'جواب الحي / الجهاز', imgKey: 'district_reply_image' },
                               { key: 'engineering_drawing', label: 'الرسم الهندسي', imgKey: 'engineering_drawing_image' },
-                            ].map(({ key, label, imgKey }) => (
+                            ]).map(({ key, label, imgKey }, idx, arr) => (
                               <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
                                 <label className="flex items-center gap-2 cursor-pointer shrink-0">
                                   <input name={key} type="checkbox" checked={!!areasData[key]} onChange={handleAreasChange} className="rounded w-4 h-4 accent-cyan-500" />
                                   <span className="text-slate-300 text-sm">{label}</span>
                                 </label>
+                                <div className="shrink-0 min-w-[180px]">
+                                  <label className="block text-[11px] text-slate-400 mb-1">تاريخ الحصول على المستند</label>
+                                  <input
+                                    name={`${key}_document_date`}
+                                    type="date"
+                                    value={areasData[`${key}_document_date`] || ''}
+                                    onChange={handleAreasChange}
+                                    className="w-full px-2 py-1 rounded bg-slate-700/50 border border-slate-600/50 text-white text-xs"
+                                  />
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button type="button" onClick={() => moveFulfillmentItem('engineering_drawing', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
+                                  <button type="button" onClick={() => moveFulfillmentItem('engineering_drawing', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
+                                </div>
                                 <div className="flex-1 min-w-[200px]">
                                   <input
                                     type="file"
@@ -4531,16 +4883,30 @@ const PharmacyLicenses = () => {
                         <div className="border-t border-slate-600/50 pt-6">
                           <h4 className="text-md font-medium text-cyan-200/90 mb-3">المستندات</h4>
                           <div className="space-y-4">
-                            {[
+                            {getOrderedFulfillmentItems('engineering_drawing', [
                               { key: 'license_photo', label: 'صورة الرخصة', imgKey: 'license_photo_image' },
                               { key: 'district_reply', label: 'جواب الحي / الجهاز', imgKey: 'district_reply_image' },
                               { key: 'engineering_drawing', label: 'الرسم الهندسي', imgKey: 'engineering_drawing_image' },
-                            ].map(({ key, label, imgKey }) => (
+                            ]).map(({ key, label, imgKey }, idx, arr) => (
                               <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
                                 <label className="flex items-center gap-2 cursor-pointer shrink-0">
                                   <input name={key} type="checkbox" checked={!!areasData[key]} onChange={handleAreasChange} className="rounded w-4 h-4 accent-cyan-500" />
                                   <span className="text-slate-300 text-sm">{label}</span>
                                 </label>
+                                <div className="shrink-0 min-w-[180px]">
+                                  <label className="block text-[11px] text-slate-400 mb-1">تاريخ الحصول على المستند</label>
+                                  <input
+                                    name={`${key}_document_date`}
+                                    type="date"
+                                    value={areasData[`${key}_document_date`] || ''}
+                                    onChange={handleAreasChange}
+                                    className="w-full px-2 py-1 rounded bg-slate-700/50 border border-slate-600/50 text-white text-xs"
+                                  />
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  <button type="button" onClick={() => moveFulfillmentItem('engineering_drawing', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
+                                  <button type="button" onClick={() => moveFulfillmentItem('engineering_drawing', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
+                                </div>
                                 <div className="flex-1 min-w-[200px]">
                                   <input
                                     type="file"
@@ -4583,7 +4949,7 @@ const PharmacyLicenses = () => {
                 </div>
               )}
 
-              {activeTab !== 'التراخيص' && activeTab !== 'متابعة الطلبات' && activeTab !== 'نقل الملكية' && activeTab !== 'تعديل رسم هندسي' && activeTab !== 'تجديد مدة سريان مخزن' && activeTab !== 'استشارات قانونية' && (
+              {activeTab !== 'التراخيص' && activeTab !== 'حسابات عملاء التراخيص' && activeTab !== 'نقل الملكية' && activeTab !== 'تعديل رسم هندسي' && activeTab !== 'تجديد مدة سريان مخزن' && activeTab !== 'استشارات قانونية' && (
                 <div className="text-center py-12 text-slate-500">
                   <p>هذا القسم قيد التطوير</p>
                   <p className="text-sm mt-2">{activeTab}</p>

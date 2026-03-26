@@ -42,7 +42,7 @@ def headers():
 
 def test_list_with_branch(name, url, params=None):
     ok = True
-    for branch in ('tagamoa', 'faisal'):
+    for branch in ('tagamoa', 'giza'):
         q = (params or {}).copy()
         q['branch'] = branch
         qs = '&'.join(f'{k}={v}' for k, v in q.items())

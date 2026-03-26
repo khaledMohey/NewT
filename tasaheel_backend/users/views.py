@@ -236,7 +236,7 @@ def update_manager_profile_view(request):
     if branch is not None:
         if branch in ('', None):
             request.user.branch = None
-        elif branch in ('tagamoa', 'faisal'):
+        elif branch in ('tagamoa', 'giza', 'both'):
             request.user.branch = branch
 
     if max_devices is not None:

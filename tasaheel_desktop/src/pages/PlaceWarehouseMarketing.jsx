@@ -28,6 +28,7 @@ const initialClientData = {
   notes: '',
   registration_date: '',
   is_done: false,
+  offer_category: '',
 }
 
 const initialMarketingDataSale = {
@@ -435,6 +436,20 @@ export default function PlaceWarehouseMarketing() {
                     <Input label="وظيفة العميل" name="client_job" value={clientData.client_job} onChange={handleClientChange} />
                     <Input label="تليفون العميل" name="client_phone" value={clientData.client_phone} onChange={handleClientChange} required />
                     <Input label="المبلغ المطلوب" name="requested_amount" type="number" step="1" min="0" value={clientData.requested_amount} onChange={handleClientChange} placeholder="رقم العميل — لا يظهر في الماليات" />
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">الفئة</label>
+                      <select
+                        name="offer_category"
+                        value={clientData.offer_category || ''}
+                        onChange={handleClientChange}
+                        className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white focus:outline-none focus:border-cyan-500"
+                      >
+                        <option value="">— اختر —</option>
+                        <option value="A">A</option>
+                        <option value="B">B</option>
+                        <option value="C">C</option>
+                      </select>
+                    </div>
                     <Input label="حالة الطلب" name="order_status" value={clientData.order_status} onChange={handleClientChange} />
                     <Input label="صفة العميل" name="client_role" value={clientData.client_role} onChange={handleClientChange} />
                     <Input label="تاريخ تسجيل الطلب" name="registration_date" type="date" value={clientData.registration_date || (!selectedRecord?.id ? new Date().toISOString().split('T')[0] : '')} onChange={handleClientChange} />

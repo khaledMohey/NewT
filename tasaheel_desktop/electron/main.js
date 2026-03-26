@@ -879,6 +879,15 @@ ipcMain.handle('db:updateTreasuryTransaction', async (event, txId, payload) => {
   }
 })
 
+ipcMain.handle('db:clearTreasuryTransactions', async () => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.clearTreasuryTransactions()
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
 // Central Finance
 ipcMain.handle('db:upsertFinanceRequest', async (event, data) => {
   if (!db) return { success: false, error: 'DB unavailable' }
@@ -922,6 +931,15 @@ ipcMain.handle('db:getFinanceRequests', async (event, search, moduleKey, status,
     return await db.getFinanceRequests(search || '', moduleKey || '', status || '', branchFilter)
   } catch (error) {
     return []
+  }
+})
+
+ipcMain.handle('db:clearFinanceRequests', async () => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.clearFinanceRequests()
+  } catch (error) {
+    return { success: false, error: error.message }
   }
 })
 

@@ -95,6 +95,7 @@ urlpatterns = [
     # Treasury
     path('treasury/summary/', views.treasury_summary),
     path('treasury/transactions/', views.treasury_transactions),
+    path('treasury/transactions/clear/', views.treasury_clear_transactions),
     path('treasury/transactions/<str:pk>/', views.treasury_transaction_detail),
     path('treasury/pending/', views.pending_treasury_list),
     path('treasury/pending/create/', views.pending_treasury_create),
@@ -102,6 +103,7 @@ urlpatterns = [
     path('treasury/pending/<str:pk>/reject/', views.pending_treasury_reject),
     # Central Finance
     path('finance/requests/', views.finance_requests),
+    path('finance/requests/clear/', views.finance_clear_requests),
     path('finance/requests/upsert/', views.finance_request_upsert),
     path('finance/requests/<str:module_key>/<str:request_id>/', views.finance_request_detail),
     path('finance/requests/<str:module_key>/<str:request_id>/pay/', views.finance_add_payment),
@@ -112,4 +114,6 @@ urlpatterns = [
     path('finance/dashboard/summary/', views.finance_dashboard_summary),
     path('finance/payments-total-in-period/', views.finance_payments_total_in_period),
     path('finance/expenses-total-in-period/', views.finance_expenses_total_in_period),
+    # Admin - Dangerous maintenance actions
+    path('admin/requests/clear-all/', views.admin_clear_all_requests),
 ]

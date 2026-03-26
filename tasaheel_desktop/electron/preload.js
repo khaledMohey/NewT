@@ -117,6 +117,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   dbCreateTreasuryTransaction: (data) => ipcRenderer.invoke('db:createTreasuryTransaction', data),
   dbDeleteTreasuryTransaction: (txId) => ipcRenderer.invoke('db:deleteTreasuryTransaction', txId),
   dbUpdateTreasuryTransaction: (txId, payload) => ipcRenderer.invoke('db:updateTreasuryTransaction', txId, payload),
+  dbClearTreasuryTransactions: () => ipcRenderer.invoke('db:clearTreasuryTransactions'),
   // Central Finance
   dbUpsertFinanceRequest: (data) => ipcRenderer.invoke('db:upsertFinanceRequest', data),
   dbGetFinanceSummary: (branch) => ipcRenderer.invoke('db:getFinanceSummary', branch),
@@ -131,6 +132,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   dbDeleteFinanceExpense: (expenseId) => ipcRenderer.invoke('db:deleteFinanceExpense', expenseId),
   dbUpdateFinanceExpense: (expenseId, payload) => ipcRenderer.invoke('db:updateFinanceExpense', expenseId, payload),
   dbGetFinanceRequestTransactions: (moduleKey, requestId) => ipcRenderer.invoke('db:getFinanceRequestTransactions', moduleKey, requestId),
+  dbClearFinanceRequests: () => ipcRenderer.invoke('db:clearFinanceRequests'),
   dbGetFacilitySearchRequests: (search, searchType, branch) => ipcRenderer.invoke('db:getFacilitySearchRequests', search, searchType, branch),
   dbGetFacilitySearchRequestById: (id) => ipcRenderer.invoke('db:getFacilitySearchRequestById', id),
   dbCreateFacilitySearchRequest: (data) => ipcRenderer.invoke('db:createFacilitySearchRequest', data),

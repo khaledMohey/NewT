@@ -1,6 +1,6 @@
 import { useEffect, useState, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { getAlertsDue, dismissAlert } from '../api/dataApi'
+import { getAlertsDue, dismissAlert, updatePharmacyLicense } from '../api/dataApi'
 import BranchFilter from '../components/BranchFilter'
 
 const FIELD_LABELS = {
@@ -121,6 +121,8 @@ const toDateKey = (s) => {
   return String(s).replace(/\//g, '-').slice(0, 10)
 }
 
+const isLicenseIssueAlert = (item) => item?.sectionKey === 'pharmacy_licenses' && item?.alert_kind === 'license_issue'
+
 const getDisplayName = (item) => {
   if (item?.module_key === 'pharmacy_licenses') {
     try {
@@ -173,6 +175,30 @@ const Alerts = () => {
     try {
       await dismissAlert(moduleKey, recordId)
       await loadAlerts()
+    } catch (e) {
+      console.error(e)
+    }
+  }
+
+  const handleMarkLicenseIssued = async (item) => {
+    try {
+      const recordId = item?.record_id || (typeof item?.id === 'string' ? item.id.split('__')[0] : item?.id)
+      if (!recordId) return
+      let ld = {}
+      try {
+        ld = typeof item?.location_data === 'string' ? JSON.parse(item.location_data || '{}') : (item?.location_data || {})
+      } catch {
+        ld = {}
+      }
+      const payloadLocation = {
+        ...ld,
+        license_issued_done: true,
+        license_issued_done_at: new Date().toISOString().slice(0, 10),
+      }
+      const res = await updatePharmacyLicense(recordId, { location_data: JSON.stringify(payloadLocation) })
+      if (res?.success === false) return
+      await loadAlerts()
+      if (selectedItem?.id === item?.id) setSelectedItem(null)
     } catch (e) {
       console.error(e)
     }
@@ -366,6 +392,7 @@ const Alerts = () => {
                       {items.map((item) => {
                         const dismissKey = item.module_key || sectionKey
                         const subTitle = item.sub_label || item.license_type || item.order_type || item.certificate_type || item.consultation_type || ''
+                        const issueAlert = isLicenseIssueAlert(item)
                         return (
                           <li
                             key={`${sectionKey}-${item.id}`}
@@ -375,7 +402,7 @@ const Alerts = () => {
                               <p className="font-medium text-white truncate">{getDisplayName(item) || 'بدون اسم'}</p>
                               <p className="text-slate-400 text-sm mt-0.5">
                                 {subTitle && <span>{subTitle} · </span>}
-                                الموعد المقترح:{' '}
+                                {issueAlert ? 'موعد تنبيه الصدور:' : 'الموعد المقترح:'}{' '}
                                 <span className="text-amber-300">{formatDate(item.proposed_end_date)}</span>
                               </p>
                             </div>
@@ -387,13 +414,23 @@ const Alerts = () => {
                               >
                                 عرض
                               </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDismiss(dismissKey, item.id)}
-                                className="px-4 py-2 rounded-xl bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 text-sm hover:bg-emerald-500/40 hover:text-white transition-colors"
-                              >
-                                تم
-                              </button>
+                              {issueAlert ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleMarkLicenseIssued(item)}
+                                  className="px-4 py-2 rounded-xl bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 text-sm hover:bg-emerald-500/40 hover:text-white transition-colors"
+                                >
+                                  تم الصدور
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDismiss(dismissKey, item.id)}
+                                  className="px-4 py-2 rounded-xl bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 text-sm hover:bg-emerald-500/40 hover:text-white transition-colors"
+                                >
+                                  تم
+                                </button>
+                              )}
                             </div>
                           </li>
                         )
@@ -511,13 +548,23 @@ const Alerts = () => {
                   )}
                 </div>
                 <div className="px-5 py-4 border-t border-slate-600/30 flex gap-3">
-                  <button
-                    type="button"
-                    onClick={() => handleDismiss(selectedItem.dismiss_module_key || selectedItem.module_key || selectedItem.sectionKey, selectedItem.id)}
-                    className="flex-1 px-4 py-2.5 rounded-xl bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 text-sm hover:bg-emerald-500/40 font-medium"
-                  >
-                    تم
-                  </button>
+                  {isLicenseIssueAlert(selectedItem) ? (
+                    <button
+                      type="button"
+                      onClick={() => handleMarkLicenseIssued(selectedItem)}
+                      className="flex-1 px-4 py-2.5 rounded-xl bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 text-sm hover:bg-emerald-500/40 font-medium"
+                    >
+                      تم الصدور
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => handleDismiss(selectedItem.dismiss_module_key || selectedItem.module_key || selectedItem.sectionKey, selectedItem.id)}
+                      className="flex-1 px-4 py-2.5 rounded-xl bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 text-sm hover:bg-emerald-500/40 font-medium"
+                    >
+                      تم
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => navigate(MODULE_CONFIG[selectedItem.sectionKey]?.path || '/')}
