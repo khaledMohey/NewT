@@ -15,6 +15,7 @@ const DEFAULT_LICENSE_TYPES = ['صيدلية عامة', 'محل خزن تابع 
 
 // مواعيد استيفاء بنود الصيدليات العامة (بعد المعاينة الأولى)
 const FULFILLMENT_DEADLINES = [
+  { key: 'fulfillment_tasaheel_authorization', label: 'توكيل تساهيل', days: 14 },
   { key: 'fulfillment_electricity', label: 'ايصال كهرباء', days: 30 },
   { key: 'fulfillment_water', label: 'ايصال مياه', days: 30 },
   { key: 'fulfillment_possession_document', label: 'سند الحيازة', days: 60 },
@@ -378,6 +379,8 @@ const initialLocationData = {
   warehouse_fulfillment_companies_commercial_registry_images: [],
   warehouse_fulfillment_companies_board_authorization: false,
   warehouse_fulfillment_companies_board_authorization_images: [],
+  warehouse_fulfillment_tasaheel_authorization: false,
+  warehouse_fulfillment_tasaheel_authorization_images: [],
   first_inspection_date: '',
   first_inspection_notes: '',
   second_inspection_date: '',
@@ -393,6 +396,8 @@ const initialLocationData = {
   media_image_5: '',
   media_image_6: '',
   // استيفاء صيدليات عامة (checkbox + صورة لكل بند)
+  fulfillment_tasaheel_authorization: false,
+  fulfillment_tasaheel_authorization_image: '',
   fulfillment_district_reply: false,
   fulfillment_district_reply_image: '',
   fulfillment_electricity: false,
@@ -424,6 +429,8 @@ const initialLocationData = {
   pharmacy_in_hospital_fulfillment_delegate_birth_certificate_image: '',
   pharmacy_in_hospital_fulfillment_engineering_drawing: false,
   pharmacy_in_hospital_fulfillment_engineering_drawing_image: '',
+  pharmacy_in_hospital_fulfillment_tasaheel_authorization: false,
+  pharmacy_in_hospital_fulfillment_tasaheel_authorization_image: '',
   // استيفاء المستشفى (مستشفى فقط)
   hospital_fulfillment_ownership_rent: false,
   hospital_fulfillment_ownership_rent_images: [],
@@ -451,6 +458,8 @@ const initialLocationData = {
   hospital_fulfillment_civil_defense_images: [],
   hospital_fulfillment_central_administration_letter: false,
   hospital_fulfillment_central_administration_letter_images: [],
+  hospital_fulfillment_tasaheel_authorization: false,
+  hospital_fulfillment_tasaheel_authorization_images: [],
   // استيفاء العيادة الخاصة (كل بند: checkbox + صور متعددة)
   clinic_fulfillment_rent_ownership: false,
   clinic_fulfillment_rent_ownership_images: [],
@@ -488,6 +497,8 @@ const initialLocationData = {
   clinic_fulfillment_civil_defense_images: [],
   clinic_fulfillment_district_reply: false,
   clinic_fulfillment_district_reply_images: [],
+  clinic_fulfillment_tasaheel_authorization: false,
+  clinic_fulfillment_tasaheel_authorization_images: [],
   // استيفاء العيادة التخصصية (كل بند: checkbox + صور متعددة)
   specialist_clinic_fulfillment_name_match: false,
   specialist_clinic_fulfillment_name_match_images: [],
@@ -527,6 +538,8 @@ const initialLocationData = {
   specialist_clinic_fulfillment_civil_defense_images: [],
   specialist_clinic_fulfillment_investment_authority: false,
   specialist_clinic_fulfillment_investment_authority_images: [],
+  specialist_clinic_fulfillment_tasaheel_authorization: false,
+  specialist_clinic_fulfillment_tasaheel_authorization_images: [],
 }
 
 const PharmacyLicenses = () => {
@@ -589,6 +602,7 @@ const PharmacyLicenses = () => {
   // العملاء وحساباتهم (finance requests in حسابات عملاء التراخيص)
   const [financeRequestsList, setFinanceRequestsList] = useState([])
   const [financeRequestsLoading, setFinanceRequestsLoading] = useState(false)
+  const [treasuryRejections, setTreasuryRejections] = useState([])
   const [selectedFinanceRequest, setSelectedFinanceRequest] = useState(null)
   const [selectedFinanceDetails, setSelectedFinanceDetails] = useState(null)
   const [financeRequestTransactions, setFinanceRequestTransactions] = useState({ payments: [], expenses: [], totals: { total_payments: 0, total_expenses: 0, client_money_remaining_with_us: 0 } })
@@ -659,6 +673,8 @@ const PharmacyLicenses = () => {
     warehouse_fulfillment_companies_commercial_registry_images: [],
     warehouse_fulfillment_companies_board_authorization: false,
     warehouse_fulfillment_companies_board_authorization_images: [],
+    warehouse_fulfillment_tasaheel_authorization: false,
+    warehouse_fulfillment_tasaheel_authorization_images: [],
     buyer_name: '', buyer_address: '', buyer_national_id: '', buyer_general_reg: '', buyer_sub_reg: '',
     buyer_mobile: '', buyer_other_props: '', buyer_graduation: '', buyer_email: '', buyer_tasaheel: false,
   }
@@ -683,6 +699,7 @@ const PharmacyLicenses = () => {
     renewal_fulfillment_manager_professional_license: false, renewal_fulfillment_manager_professional_license_images: [],
     renewal_fulfillment_possession_document: false, renewal_fulfillment_possession_document_images: [],
     renewal_fulfillment_original_license: false, renewal_fulfillment_original_license_images: [],
+    renewal_fulfillment_tasaheel_authorization: false, renewal_fulfillment_tasaheel_authorization_images: [],
   }
   const [renewalWarehouseData, setRenewalWarehouseData] = useState(initialRenewalWarehouseData)
 
@@ -692,8 +709,8 @@ const PharmacyLicenses = () => {
     tasaheel: false, notes: '',
     establishment_name: '', establishment_address: '', establishment_neighborhood: '', establishment_status: '',
     owner_name: '', license_number: '', current_area: '', property_license: '', added_part_possession: '',
-    license_photo: false, engineering_drawing: false, district_reply: false, area_to_add: '', area_to_delete: '', pharmacy_height: '', location_link: '',
-    license_photo_image: '', engineering_drawing_image: '', district_reply_image: '',
+    license_photo: false, engineering_drawing: false, district_reply: false, old_engineering_drawing: false, tawkeel_tasaheel: false, area_to_add: '', area_to_delete: '', pharmacy_height: '', location_link: '',
+    license_photo_image: '', engineering_drawing_image: '', district_reply_image: '', old_engineering_drawing_image: '', tawkeel_tasaheel_image: '',
     modify_pharmacy_door: false,
   }
   const [areasMode, setAreasMode] = useState(null)
@@ -750,7 +767,7 @@ const PharmacyLicenses = () => {
   const fulfillmentDocs = [
     'توكيل تساهيل', 'صحيفة حالة جنائية', 'بطاقة رقم قومي', 'كارنية النقابة العامة', 'شهادة ميلاد',
     'ترخيص مزاولة مهنة', 'شهادات هيئة الدواء', 'شهادة قيد النقابة', 'موافقة اسم تجاري',
-    'أصل رخصة الصيدلية', 'عقد بيع الجدك', 'سند الحيازة', 'طلب المشتري',
+    'أصل رخصة الصيدلية', 'عقد بيع الجدك', 'سند الحيازة', 'طلب نقل الملكية',
   ]
 
   const handleTransferChange = (e) => {
@@ -938,7 +955,7 @@ const PharmacyLicenses = () => {
         setRenewalWarehouseData(initialRenewalWarehouseData)
       }
       if (lt.startsWith('تعديل رسم هندسي') && ld) {
-        setAreasMode(lt.includes('حذف') ? 'delete' : 'add')
+        setAreasMode(lt.includes('حذف') ? 'delete' : (lt.includes('تعديل داخلي') ? 'internal' : 'add'))
         setAreasData({ ...initialAreasData, ...ld })
       }
       if (ld) {
@@ -1308,6 +1325,17 @@ const PharmacyLicenses = () => {
     if (activeTab === 'حسابات عملاء التراخيص') {
       load(true)
       loadFinanceRequestsList()
+      ;(async () => {
+        try {
+          const rej = await dataApi.getTreasuryRejections('pharmacy_licenses', branchFilter)
+          const visible = dataApi.filterUndismissedTreasuryRejections(rej.items || [])
+          if (!cancelled) setTreasuryRejections(visible)
+        } catch {
+          if (!cancelled) setTreasuryRejections([])
+        }
+      })()
+    } else {
+      setTreasuryRejections([])
     }
     return () => { cancelled = true }
   }, [activeTab, branchFilter])
@@ -1646,7 +1674,11 @@ const PharmacyLicenses = () => {
       const data = {
         id: generateUUID(),
         establishment_id: null,
-        license_type: areasMode === 'add' ? 'تعديل رسم هندسي - إضافة' : 'تعديل رسم هندسي - حذف',
+        license_type: areasMode === 'delete'
+          ? 'تعديل رسم هندسي - حذف'
+          : areasMode === 'internal'
+            ? 'تعديل رسم هندسي - تعديل داخلي'
+            : 'تعديل رسم هندسي - إضافة',
         client_name: areasData.client_name || null,
         client_address: areasData.client_address || null,
         client_national_id: areasData.national_id || null,
@@ -1833,6 +1865,18 @@ const PharmacyLicenses = () => {
       [name]: type === 'checkbox' ? checked : value,
     }))
   }
+
+  const applyCustomerToLocationOwner = (c) => ({
+    owner_name: c.client_name || '',
+    owner_mobile: c.phone || '',
+    owner_address: c.address || '',
+    owner_national_id: c.national_id || '',
+    owner_email: c.email || '',
+    general_registration_number: c.general_syndicate_registration || '',
+    sub_registration_number: c.branch_syndicate_registration || '',
+    professional_license: c.professional_license || '',
+    graduation_year: c.graduation_year || '',
+  })
 
   const getOrderedFulfillmentItems = (sectionKey, items) => {
     const list = Array.isArray(items) ? items : []
@@ -2152,7 +2196,7 @@ const PharmacyLicenses = () => {
                             name="client_name"
                             value={formData.client_name}
                             onChange={(val) => setFormData((p) => ({ ...p, client_name: val }))}
-                            onSearch={(q) => dataApi.getCustomers(q, true)}
+                            onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
                             onSelect={(c) => {
                               setFormData((p) => ({
                                 ...p,
@@ -2179,6 +2223,7 @@ const PharmacyLicenses = () => {
                             }}
                             displayField="client_name"
                             subField="phone"
+                            customerServiceHistory={{ phone: formData.client_mobile, nationalId: formData.client_national_id, branch: branchFilter }}
                             required
                           />
                         </div>
@@ -2195,10 +2240,22 @@ const PharmacyLicenses = () => {
                   </h3>
                   <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
                     <div>
-                      <label className="block text-sm font-medium text-slate-400 mb-1">
-                        {isHospitalPharmacy() ? 'اسم المفوض' : 'اسم الصاحب'} <span className="text-red-400">*</span>
-                      </label>
-                      <input name="owner_name" value={locationData.owner_name} onChange={handleLocationChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      <AutoCompleteInput
+                        label={isHospitalPharmacy() ? 'اسم المفوض' : 'اسم الصاحب'}
+                        name="owner_name"
+                        value={locationData.owner_name}
+                        onChange={(val) => setLocationData((p) => ({ ...p, owner_name: val }))}
+                        onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
+                        onSelect={(c) => setLocationData((p) => ({ ...p, ...applyCustomerToLocationOwner(c) }))}
+                        displayField="client_name"
+                        subField="phone"
+                        customerServiceHistory={{
+                          phone: locationData.owner_mobile,
+                          nationalId: locationData.owner_national_id,
+                          branch: branchFilter,
+                        }}
+                        required
+                      />
                     </div>
                     <div>
                       <label className="block text-sm font-medium text-slate-400 mb-1">رقم التلفون <span className="text-red-400">*</span></label>
@@ -2387,6 +2444,7 @@ const PharmacyLicenses = () => {
                             { key: 'warehouse_fulfillment_companies_tax_card', label: 'للشركات بطاقة ضريبية', imagesKey: 'warehouse_fulfillment_companies_tax_card_images' },
                             { key: 'warehouse_fulfillment_companies_commercial_registry', label: 'للشركات سجل تجاري', imagesKey: 'warehouse_fulfillment_companies_commercial_registry_images' },
                             { key: 'warehouse_fulfillment_companies_board_authorization', label: 'للشركات تفويض رئيس مجلس الادارة بصدور الرخصة بأسم المفوض', imagesKey: 'warehouse_fulfillment_companies_board_authorization_images' },
+                            { key: 'warehouse_fulfillment_tasaheel_authorization', label: 'توكيل تساهيل', imagesKey: 'warehouse_fulfillment_tasaheel_authorization_images' },
                           ]).filter((item) => {
                             if (formData.license_type === 'ملحق تابع مخزن ادوية') {
                               return item.key !== 'warehouse_fulfillment_water' && item.key !== 'warehouse_fulfillment_central_certificate'
@@ -2486,8 +2544,21 @@ const PharmacyLicenses = () => {
                         <h4 className="text-md font-medium text-cyan-200/90 mb-3">بيانات مالك المخزن</h4>
                         <div className="space-y-4">
                           <div>
-                            <label className="block text-sm font-medium text-slate-400 mb-1">اسم الصاحب</label>
-                            <input name="owner_name" value={locationData.owner_name} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                            <AutoCompleteInput
+                              label="اسم الصاحب"
+                              name="owner_name"
+                              value={locationData.owner_name}
+                              onChange={(val) => setLocationData((p) => ({ ...p, owner_name: val }))}
+                              onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
+                              onSelect={(c) => setLocationData((p) => ({ ...p, ...applyCustomerToLocationOwner(c) }))}
+                              displayField="client_name"
+                              subField="phone"
+                              customerServiceHistory={{
+                                phone: locationData.owner_mobile,
+                                nationalId: locationData.owner_national_id,
+                                branch: branchFilter,
+                              }}
+                            />
                           </div>
                           <div>
                             <label className="block text-sm font-medium text-slate-400 mb-1">عنوان الصاحب</label>
@@ -2534,10 +2605,21 @@ const PharmacyLicenses = () => {
                             />
                           </div>
                           <div>
-                            <label className="block text-sm font-medium text-slate-400 mb-1">
-                              {isHospitalPharmacy() ? 'المفوض' : 'الصاحب'} <span className="text-red-400">*</span>
-                            </label>
-                            <input name="pharmacy_owner" value={locationData.pharmacy_owner} onChange={handleLocationChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                            <AutoCompleteInput
+                              label={isHospitalPharmacy() ? 'المفوض' : 'الصاحب'}
+                              name="pharmacy_owner"
+                              value={locationData.pharmacy_owner}
+                              onChange={(val) => setLocationData((p) => ({ ...p, pharmacy_owner: val }))}
+                              onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
+                              onSelect={(c) => setLocationData((p) => ({
+                                ...p,
+                                pharmacy_owner: c.client_name || '',
+                              }))}
+                              displayField="client_name"
+                              subField="phone"
+                              customerServiceHistory={{ phone: '', nationalId: '', branch: branchFilter }}
+                              required
+                            />
                           </div>
                           <div>
                             <label className="block text-sm font-medium text-slate-400 mb-1">العنوان</label>
@@ -2672,6 +2754,7 @@ const PharmacyLicenses = () => {
                                 { key: 'pharmacy_in_hospital_fulfillment_delegate_fish', label: 'فيش المفوض', imageKey: 'pharmacy_in_hospital_fulfillment_delegate_fish_image' },
                                 { key: 'pharmacy_in_hospital_fulfillment_delegate_birth_certificate', label: 'شهادة ميلاد المفوض', imageKey: 'pharmacy_in_hospital_fulfillment_delegate_birth_certificate_image' },
                                 { key: 'pharmacy_in_hospital_fulfillment_engineering_drawing', label: 'الرسم الهندسي', imageKey: 'pharmacy_in_hospital_fulfillment_engineering_drawing_image' },
+                                { key: 'pharmacy_in_hospital_fulfillment_tasaheel_authorization', label: 'توكيل تساهيل', imageKey: 'pharmacy_in_hospital_fulfillment_tasaheel_authorization_image' },
                               ]).map(({ key, label, imageKey }, idx, arr) => (
                                 <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
                                   <label className="flex items-center gap-2 cursor-pointer shrink-0">
@@ -2763,6 +2846,7 @@ const PharmacyLicenses = () => {
                                 { key: 'hospital_fulfillment_waste_incinerator', label: 'ما يفيد الاشتراك او التعاقد مع محرقة النفايات', imagesKey: 'hospital_fulfillment_waste_incinerator_images' },
                                 { key: 'hospital_fulfillment_civil_defense', label: 'شهادة من الدفاع المدني للحماية من الحريق', imagesKey: 'hospital_fulfillment_civil_defense_images' },
                                 { key: 'hospital_fulfillment_central_administration_letter', label: 'خطاب من الادارة المركزية للمؤسسات العلاجية غير الحكومية', imagesKey: 'hospital_fulfillment_central_administration_letter_images' },
+                                { key: 'hospital_fulfillment_tasaheel_authorization', label: 'توكيل تساهيل', imagesKey: 'hospital_fulfillment_tasaheel_authorization_images' },
                               ]).map(({ key, label, imagesKey }, idx, arr) => {
                                 const images = Array.isArray(locationData[imagesKey]) ? locationData[imagesKey] : []
                                 return (
@@ -2884,6 +2968,7 @@ const PharmacyLicenses = () => {
                                 { key: 'specialist_clinic_fulfillment_environmental_approval', label: 'الموافقة البيئية', imagesKey: 'specialist_clinic_fulfillment_environmental_approval_images' },
                                 { key: 'specialist_clinic_fulfillment_civil_defense', label: 'شهادة الحماية المدنية', imagesKey: 'specialist_clinic_fulfillment_civil_defense_images' },
                                 { key: 'specialist_clinic_fulfillment_investment_authority', label: 'شركات تسجيل هيئة الاستثمار', imagesKey: 'specialist_clinic_fulfillment_investment_authority_images' },
+                                { key: 'specialist_clinic_fulfillment_tasaheel_authorization', label: 'توكيل تساهيل', imagesKey: 'specialist_clinic_fulfillment_tasaheel_authorization_images' },
                               ]).map(({ key, label, imagesKey }, idx, arr) => {
                                 const images = Array.isArray(locationData[imagesKey]) ? locationData[imagesKey] : []
                                 return (
@@ -3004,6 +3089,7 @@ const PharmacyLicenses = () => {
                                 { key: 'clinic_fulfillment_clinic_room_photo', label: 'صورة حجرة الكشف ومدخل العيادة', imagesKey: 'clinic_fulfillment_clinic_room_photo_images' },
                                 { key: 'clinic_fulfillment_civil_defense', label: 'شهادة الحماية المدنية', imagesKey: 'clinic_fulfillment_civil_defense_images' },
                                 { key: 'clinic_fulfillment_district_reply', label: 'جواب الحي / الجهاز (إداري)', imagesKey: 'clinic_fulfillment_district_reply_images' },
+                                { key: 'clinic_fulfillment_tasaheel_authorization', label: 'توكيل تساهيل', imagesKey: 'clinic_fulfillment_tasaheel_authorization_images' },
                               ]).map(({ key, label, imagesKey }, idx, arr) => {
                                 const images = Array.isArray(locationData[imagesKey]) ? locationData[imagesKey] : []
                                 return (
@@ -3125,6 +3211,7 @@ const PharmacyLicenses = () => {
                                 { key: 'specialist_clinic_fulfillment_environmental_approval', label: 'الموافقة البيئية', imagesKey: 'specialist_clinic_fulfillment_environmental_approval_images' },
                                 { key: 'specialist_clinic_fulfillment_civil_defense', label: 'شهادة الحماية المدنية', imagesKey: 'specialist_clinic_fulfillment_civil_defense_images' },
                                 { key: 'specialist_clinic_fulfillment_investment_authority', label: 'شركات تسجيل هيئة الاستثمار', imagesKey: 'specialist_clinic_fulfillment_investment_authority_images' },
+                                { key: 'specialist_clinic_fulfillment_tasaheel_authorization', label: 'توكيل تساهيل', imagesKey: 'specialist_clinic_fulfillment_tasaheel_authorization_images' },
                               ]).map(({ key, label, imagesKey }, idx, arr) => {
                                 const images = Array.isArray(locationData[imagesKey]) ? locationData[imagesKey] : []
                                 return (
@@ -3237,6 +3324,7 @@ const PharmacyLicenses = () => {
                                 ]),
                                 { key: 'fulfillment_possession_document', label: 'سند الحيازة' },
                                 { key: 'fulfillment_engineering_drawing', label: 'الرسم الهندسي المعتمد من نقابة المهندسين' },
+                                { key: 'fulfillment_tasaheel_authorization', label: 'توكيل تساهيل' },
                               ]).map(({ key, label }, idx, arr) => {
                                 const hasAlert = selectedLicense && getAlertsForRecord(selectedLicense).some((a) => a.key === key)
                                 return (
@@ -3488,6 +3576,39 @@ const PharmacyLicenses = () => {
 
                   <div className="pt-6 border-t border-white/10">
                     <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2 mb-4">العملاء وحساباتهم</h3>
+                    {treasuryRejections.length > 0 && (
+                      <div className="mb-4 space-y-2">
+                        <h4 className="text-sm font-bold text-rose-300">طلبات مالية رُفضت من الماليات</h4>
+                        {treasuryRejections.map((rj) => (
+                          <div
+                            key={rj.id}
+                            className="rounded-xl border border-rose-500/40 bg-rose-950/20 p-3 text-sm text-slate-200"
+                          >
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                              <div>
+                                <span className="text-rose-200 font-medium">
+                                  {(rj.request_type || rj.type) === 'deposit' ? 'إيداع' : 'سحب'} — {Number(rj.amount || 0).toFixed(2)}
+                                </span>
+                                {rj.category ? <span className="text-slate-400 mr-2"> — {rj.category}</span> : null}
+                                {rj.notes ? <p className="text-slate-500 text-xs mt-1">{rj.notes}</p> : null}
+                                <p className="text-rose-100/90 mt-2"><span className="text-slate-400">سبب الرفض: </span>{rj.rejection_reason || '—'}</p>
+                                {rj.rejected_at ? <p className="text-slate-500 text-xs mt-1">{new Date(rj.rejected_at).toLocaleString('ar-EG')}</p> : null}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  dataApi.dismissTreasuryRejection(rj.id)
+                                  setTreasuryRejections((prev) => prev.filter((x) => x.id !== rj.id))
+                                }}
+                                className="shrink-0 px-2 py-1 rounded-lg bg-slate-600/80 hover:bg-slate-500 text-xs text-white"
+                              >
+                                إخفاء
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     <p className="text-slate-400 text-sm mb-4">اضغط على الطلب لفتح إيداع وسحب من فلوس العميل. أو اضغط «فتح الطلب» للانتقال لصفحة الطلب.</p>
                     {!selectedFinanceRequest ? (
                       <div className="space-y-2 max-h-64 overflow-y-auto mb-6">
@@ -3701,10 +3822,11 @@ const PharmacyLicenses = () => {
                           name="client_name"
                           value={transferData.client_name}
                           onChange={(val) => setTransferData((p) => ({ ...p, client_name: val }))}
-                          onSearch={(q) => dataApi.getCustomers(q, true)}
+                          onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
                           onSelect={(c) => setTransferData((p) => ({ ...p, client_name: c.client_name || '', client_address: c.address || '', national_id: c.national_id || '', client_phone: c.phone || '', client_email: c.email || '', client_job: c.job || '', client_role: c.client_classification || '' }))}
                           displayField="client_name"
                           subField="phone"
+                          customerServiceHistory={{ phone: transferData.client_phone, nationalId: transferData.national_id, branch: branchFilter }}
                           required
                         />
                       </div>
@@ -3804,8 +3926,21 @@ const PharmacyLicenses = () => {
                         </select>
                       </div>
                       <div>
-                        <label className="block text-sm font-medium text-slate-400 mb-1">اسم الصاحب</label>
-                        <input name="owner_name" value={transferData.owner_name} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        <AutoCompleteInput
+                          label="اسم الصاحب"
+                          name="owner_name"
+                          value={transferData.owner_name}
+                          onChange={(val) => setTransferData((p) => ({ ...p, owner_name: val }))}
+                          onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
+                          onSelect={(c) => setTransferData((p) => ({ ...p, owner_name: c.client_name || '' }))}
+                          displayField="client_name"
+                          subField="phone"
+                          customerServiceHistory={{
+                            phone: transferData.client_phone,
+                            nationalId: transferData.national_id,
+                            branch: branchFilter,
+                          }}
+                        />
                       </div>
                       <div>
                         <label className="block text-sm font-medium text-slate-400 mb-1">مالك العقار</label>
@@ -3937,8 +4072,31 @@ const PharmacyLicenses = () => {
                   <CollapsibleSection title="بيانات البائع" defaultOpen={false}>
                   <div className="space-y-4">
                       <div>
-                        <label className="block text-sm font-medium text-slate-400 mb-1">اسم الصاحب</label>
-                        <input name="seller_name" value={transferData.seller_name} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        <AutoCompleteInput
+                          label="اسم الصاحب"
+                          name="seller_name"
+                          value={transferData.seller_name}
+                          onChange={(val) => setTransferData((p) => ({ ...p, seller_name: val }))}
+                          onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
+                          onSelect={(c) => setTransferData((p) => ({
+                            ...p,
+                            seller_name: c.client_name || '',
+                            seller_address: c.address || '',
+                            seller_national_id: c.national_id || '',
+                            seller_mobile: c.phone || '',
+                            seller_email: c.email || '',
+                            seller_general_reg: c.general_syndicate_registration || '',
+                            seller_sub_reg: c.branch_syndicate_registration || '',
+                            seller_graduation: c.graduation_year || '',
+                          }))}
+                          displayField="client_name"
+                          subField="phone"
+                          customerServiceHistory={{
+                            phone: transferData.seller_mobile,
+                            nationalId: transferData.seller_national_id,
+                            branch: branchFilter,
+                          }}
+                        />
                       </div>
                       <div>
                         <label className="block text-sm font-medium text-slate-400 mb-1">عنوان الصاحب</label>
@@ -3980,8 +4138,31 @@ const PharmacyLicenses = () => {
                   <CollapsibleSection title="بيانات المشتري" defaultOpen={false}>
                   <div className="space-y-4">
                       <div>
-                        <label className="block text-sm font-medium text-slate-400 mb-1">اسم المشتري</label>
-                        <input name="buyer_name" value={transferData.buyer_name} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        <AutoCompleteInput
+                          label="اسم المشتري"
+                          name="buyer_name"
+                          value={transferData.buyer_name}
+                          onChange={(val) => setTransferData((p) => ({ ...p, buyer_name: val }))}
+                          onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
+                          onSelect={(c) => setTransferData((p) => ({
+                            ...p,
+                            buyer_name: c.client_name || '',
+                            buyer_address: c.address || '',
+                            buyer_national_id: c.national_id || '',
+                            buyer_mobile: c.phone || '',
+                            buyer_email: c.email || '',
+                            buyer_general_reg: c.general_syndicate_registration || '',
+                            buyer_sub_reg: c.branch_syndicate_registration || '',
+                            buyer_graduation: c.graduation_year || '',
+                          }))}
+                          displayField="client_name"
+                          subField="phone"
+                          customerServiceHistory={{
+                            phone: transferData.buyer_mobile,
+                            nationalId: transferData.buyer_national_id,
+                            branch: branchFilter,
+                          }}
+                        />
                       </div>
                       <div>
                         <label className="block text-sm font-medium text-slate-400 mb-1">عنوان المشتري</label>
@@ -4157,6 +4338,7 @@ const PharmacyLicenses = () => {
                         { key: 'warehouse_fulfillment_companies_tax_card', label: 'للشركات بطاقة ضريبية', imagesKey: 'warehouse_fulfillment_companies_tax_card_images' },
                         { key: 'warehouse_fulfillment_companies_commercial_registry', label: 'للشركات سجل تجاري', imagesKey: 'warehouse_fulfillment_companies_commercial_registry_images' },
                         { key: 'warehouse_fulfillment_companies_board_authorization', label: 'للشركات تفويض رئيس مجلس الادارة بصدور الرخصة بأسم المفوض', imagesKey: 'warehouse_fulfillment_companies_board_authorization_images' },
+                        { key: 'warehouse_fulfillment_tasaheel_authorization', label: 'توكيل تساهيل', imagesKey: 'warehouse_fulfillment_tasaheel_authorization_images' },
                       ]).map(({ key, label, imagesKey }, idx, arr) => {
                         const images = Array.isArray(transferWarehouseData[imagesKey]) ? transferWarehouseData[imagesKey] : []
                         return (
@@ -4231,8 +4413,31 @@ const PharmacyLicenses = () => {
                   <CollapsibleSection title="بيانات المشتري" defaultOpen={false}>
                     <div className="space-y-4">
                       <div>
-                        <label className="block text-sm font-medium text-slate-400 mb-1">اسم المشتري</label>
-                        <input name="buyer_name" value={transferWarehouseData.buyer_name} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        <AutoCompleteInput
+                          label="اسم المشتري"
+                          name="buyer_name"
+                          value={transferWarehouseData.buyer_name}
+                          onChange={(val) => setTransferWarehouseData((p) => ({ ...p, buyer_name: val }))}
+                          onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
+                          onSelect={(c) => setTransferWarehouseData((p) => ({
+                            ...p,
+                            buyer_name: c.client_name || '',
+                            buyer_address: c.address || '',
+                            buyer_national_id: c.national_id || '',
+                            buyer_mobile: c.phone || '',
+                            buyer_email: c.email || '',
+                            buyer_general_reg: c.general_syndicate_registration || '',
+                            buyer_sub_reg: c.branch_syndicate_registration || '',
+                            buyer_graduation: c.graduation_year || '',
+                          }))}
+                          displayField="client_name"
+                          subField="phone"
+                          customerServiceHistory={{
+                            phone: transferWarehouseData.buyer_mobile,
+                            nationalId: transferWarehouseData.buyer_national_id,
+                            branch: branchFilter,
+                          }}
+                        />
                       </div>
                       <div>
                         <label className="block text-sm font-medium text-slate-400 mb-1">عنوان المشتري</label>
@@ -4286,7 +4491,7 @@ const PharmacyLicenses = () => {
                           name="client_name"
                           value={renewalWarehouseData.client_name}
                           onChange={(val) => setRenewalWarehouseData((p) => ({ ...p, client_name: val }))}
-                          onSearch={(q) => dataApi.getCustomers(q, true)}
+                          onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
                           onSelect={(c) => setRenewalWarehouseData((p) => ({
                             ...p,
                             client_name: c.client_name || '',
@@ -4297,6 +4502,7 @@ const PharmacyLicenses = () => {
                           }))}
                           displayField="client_name"
                           subField="phone"
+                          customerServiceHistory={{ phone: renewalWarehouseData.client_mobile, nationalId: renewalWarehouseData.client_national_id, branch: branchFilter }}
                           required
                         />
                       </div>
@@ -4334,7 +4540,7 @@ const PharmacyLicenses = () => {
                           name="owner_name"
                           value={renewalWarehouseData.owner_name}
                           onChange={(val) => setRenewalWarehouseData((p) => ({ ...p, owner_name: val }))}
-                          onSearch={(q) => dataApi.getCustomers(q, true)}
+                          onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
                           onSelect={(c) => setRenewalWarehouseData((p) => ({
                             ...p,
                             owner_name: c.client_name || '',
@@ -4345,6 +4551,11 @@ const PharmacyLicenses = () => {
                           }))}
                           displayField="client_name"
                           subField="phone"
+                          customerServiceHistory={{
+                            phone: renewalWarehouseData.owner_mobile,
+                            nationalId: renewalWarehouseData.owner_national_id,
+                            branch: branchFilter,
+                          }}
                         />
                       </div>
                       <div>
@@ -4445,6 +4656,7 @@ const PharmacyLicenses = () => {
                         { key: 'renewal_fulfillment_manager_professional_license', label: 'ترخيص مزاولة المهنة للمدير', imagesKey: 'renewal_fulfillment_manager_professional_license_images' },
                         { key: 'renewal_fulfillment_possession_document', label: 'سند حيازة', imagesKey: 'renewal_fulfillment_possession_document_images' },
                         { key: 'renewal_fulfillment_original_license', label: 'اصل الرخصة', imagesKey: 'renewal_fulfillment_original_license_images' },
+                        { key: 'renewal_fulfillment_tasaheel_authorization', label: 'توكيل تساهيل', imagesKey: 'renewal_fulfillment_tasaheel_authorization_images' },
                       ]).map(({ key, label, imagesKey }, idx, arr) => {
                         const images = Array.isArray(renewalWarehouseData[imagesKey]) ? renewalWarehouseData[imagesKey] : []
                         return (
@@ -4529,6 +4741,15 @@ const PharmacyLicenses = () => {
                   <div className="flex gap-2">
                     <button
                       type="button"
+                      onClick={() => setAreasMode(areasMode === 'internal' ? null : 'internal')}
+                      className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+                        areasMode === 'internal' ? 'bg-cyan-500/30 text-cyan-200 border border-cyan-500/50' : 'bg-slate-600/70 hover:bg-slate-600 text-slate-300'
+                      }`}
+                    >
+                      تعديل داخلي
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setAreasMode(areasMode === 'add' ? null : 'add')}
                       className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
                         areasMode === 'add' ? 'bg-cyan-500/30 text-cyan-200 border border-cyan-500/50' : 'bg-slate-600/70 hover:bg-slate-600 text-slate-300'
@@ -4547,7 +4768,7 @@ const PharmacyLicenses = () => {
                     </button>
                   </div>
 
-                  {areasMode === 'add' && (
+                  {(areasMode === 'add' || areasMode === 'internal') && (
                     <form className="space-y-6" onSubmit={handleAreasRegister}>
                       <div className="space-y-4">
                         <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">بيانات العميل</h3>
@@ -4557,10 +4778,11 @@ const PharmacyLicenses = () => {
                             name="client_name"
                             value={areasData.client_name}
                             onChange={(val) => setAreasData((p) => ({ ...p, client_name: val }))}
-                            onSearch={(q) => dataApi.getCustomers(q, true)}
+                            onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
                             onSelect={(c) => setAreasData((p) => ({ ...p, client_name: c.client_name || '', client_address: c.address || '', national_id: c.national_id || '', client_phone: c.phone || '', client_email: c.email || '', client_job: c.job || '', client_role: c.client_classification || '' }))}
                             displayField="client_name"
                             subField="phone"
+                            customerServiceHistory={{ phone: areasData.client_phone, nationalId: areasData.national_id, branch: branchFilter }}
                             required
                           />
                         </div>
@@ -4649,8 +4871,21 @@ const PharmacyLicenses = () => {
                           <input name="establishment_status" value={areasData.establishment_status} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                         </div>
                         <div>
-                          <label className="block text-sm font-medium text-slate-400 mb-1">اسم الصاحب</label>
-                          <input name="owner_name" value={areasData.owner_name} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          <AutoCompleteInput
+                            label="اسم الصاحب"
+                            name="owner_name"
+                            value={areasData.owner_name}
+                            onChange={(val) => setAreasData((p) => ({ ...p, owner_name: val }))}
+                            onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
+                            onSelect={(c) => setAreasData((p) => ({ ...p, owner_name: c.client_name || '' }))}
+                            displayField="client_name"
+                            subField="phone"
+                            customerServiceHistory={{
+                              phone: areasData.client_phone,
+                              nationalId: areasData.national_id,
+                              branch: branchFilter,
+                            }}
+                          />
                         </div>
                         <div>
                           <label className="block text-sm font-medium text-slate-400 mb-1">الترخيص</label>
@@ -4664,17 +4899,14 @@ const PharmacyLicenses = () => {
                           <label className="block text-sm font-medium text-slate-400 mb-1">ترخيص العقار</label>
                           <input name="property_license" value={areasData.property_license} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                         </div>
-                        <div>
-                          <label className="block text-sm font-medium text-slate-400 mb-1">حيازة الجزء المضاف</label>
-                          <input name="added_part_possession" value={areasData.added_part_possession} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
-                        </div>
                         <div className="border-t border-slate-600/50 pt-6">
                           <h4 className="text-md font-medium text-cyan-200/90 mb-3">المستندات</h4>
                           <div className="space-y-4">
                             {getOrderedFulfillmentItems('engineering_drawing', [
-                              { key: 'license_photo', label: 'صورة الرخصة', imgKey: 'license_photo_image' },
-                              { key: 'district_reply', label: 'جواب الحي / الجهاز', imgKey: 'district_reply_image' },
-                              { key: 'engineering_drawing', label: 'الرسم الهندسي', imgKey: 'engineering_drawing_image' },
+                              { key: 'license_photo', label: 'اصل الرخصة', imgKey: 'license_photo_image' },
+                              { key: 'engineering_drawing', label: 'الرسم الهندسي الجديد معتمد', imgKey: 'engineering_drawing_image' },
+                              { key: 'old_engineering_drawing', label: 'صورة من الرسم الهندسي القديم', imgKey: 'old_engineering_drawing_image' },
+                              { key: 'tawkeel_tasaheel', label: 'توكيل تساهيل', imgKey: 'tawkeel_tasaheel_image' },
                             ]).map(({ key, label, imgKey }, idx, arr) => (
                               <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
                                 <label className="flex items-center gap-2 cursor-pointer shrink-0">
@@ -4722,7 +4954,7 @@ const PharmacyLicenses = () => {
                           </div>
                         </div>
                         <div>
-                          <label className="block text-sm font-medium text-slate-400 mb-1">المساحة المراد اضافتها</label>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">{areasMode === 'internal' ? 'التعديل المطلوب' : 'المساحة المراد اضافتها'}</label>
                           <input name="area_to_add" value={areasData.area_to_add} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                         </div>
                         <div>
@@ -4757,10 +4989,11 @@ const PharmacyLicenses = () => {
                             name="client_name"
                             value={areasData.client_name}
                             onChange={(val) => setAreasData((p) => ({ ...p, client_name: val }))}
-                            onSearch={(q) => dataApi.getCustomers(q, true)}
+                            onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
                             onSelect={(c) => setAreasData((p) => ({ ...p, client_name: c.client_name || '', client_address: c.address || '', national_id: c.national_id || '', client_phone: c.phone || '', client_email: c.email || '', client_job: c.job || '', client_role: c.client_classification || '' }))}
                             displayField="client_name"
                             subField="phone"
+                            customerServiceHistory={{ phone: areasData.client_phone, nationalId: areasData.national_id, branch: branchFilter }}
                             required
                           />
                         </div>
@@ -4849,8 +5082,21 @@ const PharmacyLicenses = () => {
                           <input name="establishment_status" value={areasData.establishment_status} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                         </div>
                         <div>
-                          <label className="block text-sm font-medium text-slate-400 mb-1">اسم الصاحب</label>
-                          <input name="owner_name" value={areasData.owner_name} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          <AutoCompleteInput
+                            label="اسم الصاحب"
+                            name="owner_name"
+                            value={areasData.owner_name}
+                            onChange={(val) => setAreasData((p) => ({ ...p, owner_name: val }))}
+                            onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
+                            onSelect={(c) => setAreasData((p) => ({ ...p, owner_name: c.client_name || '' }))}
+                            displayField="client_name"
+                            subField="phone"
+                            customerServiceHistory={{
+                              phone: areasData.client_phone,
+                              nationalId: areasData.national_id,
+                              branch: branchFilter,
+                            }}
+                          />
                         </div>
                         <div>
                           <label className="block text-sm font-medium text-slate-400 mb-1">الترخيص</label>
@@ -4863,10 +5109,6 @@ const PharmacyLicenses = () => {
                         <div>
                           <label className="block text-sm font-medium text-slate-400 mb-1">ترخيص العقار</label>
                           <input name="property_license" value={areasData.property_license} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium text-slate-400 mb-1">حيازة الجزء المضاف</label>
-                          <input name="added_part_possession" value={areasData.added_part_possession} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                         </div>
                         <div>
                           <label className="block text-sm font-medium text-slate-400 mb-1">المساحة المراد حذفها</label>
@@ -4885,8 +5127,8 @@ const PharmacyLicenses = () => {
                           <div className="space-y-4">
                             {getOrderedFulfillmentItems('engineering_drawing', [
                               { key: 'license_photo', label: 'صورة الرخصة', imgKey: 'license_photo_image' },
-                              { key: 'district_reply', label: 'جواب الحي / الجهاز', imgKey: 'district_reply_image' },
                               { key: 'engineering_drawing', label: 'الرسم الهندسي', imgKey: 'engineering_drawing_image' },
+                              { key: 'tawkeel_tasaheel', label: 'توكيل تساهيل', imgKey: 'tawkeel_tasaheel_image' },
                             ]).map(({ key, label, imgKey }, idx, arr) => (
                               <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
                                 <label className="flex items-center gap-2 cursor-pointer shrink-0">

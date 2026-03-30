@@ -440,6 +440,31 @@ class PendingTreasuryRequest(models.Model):
         ordering = ['-created_at']
 
 
+class TreasuryRejectionLog(models.Model):
+    """سجل رفض طلب إيداع/سحب معلق (يُعرض في صفحة متابعة الطلبات الأصلية)."""
+    id = models.CharField(primary_key=True, max_length=36)
+    pending_request_id = models.CharField(max_length=36, blank=True, null=True)
+    request_type = models.CharField(max_length=20, blank=True, null=True)
+    amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    category = models.CharField(max_length=255, blank=True, null=True)
+    payment_method = models.CharField(max_length=20, blank=True, null=True)
+    notes = models.TextField(blank=True, null=True)
+    from_page = models.CharField(max_length=100, blank=True, null=True)
+    linked_module_key = models.CharField(max_length=100, blank=True, null=True)
+    linked_request_id = models.CharField(max_length=36, blank=True, null=True)
+    expense_item = models.CharField(max_length=255, blank=True, null=True)
+    rejection_reason = models.TextField(blank=True, null=True)
+    branch = models.CharField(max_length=20, blank=True, null=True)
+    rejected_by_user_id = models.CharField(max_length=36, blank=True, null=True)
+    rejected_by_username = models.CharField(max_length=255, blank=True, null=True)
+    rejected_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        managed = False
+        db_table = 'treasury_rejection_log'
+        ordering = ['-rejected_at']
+
+
 class TreasuryTransaction(models.Model):
     id = models.CharField(primary_key=True, max_length=36)
     transaction_type = models.CharField(max_length=20, blank=True, null=True)  # deposit, expense

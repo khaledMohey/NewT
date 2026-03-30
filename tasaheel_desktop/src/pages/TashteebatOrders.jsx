@@ -181,7 +181,7 @@ const TashteebatOrders = () => {
           branchFilter,
         })
       }
-      const syncTitle = 'تساهيل تسويق طلبات - تشطيبات'
+      const syncTitle = 'طلبات (تشطيبات)'
       if (selectedRecord?.id) {
         const res = await dataApi.updateMarketingOrder(selectedRecord.id, payload)
         if (res?.success) {
@@ -288,10 +288,11 @@ const TashteebatOrders = () => {
                       name="client_name"
                       value={clientData.client_name}
                       onChange={(val) => setClientData((p) => ({ ...p, client_name: val }))}
-                      onSearch={(q) => dataApi.getCustomers(q, true)}
+                      onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
                       onSelect={(c) => setClientData((p) => ({ ...p, client_name: c.client_name || '', client_address: c.address || '', national_id: c.national_id || '', client_phone: c.phone || '', client_email: c.email || '', client_job: c.job || '', client_role: c.client_classification || '' }))}
                       displayField="client_name"
                       subField="phone"
+                      customerServiceHistory={{ phone: clientData.client_phone, nationalId: clientData.national_id, branch: branchFilter }}
                       required
                     />
                     <div><label className="block text-sm font-medium text-slate-400 mb-1">وظيفة العميل</label><input name="client_job" value={clientData.client_job} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>

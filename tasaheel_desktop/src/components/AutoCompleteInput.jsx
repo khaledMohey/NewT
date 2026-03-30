@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
+import CustomerServiceHistoryHint from './CustomerServiceHistoryHint'
 
 const AutoCompleteInput = ({
   value,
@@ -13,6 +14,8 @@ const AutoCompleteInput = ({
   name,
   type = 'text',
   required = false,
+  /** { phone, nationalId, branch } | true — يعرض سجل خدمات سابقة للعميل (فهرس المالية) */
+  customerServiceHistory = null,
 }) => {
   const [suggestions, setSuggestions] = useState([])
   const [showDropdown, setShowDropdown] = useState(false)
@@ -104,6 +107,14 @@ const AutoCompleteInput = ({
             </div>
           ))}
         </div>
+      )}
+      {customerServiceHistory && (
+        <CustomerServiceHistoryHint
+          clientName={value}
+          phone={typeof customerServiceHistory === 'object' && customerServiceHistory !== null ? (customerServiceHistory.phone ?? '') : ''}
+          nationalId={typeof customerServiceHistory === 'object' && customerServiceHistory !== null ? (customerServiceHistory.nationalId ?? '') : ''}
+          branch={typeof customerServiceHistory === 'object' && customerServiceHistory !== null ? (customerServiceHistory.branch ?? null) : null}
+        />
       )}
     </div>
   )

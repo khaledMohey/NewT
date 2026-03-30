@@ -182,6 +182,7 @@ const CustomersList = ({ officeServicesMode = false }) => {
   const [selectedOfficeOrder, setSelectedOfficeOrder] = useState(null)
   const [officeOrderDetails, setOfficeOrderDetails] = useState(null)
   const [officeOrderTx, setOfficeOrderTx] = useState({ payments: [], expenses: [], totals: { total_payments: 0, total_expenses: 0, client_money_remaining_with_us: 0 } })
+  const [officeTreasuryRejections, setOfficeTreasuryRejections] = useState([])
 
   const sortedCustomers = useMemo(() => {
     const dateKey = (c) => (c.updated_at || c.created_at || c.id || '').toString()
@@ -277,6 +278,24 @@ const CustomersList = ({ officeServicesMode = false }) => {
     if (officeServicesMode) {
       fetchCustomers({ searchQuery: '', searchByName: false, page: 0 })
     }
+  }, [officeServicesMode, branchFilter])
+
+  useEffect(() => {
+    if (!officeServicesMode) {
+      setOfficeTreasuryRejections([])
+      return
+    }
+    let cancelled = false
+    ;(async () => {
+      try {
+        const rej = await dataApi.getTreasuryRejections('خدمات مكتبية', branchFilter)
+        const visible = dataApi.filterUndismissedTreasuryRejections(rej.items || [])
+        if (!cancelled) setOfficeTreasuryRejections(visible)
+      } catch {
+        if (!cancelled) setOfficeTreasuryRejections([])
+      }
+    })()
+    return () => { cancelled = true }
   }, [officeServicesMode, branchFilter])
 
   const searchDebounceRef = useRef(null)
@@ -864,6 +883,36 @@ const CustomersList = ({ officeServicesMode = false }) => {
       </div>
 
       <div className="max-w-7xl mx-auto p-6">
+        {officeServicesMode && officeTreasuryRejections.length > 0 && (
+          <div className="mb-6 space-y-2">
+            <h3 className="text-sm font-bold text-rose-300">طلبات مالية رُفضت من الماليات (متابعة الطلبات)</h3>
+            {officeTreasuryRejections.map((rj) => (
+              <div key={rj.id} className="rounded-xl border border-rose-500/40 bg-rose-950/20 p-3 text-sm text-slate-200">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div>
+                    <span className="text-rose-200 font-medium">
+                      {(rj.request_type || rj.type) === 'deposit' ? 'إيداع' : 'سحب'} — {Number(rj.amount || 0).toFixed(2)}
+                    </span>
+                    {rj.category ? <span className="text-slate-400 mr-2"> — {rj.category}</span> : null}
+                    {rj.notes ? <p className="text-slate-500 text-xs mt-1">{rj.notes}</p> : null}
+                    <p className="text-rose-100/90 mt-2"><span className="text-slate-400">سبب الرفض: </span>{rj.rejection_reason || '—'}</p>
+                    {rj.rejected_at ? <p className="text-slate-500 text-xs mt-1">{new Date(rj.rejected_at).toLocaleString('ar-EG')}</p> : null}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      dataApi.dismissTreasuryRejection(rj.id)
+                      setOfficeTreasuryRejections((prev) => prev.filter((x) => x.id !== rj.id))
+                    }}
+                    className="shrink-0 px-2 py-1 rounded-lg bg-slate-600/80 hover:bg-slate-500 text-xs text-white"
+                  >
+                    إخفاء
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
         {officeServicesMode && (
           <div className="mb-6 rounded-2xl bg-slate-800/50 border border-white/10 p-4">
             <label className="block text-sm font-bold text-slate-300 mb-2">اختار خدمه</label>
@@ -1088,6 +1137,7 @@ const CustomersList = ({ officeServicesMode = false }) => {
                       }}
                       displayField="client_name"
                       subField="phone"
+                      customerServiceHistory={{ phone: formData.phone, nationalId: formData.national_id, branch: branchFilter }}
                       required
                     />
                   ) : (
@@ -1130,6 +1180,7 @@ const CustomersList = ({ officeServicesMode = false }) => {
                       }}
                       displayField="client_name"
                       subField="phone"
+                      customerServiceHistory={{ phone: formData.phone, nationalId: formData.national_id, branch: branchFilter }}
                       required
                     />
                   )}

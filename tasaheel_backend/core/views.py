@@ -3,6 +3,8 @@ API views for core data - customers, establishments, pharmacy licenses.
 Uses the same PostgreSQL database as the Desktop app for real-time sync.
 """
 import json
+import logging
+import re
 import uuid
 from datetime import datetime, timedelta
 from django.utils import timezone
@@ -12,8 +14,37 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from django.db import connection
 from django.db.models import Q, Sum
+from django.db.utils import OperationalError, ProgrammingError
 
-from .models import Customer, CustomerPayment, Establishment, EstablishmentType, PharmacyLicense, PharmacyLicenseType, PharmacyMarketingSale, PreliminaryInspectionSale, LicensedWarehouseMarketing, PlaceWarehouseMarketing, ClinicMedicalCenterMarketing, PharmacistRegistration, EngineeringDrawingRequest, FacilitySearchRequest, MarketingOrder, Certificate, LegalConsultation, ManagerRegistrationPharmacy, EmployeeAccountsProfile, EmployeeAttendanceLog, EmployeeCompensation, EmployeeHoliday, EmployeePayrollCycle, EmployeePayrollLine, TreasuryTransaction, PendingTreasuryRequest, FinanceRequestIndex, FinancePaymentTransaction, FinanceExpenseTransaction
+logger = logging.getLogger(__name__)
+
+from .models import Customer, CustomerPayment, Establishment, EstablishmentType, PharmacyLicense, PharmacyLicenseType, PharmacyMarketingSale, PreliminaryInspectionSale, LicensedWarehouseMarketing, PlaceWarehouseMarketing, ClinicMedicalCenterMarketing, PharmacistRegistration, EngineeringDrawingRequest, FacilitySearchRequest, MarketingOrder, Certificate, LegalConsultation, ManagerRegistrationPharmacy, EmployeeAccountsProfile, EmployeeAttendanceLog, EmployeeCompensation, EmployeeHoliday, EmployeePayrollCycle, EmployeePayrollLine, TreasuryTransaction, PendingTreasuryRequest, TreasuryRejectionLog, FinanceRequestIndex, FinancePaymentTransaction, FinanceExpenseTransaction
+
+
+def _ensure_treasury_rejection_log_table():
+    """ينشئ جدول سجل الرفض إن لم يكن موجوداً (للنشرات التي لم تشغّل init_core_tables)."""
+    sql = '''
+        CREATE TABLE IF NOT EXISTS treasury_rejection_log (
+            id VARCHAR(36) PRIMARY KEY,
+            pending_request_id VARCHAR(36),
+            request_type VARCHAR(20),
+            amount DECIMAL(14,2) DEFAULT 0,
+            category VARCHAR(255),
+            payment_method VARCHAR(20),
+            notes TEXT,
+            from_page VARCHAR(100),
+            linked_module_key VARCHAR(100),
+            linked_request_id VARCHAR(36),
+            expense_item VARCHAR(255),
+            rejection_reason TEXT,
+            branch VARCHAR(20),
+            rejected_by_user_id VARCHAR(36),
+            rejected_by_username VARCHAR(255),
+            rejected_at TIMESTAMP
+        )
+    '''
+    with connection.cursor() as cursor:
+        cursor.execute(sql)
 
 
 # ============ Customers ============
@@ -49,6 +80,142 @@ def customer_list(request):
         c['paid_amount'] = float(c['paid_amount'] or 0)
         c['total_amount'] = float(c['total_amount'] or 0)
     return Response({'items': data, 'total': total})
+
+
+_CUSTOMER_SERVICE_MODULE_LABELS = {
+    'customers': 'العملاء',
+    'pharmacy_licenses': 'تراخيص واستشارات قانونية',
+    'pharmacy_license': 'تراخيص واستشارات قانونية',
+    'legal_consultation': 'تراخيص واستشارات قانونية',
+    'pharmacy_marketing_sale': 'تسويق صيدلية',
+    'preliminary_inspection_sale': 'معاينة أولية',
+    'licensed_warehouse_marketing': 'تسويق مخزن مرخص',
+    'place_warehouse_marketing': 'مكان يصلح مخزن',
+    'clinic_medical_center_marketing': 'تسويق عيادة / مركز طبي',
+    'pharmacist_registration': 'تسجيل صيدلي',
+    'engineering_drawing_request': 'رسم هندسي',
+    'facility_search_request': 'البحث عن منشأة',
+    'office_service': 'خدمات مكتبية',
+    'marketing_order': 'طلبات',
+    'certificate': 'شهادات + فواتير',
+    'manager_registration_pharmacy': 'تسجيل مدير',
+}
+
+
+def _norm_digits(s):
+    if not s:
+        return ''
+    return ''.join(c for c in str(s) if c.isdigit())
+
+
+def _finalize_history_label(module_key, candidate, base):
+    c = (candidate or '').strip()
+    if not c:
+        return base or 'خدمة'
+    if re.match(r'^[a-z][a-z0-9_]*$', c, re.I):
+        return base or 'خدمة'
+    if module_key and c == module_key:
+        return base or 'خدمة'
+    return c
+
+
+def _history_display_label(module_key, title):
+    """عنوان مختصر للعرض: يفضّل وصف الطلب؛ أول فاصل ' - ' فقط (لا يُفصّل UUID)."""
+    base = _CUSTOMER_SERVICE_MODULE_LABELS.get(module_key, module_key or '')
+    t = (title or '').strip()
+    if not t:
+        return base
+    if module_key == 'marketing_order' and 'تساهيل تسويق طلبات' in t:
+        rest = re.sub(r'^.*?تساهيل تسويق طلبات\s*[-–]\s*', '', t, count=1, flags=re.U).strip()
+        if rest:
+            inner = rest.replace(' — ', '، ').strip()
+            return _finalize_history_label(module_key, f'طلبات ({inner})', base)
+    if ' — ' in t:
+        head = t.split(' — ', 1)[0].strip()
+        if head and len(head) > 2:
+            return _finalize_history_label(module_key, head, base)
+    idx = t.find(' - ')
+    if idx != -1:
+        a = t[:idx].strip()
+        b = t[idx + 3:].strip()
+        if a and b:
+            if len(b) <= 64 and not (len(b) > 28 and b.count('-') >= 4):
+                return _finalize_history_label(module_key, f"{a} ({b})", base)
+            return _finalize_history_label(module_key, a if len(a) > 2 else base, base)
+    if t.startswith(str(module_key or '')):
+        return base
+    if len(t) < 120:
+        return _finalize_history_label(module_key, f"{base} ({t})" if base else t, base)
+    return base
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def customer_service_history(request):
+    """
+    ملخص خدمات سابقة للعميل من فهرس المالية المركزي (أسماء طلبات / أنواع الخدمات).
+    """
+    name = (request.query_params.get('name') or '').strip()
+    phone = (request.query_params.get('phone') or '').strip()
+    national_id = (request.query_params.get('national_id') or '').strip()
+    branch = (request.query_params.get('branch') or '').strip() or None
+
+    pn = _norm_digits(phone)
+    if len(name) < 2 and len(pn) < 5 and len(national_id) < 3:
+        return Response({'has_prior_services': False, 'items': [], 'summary': []})
+
+    qs = FinanceRequestIndex.objects.exclude(module_key='customers')
+    if branch:
+        qs = qs.filter(Q(branch=branch) | Q(branch__isnull=True) | Q(branch=''))
+
+    conditions = []
+    if len(name) >= 2:
+        conditions.append(Q(customer_name__icontains=name))
+    if len(pn) >= 5:
+        conditions.append(Q(customer_phone__icontains=pn))
+    if len(national_id) >= 3:
+        conditions.append(Q(customer_national_id__icontains=national_id.strip()))
+
+    if not conditions:
+        return Response({'has_prior_services': False, 'items': [], 'summary': []})
+
+    combined = conditions[0]
+    for c in conditions[1:]:
+        combined &= c
+    qs = qs.filter(combined).order_by('-updated_at')[:120]
+
+    seen = set()
+    items = []
+    for r in qs:
+        key = (r.module_key, r.request_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        mk = r.module_key or ''
+        title = (r.title or '').strip()
+        label = _history_display_label(mk, title)
+        items.append({
+            'module_key': mk,
+            'request_id': r.request_id,
+            'title': title,
+            'label': label,
+            'updated_at': r.updated_at.isoformat() if getattr(r, 'updated_at', None) else None,
+        })
+        if len(items) >= 45:
+            break
+
+    summary_map = {}
+    for it in items:
+        lbl = it['label'] or 'unknown'
+        if lbl not in summary_map:
+            summary_map[lbl] = {'label': lbl, 'count': 0, 'module_key': it.get('module_key')}
+        summary_map[lbl]['count'] += 1
+
+    return Response({
+        'has_prior_services': len(items) > 0,
+        'items': items,
+        'summary': list(summary_map.values()),
+    })
 
 
 def _branch_from_data(data):
@@ -2983,6 +3150,11 @@ def _pending_to_dict(r):
         'notes': r.notes or '',
         'transaction_date': r.transaction_date or '',
         'from_page': r.from_page or '',
+        'linked_module_key': getattr(r, 'linked_module_key', None) or '',
+        'linked_request_id': getattr(r, 'linked_request_id', None) or '',
+        'expense_item': getattr(r, 'expense_item', None) or '',
+        'expense_date': getattr(r, 'expense_date', None) or '',
+        'expense_notes': getattr(r, 'expense_notes', None) or '',
         'branch': r.branch or '',
         'created_by_username': r.created_by_username or '',
         'created_at': r.created_at.isoformat() if r.created_at else '',
@@ -3133,16 +3305,163 @@ def pending_treasury_approve(request, pk):
         return Response({'success': False, 'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
+def _reverse_linked_finance_on_pending_deposit_reject(req):
+    """
+    رفض إيداع معلّق كان مربوطاً بطلب مالي (مثل خدمات مكتبية):
+    يخفّض paid_amount في finance_request_index ويزيل سجل السداد/إيداع الخزنة
+    الناتج عن حفظ الطلب أول مرة (upsert) حتى لا يبقى الطلب «مدفوعاً» بعد رفض الماليات.
+    """
+    if (req.request_type or '').lower() != 'deposit':
+        return
+    lk = (req.linked_module_key or '').strip()
+    rid = (req.linked_request_id or '').strip()
+    if not lk or not rid:
+        return
+    amt = _safe_float(req.amount, 0)
+    if amt <= 0:
+        return
+    # MODULE_KEY_ALIASES يُعرّف لاحقاً في الملف؛ يُحل عند التنفيذ
+    lookup_key = MODULE_KEY_ALIASES.get(lk, lk)
+    idx = FinanceRequestIndex.objects.filter(module_key=lookup_key, request_id=str(rid)).first()
+    if not idx:
+        return
+    old_paid = _safe_float(idx.paid_amount)
+    new_paid = max(0, round(old_paid - amt, 2))
+    price = _safe_float(idx.price)
+    remaining = max(round(price - new_paid, 2), 0)
+    idx.paid_amount = new_paid
+    idx.remaining_amount = remaining
+    idx.status = 'paid' if remaining <= 0.001 else ('partial' if new_paid > 0.001 else 'unpaid')
+    idx.updated_at = timezone.now()
+    idx.save()
+    _update_source_paid_amount(lookup_key, rid, new_paid)
+
+    rid_s = str(rid)
+    for mk_try in (lk, lookup_key):
+        deleted = False
+        for pay in FinancePaymentTransaction.objects.filter(module_key=mk_try, request_id=rid_s).order_by('-created_at'):
+            if abs(_safe_float(pay.amount) - amt) > 0.02:
+                continue
+            pay.delete()
+            deleted = True
+            break
+        if deleted:
+            break
+
+    for tx in TreasuryTransaction.objects.filter(transaction_type='deposit').order_by('-created_at'):
+        if abs(_safe_float(tx.amount) - amt) > 0.02:
+            continue
+        n = tx.notes or ''
+        if rid_s in n or f'{lk}/{rid_s}' in n or f'{lookup_key}/{rid_s}' in n:
+            tx.delete()
+            break
+
+
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def pending_treasury_reject(request, pk):
-    """رفض الطلب وحذفه"""
+    """رفض الطلب مع تسجيل السبب ثم حذفه من المعلقة."""
     try:
         req = PendingTreasuryRequest.objects.get(id=pk)
     except PendingTreasuryRequest.DoesNotExist:
         return Response({'success': False, 'error': 'الطلب غير موجود'}, status=status.HTTP_404_NOT_FOUND)
-    req.delete()
+    data = dict(getattr(request, 'data', None) or {})
+    reason = (data.get('reason') or data.get('rejection_reason') or '').strip()
+    if not reason:
+        return Response({'success': False, 'error': 'يجب إدخال سبب الرفض'}, status=status.HTTP_400_BAD_REQUEST)
+    now = timezone.now()
+    uid = getattr(request.user, 'id', None)
+    rejected_uid = str(uid) if uid is not None and str(uid) else None
+    if rejected_uid and len(rejected_uid) > 36:
+        rejected_uid = rejected_uid[:36]
+    try:
+        _ensure_treasury_rejection_log_table()
+    except (OperationalError, ProgrammingError) as e:
+        logger.exception('ensure treasury_rejection_log: %s', e)
+        return Response(
+            {'success': False, 'error': 'قاعدة البيانات غير مهيأة لسجل الرفض. شغّل: python manage.py init_core_tables'},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+    try:
+        _reverse_linked_finance_on_pending_deposit_reject(req)
+    except Exception as e:
+        logger.exception('reverse linked finance on deposit reject: %s', e)
+        return Response(
+            {'success': False, 'error': f'فشل تحديث المدفوع المرتبط بالطلب: {e}'},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+    try:
+        TreasuryRejectionLog.objects.create(
+            id=str(uuid.uuid4()),
+            pending_request_id=str(pk),
+            request_type=req.request_type or '',
+            amount=req.amount or 0,
+            category=req.category or '',
+            payment_method=req.payment_method or '',
+            notes=req.notes or '',
+            from_page=req.from_page or '',
+            linked_module_key=req.linked_module_key or '',
+            linked_request_id=req.linked_request_id or '',
+            expense_item=req.expense_item or '',
+            rejection_reason=reason,
+            branch=req.branch or '',
+            rejected_by_user_id=rejected_uid,
+            rejected_by_username=(getattr(request.user, 'username', None) or '')[:255],
+            rejected_at=now,
+        )
+        req.delete()
+    except (OperationalError, ProgrammingError) as e:
+        logger.exception('pending_treasury_reject: %s', e)
+        err_msg = str(e)
+        if 'treasury_rejection_log' in err_msg.lower() or 'does not exist' in err_msg.lower():
+            return Response(
+                {'success': False, 'error': 'جدول سجل الرفض غير موجود. من مجلد السيرفر شغّل: python manage.py init_core_tables'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+        return Response({'success': False, 'error': err_msg}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+    except Exception as e:
+        logger.exception('pending_treasury_reject: %s', e)
+        return Response({'success': False, 'error': str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
     return Response({'success': True})
+
+
+def _rejection_log_to_dict(r):
+    return {
+        'id': r.id,
+        'pending_request_id': r.pending_request_id or '',
+        'request_type': r.request_type or '',
+        'amount': float(r.amount or 0),
+        'category': r.category or '',
+        'payment_method': r.payment_method or 'cash',
+        'notes': r.notes or '',
+        'from_page': r.from_page or '',
+        'linked_module_key': r.linked_module_key or '',
+        'linked_request_id': r.linked_request_id or '',
+        'expense_item': r.expense_item or '',
+        'rejection_reason': r.rejection_reason or '',
+        'branch': r.branch or '',
+        'rejected_by_username': r.rejected_by_username or '',
+        'rejected_at': r.rejected_at.isoformat() if r.rejected_at else '',
+    }
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def treasury_rejections_list(request):
+    """رفضات الخزنة المعلقة — للعرض في صفحات المتابعة (from_page، فرع)."""
+    try:
+        _ensure_treasury_rejection_log_table()
+    except Exception:
+        pass
+    from_page = (request.query_params.get('from_page') or '').strip()
+    branch = (request.query_params.get('branch') or '').strip() or None
+    qs = TreasuryRejectionLog.objects.all().order_by('-rejected_at')
+    if from_page:
+        qs = qs.filter(from_page=from_page)
+    if branch and branch in ('tagamoa', 'giza'):
+        qs = qs.filter(Q(branch=branch) | Q(branch__isnull=True) | Q(branch=''))
+    limit = min(max(int(request.query_params.get('limit') or 80), 1), 200)
+    return Response({'items': [_rejection_log_to_dict(r) for r in qs[:limit]]})
 
 
 # ============ Central Finance ============
@@ -3203,16 +3522,60 @@ def _extract_customer_contact(module_key, rec):
     return out
 
 
+def _listing_type_label_pharmacy_sale(marketing_data):
+    md = _safe_json_obj(marketing_data)
+    lt = (md.get('listing_type') or 'sale').strip()
+    return {
+        'sale': 'صيدلية للبيع',
+        'rent': 'إيجار صيدلية',
+        'license_sale': 'بيع رخصة',
+    }.get(lt, lt)
+
+
+def _marketing_order_title_detail(rec):
+    """نوع المنشأة ونوع المعاملة من order_data (طلبات تسويق)."""
+    od = _safe_json_obj(getattr(rec, 'order_data', None))
+    main = (od.get('main_type') or '').strip()
+    if main == 'tashteebat':
+        return 'تشطيبات'
+    ft = (od.get('facility_type') or '').strip()
+    rt = (od.get('request_type') or '').strip()
+    if ft and rt:
+        return f"{ft}، {rt}"
+    if ft:
+        return ft
+    if rt:
+        return rt
+    ot = (getattr(rec, 'order_type', None) or '').strip()
+    if ot and ot not in ('pharmacy_rent_buy_sell', 'tashteebat'):
+        return ot
+    return ''
+
+
 def _extract_title(module_key, rec):
     default = f"{module_key} - {rec.id}"
+    cname = _extract_customer_name(module_key, rec) or getattr(rec, 'client_name', None) or rec.id
     if module_key == 'pharmacy_licenses':
-        return f"ترخيص صيدلية - {rec.client_name or rec.id}"
+        lt = (getattr(rec, 'license_type', None) or '').strip()
+        if lt:
+            return f"ترخيص ({lt}) — {cname}"
+        return f"ترخيص صيدلية — {cname}"
     if module_key == 'customers':
-        return f"عميل - {rec.client_name or rec.id}"
+        return f"عميل — {cname}"
     if module_key == 'certificate':
-        return f"شهادات - {getattr(rec, 'certificate_type', '') or rec.id}"
+        ct = (getattr(rec, 'certificate_type', None) or '').strip()
+        return f"شهادات ({ct}) — {cname}" if ct else f"شهادات — {cname}"
     if module_key == 'legal_consultation':
-        return f"استشارات قانونية - {getattr(rec, 'consultation_type', '') or rec.id}"
+        ct = (getattr(rec, 'consultation_type', None) or '').strip()
+        return f"استشارات قانونية ({ct}) — {cname}" if ct else f"استشارات قانونية — {cname}"
+    if module_key == 'pharmacy_marketing_sale':
+        detail = _listing_type_label_pharmacy_sale(getattr(rec, 'marketing_data', None))
+        return f"تسويق صيدلية ({detail}) — {cname}"
+    if module_key == 'marketing_order':
+        detail = _marketing_order_title_detail(rec)
+        if detail:
+            return f"طلبات ({detail}) — {cname}"
+        return f"طلبات — {cname}"
     return default
 
 

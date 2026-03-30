@@ -284,6 +284,229 @@ ${customerName ? `<div class="customer">اسم العميل: ${escReceipt(custom
 </div></div>`
 }
 
+const treasuryTypeLabelAr = (v) => {
+  if (v === 'deposit') return 'إيداع'
+  if (v === 'expense') return 'مصروف'
+  if (v === 'transfer') return 'نقل بين وسائل الدفع'
+  return String(v || '').trim() || '—'
+}
+
+const branchLabelArTreasury = (b) => {
+  const s = String(b || '').trim()
+  if (!s) return '—'
+  if (s === 'tagamoa') return 'التجمع'
+  if (s === 'giza') return 'الجيزة'
+  return s
+}
+
+const formatTreasuryDateTime = (v) => {
+  if (v == null || v === '') return '—'
+  const d = new Date(typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? `${v}T12:00:00` : v)
+  if (Number.isNaN(d.getTime())) return String(v)
+  return d.toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' })
+}
+
+/** محتوى مطبوعة حركة الخزنة (يُستخدم في نافذة الطباعة والمعاينة). */
+const buildTreasuryMovementInnerHtml = (thermal, row, paymentMethodLabel) => {
+  const logoUrl = resolveReceiptLogoUrl()
+  const amountDisplay = Number(row.amount || 0).toLocaleString('ar-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  const balanceDisplay = Number(row.balance_after || 0).toLocaleString('ar-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  const txDate = escReceipt(String(row.transaction_date || '').slice(0, 10) || '—')
+  const typeAr = escReceipt(treasuryTypeLabelAr(row.transaction_type))
+  const pm = escReceipt(paymentMethodLabel || row.payment_method || '—')
+  const category = escReceipt(String(row.category || '').trim() || '—')
+  const userLab = escReceipt(String(row.created_by_username || '').trim() || '—')
+  const branchLab = escReceipt(branchLabelArTreasury(row.branch))
+  const idShort = escReceipt(String(row.id || '').slice(0, 8))
+  const idFull = escReceipt(String(row.id || ''))
+  const notesRaw = String(row.notes || '').trim()
+  const notesHtml = notesRaw ? escReceipt(notesRaw).replace(/\n/g, '<br/>') : '—'
+  const createdAt = escReceipt(formatTreasuryDateTime(row.created_at))
+  const updatedAt = escReceipt(formatTreasuryDateTime(row.updated_at))
+  const printedAt = escReceipt(new Date().toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' }))
+  const expFrom = row.expense_from_amount != null && row.expense_from_amount !== ''
+    ? Number(row.expense_from_amount).toLocaleString('ar-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    : ''
+  const expFromRow = expFrom
+    ? (thermal
+      ? `<div class="dline"><span class="dk">مخصوم من طلبات (إن وُجد)</span><span class="dv">${escReceipt(expFrom)} ج.م</span></div>`
+      : `<tr><th>مخصوم من مبلغ الطلبات</th><td>${escReceipt(expFrom)} ج.م</td></tr>`)
+    : ''
+
+  if (thermal) {
+    return `<div class="sheet">
+<hr class="rule-thick" />
+${receiptLogoMarkup(logoUrl)}
+<div class="brand">${escReceipt(RECEIPT_COMPANY)}</div>
+<div class="phone">${escReceipt(RECEIPT_PHONE)}</div>
+<hr class="rule" />
+<div class="tag">تفاصيل حركة خزنة</div>
+<div class="amount-wrap"><div class="amount">${amountDisplay}</div><div class="curr">جنيه مصري — ${typeAr}</div></div>
+<hr class="rule" />
+<div class="dline"><span class="dk">تاريخ الحركة</span><span class="dv">${txDate}</span></div>
+<div class="dline"><span class="dk">طريقة الدفع / النقل</span><span class="dv">${pm}</span></div>
+<div class="dline"><span class="dk">البند</span><span class="dv">${category}</span></div>
+<div class="dline"><span class="dk">المستخدم</span><span class="dv">${userLab}</span></div>
+<div class="dline"><span class="dk">الرصيد بعد الحركة</span><span class="dv">${balanceDisplay}</span></div>
+<div class="dline"><span class="dk">الفرع</span><span class="dv">${branchLab}</span></div>
+<div class="dline"><span class="dk">رقم الحركة</span><span class="dv mono">${idShort}…</span></div>
+${expFromRow}
+<hr class="rule" />
+<div class="notes"><div class="nh">ملاحظات</div>${notesHtml}</div>
+<hr class="rule" />
+<div class="meta">أُنشئت: ${createdAt}<br/>آخر تحديث: ${updatedAt}<br/>طباعة: ${printedAt}</div>
+<p class="footer">مطابقة للسجل — ${idFull}</p>
+</div>`
+  }
+
+  return `<div class="sheet"><div class="card">
+${receiptLogoMarkup(logoUrl)}
+<div class="head-band"></div>
+<div class="brand">${escReceipt(RECEIPT_COMPANY)}</div>
+<div class="phone">${escReceipt(RECEIPT_PHONE)}</div>
+<div class="divider"></div>
+<div class="badge">تفاصيل حركة خزنة</div>
+<div class="amount-wrap"><div class="amount">${amountDisplay}</div><div class="curr">جنيه مصري — ${typeAr}</div></div>
+<table class="details">
+<tr><th>تاريخ الحركة</th><td>${txDate}</td></tr>
+<tr><th>نوع الحركة</th><td>${typeAr}</td></tr>
+<tr><th>طريقة الدفع / النقل</th><td>${pm}</td></tr>
+<tr><th>البند / التصنيف</th><td>${category}</td></tr>
+<tr><th>المبلغ</th><td><strong>${amountDisplay}</strong> ج.م</td></tr>
+<tr><th>الرصيد بعد الحركة</th><td><strong>${balanceDisplay}</strong> ج.م</td></tr>
+<tr><th>المستخدم</th><td>${userLab}</td></tr>
+<tr><th>الفرع</th><td>${branchLab}</td></tr>
+<tr><th>معرف الحركة (كامل)</th><td class="mono">${idFull}</td></tr>
+${expFromRow}
+</table>
+<div class="notes-block"><div class="nh">ملاحظات</div><div class="nb">${notesHtml}</div></div>
+<div class="meta-grid">
+<span><em>تاريخ الإنشاء:</em> ${createdAt}</span>
+<span><em>آخر تحديث:</em> ${updatedAt}</span>
+<span><em>وقت الطباعة:</em> ${printedAt}</span>
+</div>
+<p class="footer">وثيقة مرجعية لحركة مسجلة في الخزنة — تساهيل</p>
+</div></div>`
+}
+
+const buildTreasuryMovementPrintCss = (thermal) => {
+  const pageRule = thermal
+    ? '@page { size: 80mm auto; margin: 3mm; }'
+    : '@page { size: A4 portrait; margin: 14mm; }'
+  if (thermal) {
+    return `${pageRule}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0; background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; font-family: 'Consolas', 'Courier New', 'Segoe UI', Tahoma, sans-serif; direction: rtl; color: #111; }
+.sheet { width: 72mm; max-width: 100%; margin: 0 auto; padding: 6mm 4mm 8mm; background: #fff; }
+.rule { border: none; border-top: 1px dashed #333; margin: 8px 0; opacity: 0.85; }
+.rule-thick { border-top: 2px solid #111; margin: 10px 0 8px; }
+.logo-wrap { text-align: center; margin: 0 0 8px; }
+.logo-img { display: block; margin: 0 auto; max-width: 100%; max-height: 42px; object-fit: contain; }
+.brand { text-align: center; font-size: 17px; font-weight: 800; margin: 0 0 4px; }
+.phone { text-align: center; font-size: 11px; direction: ltr; unicode-bidi: embed; margin: 0 0 8px; font-weight: 600; }
+.tag { text-align: center; font-size: 10px; letter-spacing: 0.06em; color: #444; margin: 6px 0 2px; }
+.amount-wrap { text-align: center; margin: 10px 0 8px; padding: 10px 6px; border: 2px double #111; background: #fafafa; }
+.amount { font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.curr { font-size: 10px; font-weight: 700; margin-top: 4px; line-height: 1.35; }
+.dline { display: flex; justify-content: space-between; gap: 8px; font-size: 10px; margin: 5px 0; line-height: 1.35; }
+.dk { color: #333; font-weight: 700; flex: 0 0 auto; }
+.dv { text-align: left; font-weight: 600; word-break: break-word; }
+.notes { font-size: 10px; line-height: 1.45; margin-top: 4px; text-align: right; word-break: break-word; }
+.notes .nh { font-weight: 800; margin-bottom: 4px; }
+.meta { text-align: center; font-size: 8px; color: #333; margin: 8px 0 4px; line-height: 1.5; }
+.mono { font-family: ui-monospace, monospace; font-size: 9px; }
+.footer { text-align: center; font-size: 8px; color: #555; margin-top: 8px; padding-top: 6px; border-top: 1px dashed #999; word-break: break-all; }
+@media print { body { background: #fff !important; } }`
+  }
+  return `${pageRule}
+* { box-sizing: border-box; }
+body { margin: 0; padding: 0; background: #fff; -webkit-print-color-adjust: exact; print-color-adjust: exact; font-family: 'Segoe UI', 'Traditional Arabic', Tahoma, Arial, sans-serif; direction: rtl; color: #0f172a; display: flex; justify-content: center; align-items: flex-start; min-height: 100vh; padding: 10mm 8mm; }
+.sheet { width: 100%; max-width: 720px; margin: 0; }
+.head-band { height: 5px; background: linear-gradient(90deg, #0d9488, #115e59); border-radius: 4px; margin-bottom: 14px; }
+.card { border: 1px solid #cbd5e1; border-radius: 14px; padding: 20px 28px 28px; background: #fff; box-shadow: 0 1px 0 rgba(15,23,42,0.06); }
+.logo-wrap { text-align: center; margin: 0 0 12px; }
+.logo-img { display: block; margin: 0 auto; max-width: 92%; max-height: 64px; object-fit: contain; }
+.brand { text-align: center; font-size: 24px; font-weight: 800; margin: 0 0 6px; }
+.phone { text-align: center; font-size: 14px; direction: ltr; unicode-bidi: embed; color: #475569; margin: 0 0 14px; font-weight: 600; }
+.divider { height: 1px; background: linear-gradient(90deg, transparent, #94a3b8, transparent); margin: 0 0 12px; }
+.badge { display: block; text-align: center; font-size: 13px; font-weight: 700; color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 999px; padding: 8px 14px; margin-bottom: 14px; }
+.amount-wrap { text-align: center; padding: 16px 14px; margin: 0 0 18px; border: 3px double #0f766e; border-radius: 12px; background: linear-gradient(180deg, #f8fffc 0%, #fff 100%); }
+.amount { font-size: 32px; font-weight: 800; font-variant-numeric: tabular-nums; color: #0f766e; }
+.curr { font-size: 13px; font-weight: 700; color: #334155; margin-top: 6px; }
+table.details { width: 100%; border-collapse: collapse; font-size: 14px; margin-bottom: 16px; }
+table.details th { text-align: right; padding: 10px 12px; width: 38%; background: #f1f5f9; border: 1px solid #e2e8f0; font-weight: 700; color: #334155; vertical-align: top; }
+table.details td { text-align: right; padding: 10px 12px; border: 1px solid #e2e8f0; vertical-align: top; word-break: break-word; }
+.notes-block { margin: 14px 0; padding: 14px 16px; background: #f8fafc; border-radius: 10px; border-right: 4px solid #14b8a6; }
+.notes-block .nh { font-size: 11px; font-weight: 800; color: #64748b; margin-bottom: 8px; }
+.notes-block .nb { font-size: 14px; line-height: 1.55; color: #1e293b; }
+.meta-grid { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: #64748b; margin-top: 12px; padding-top: 12px; border-top: 1px dashed #cbd5e1; }
+.meta-grid em { font-style: normal; font-weight: 700; color: #475569; }
+.footer { text-align: center; margin-top: 18px; font-size: 11px; color: #94a3b8; }
+.mono { font-family: ui-monospace, monospace; font-size: 12px; }
+@media print { body { background: #fff !important; } }`
+}
+
+const buildTreasuryMovementHtmlDocument = (thermal, row, paymentMethodLabel) => {
+  const css = buildTreasuryMovementPrintCss(thermal)
+  const inner = buildTreasuryMovementInnerHtml(thermal, row, paymentMethodLabel)
+  return `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>حركة خزنة — ${escReceipt(RECEIPT_COMPANY)}</title><style>${css}</style></head><body>${inner}<script>window.onload=function(){setTimeout(function(){window.print();},120);};<\/script></body></html>`
+}
+
+const buildTreasuryMovementPreviewScopedCss = (thermal) => {
+  const r = '.tasaheel-treasury-movement-preview'
+  const base = `
+${r} * { box-sizing: border-box; }
+${r} { font-family: ${thermal ? "'Consolas', 'Courier New', 'Segoe UI', Tahoma, sans-serif" : "'Segoe UI', 'Traditional Arabic', Tahoma, Arial, sans-serif"}; direction: rtl; color: ${thermal ? '#111' : '#0f172a'}; background: ${thermal ? '#e5e5e5' : '#cbd5e1'}; padding: ${thermal ? '12px' : '16px'}; border-radius: 12px; overflow: auto; max-height: min(70vh, 520px); }
+${r} .sheet { margin: 0 auto; background: #fff; box-shadow: 0 4px 24px rgba(0,0,0,0.12); }
+`
+  const thermalCss = `
+${r} .sheet { width: 72mm; max-width: 100%; padding: 6mm 4mm 8mm; }
+${r} .rule { border: none; border-top: 1px dashed #333; margin: 8px 0; opacity: 0.85; }
+${r} .rule-thick { border-top: 2px solid #111; margin: 10px 0 8px; }
+${r} .logo-wrap { text-align: center; margin: 0 0 8px; }
+${r} .logo-img { display: block; margin: 0 auto; max-width: 100%; max-height: 42px; object-fit: contain; }
+${r} .brand { text-align: center; font-size: 17px; font-weight: 800; margin: 0 0 4px; }
+${r} .phone { text-align: center; font-size: 11px; direction: ltr; unicode-bidi: embed; margin: 0 0 8px; font-weight: 600; }
+${r} .tag { text-align: center; font-size: 10px; letter-spacing: 0.06em; color: #444; margin: 6px 0 2px; }
+${r} .amount-wrap { text-align: center; margin: 10px 0 8px; padding: 10px 6px; border: 2px double #111; background: #fafafa; }
+${r} .amount { font-size: 20px; font-weight: 800; font-variant-numeric: tabular-nums; }
+${r} .curr { font-size: 10px; font-weight: 700; margin-top: 4px; line-height: 1.35; }
+${r} .dline { display: flex; justify-content: space-between; gap: 8px; font-size: 10px; margin: 5px 0; line-height: 1.35; }
+${r} .dk { color: #333; font-weight: 700; flex: 0 0 auto; }
+${r} .dv { text-align: left; font-weight: 600; word-break: break-word; }
+${r} .notes { font-size: 10px; line-height: 1.45; margin-top: 4px; text-align: right; word-break: break-word; }
+${r} .notes .nh { font-weight: 800; margin-bottom: 4px; }
+${r} .meta { text-align: center; font-size: 8px; color: #333; margin: 8px 0 4px; line-height: 1.5; }
+${r} .mono { font-family: ui-monospace, monospace; font-size: 9px; }
+${r} .footer { text-align: center; font-size: 8px; color: #555; margin-top: 8px; padding-top: 6px; border-top: 1px dashed #999; word-break: break-all; }
+`
+  const a4Css = `
+${r} .sheet { max-width: 380px; }
+${r} .head-band { height: 5px; background: linear-gradient(90deg, #0d9488, #115e59); border-radius: 4px; margin-bottom: 14px; }
+${r} .card { border: 1px solid #cbd5e1; border-radius: 14px; padding: 18px 22px 22px; background: #fff; }
+${r} .logo-wrap { text-align: center; margin: 0 0 12px; }
+${r} .logo-img { display: block; margin: 0 auto; max-width: 92%; max-height: 56px; object-fit: contain; }
+${r} .brand { text-align: center; font-size: 22px; font-weight: 800; margin: 0 0 6px; }
+${r} .phone { text-align: center; font-size: 13px; direction: ltr; unicode-bidi: embed; color: #475569; margin: 0 0 14px; font-weight: 600; }
+${r} .divider { height: 1px; background: linear-gradient(90deg, transparent, #94a3b8, transparent); margin: 0 0 12px; }
+${r} .badge { display: block; text-align: center; font-size: 11px; font-weight: 700; color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 999px; padding: 6px 12px; margin-bottom: 14px; }
+${r} .amount-wrap { text-align: center; padding: 14px 12px; margin: 0 0 14px; border: 3px double #0f766e; border-radius: 12px; background: linear-gradient(180deg, #f8fffc 0%, #fff 100%); }
+${r} .amount { font-size: 26px; font-weight: 800; font-variant-numeric: tabular-nums; color: #0f766e; }
+${r} .curr { font-size: 12px; font-weight: 700; color: #334155; margin-top: 6px; }
+${r} table.details { width: 100%; border-collapse: collapse; font-size: 12px; margin-bottom: 12px; }
+${r} table.details th { text-align: right; padding: 8px 10px; width: 38%; background: #f1f5f9; border: 1px solid #e2e8f0; font-weight: 700; color: #334155; vertical-align: top; }
+${r} table.details td { text-align: right; padding: 8px 10px; border: 1px solid #e2e8f0; vertical-align: top; word-break: break-word; }
+${r} .notes-block { margin: 12px 0; padding: 12px 14px; background: #f8fafc; border-radius: 10px; border-right: 4px solid #14b8a6; }
+${r} .notes-block .nh { font-size: 10px; font-weight: 800; color: #64748b; margin-bottom: 6px; }
+${r} .notes-block .nb { font-size: 12px; line-height: 1.5; color: #1e293b; }
+${r} .meta-grid { display: flex; flex-direction: column; gap: 4px; font-size: 11px; color: #64748b; margin-top: 10px; padding-top: 10px; border-top: 1px dashed #cbd5e1; }
+${r} .meta-grid em { font-style: normal; font-weight: 700; color: #475569; }
+${r} .footer { text-align: center; margin-top: 14px; font-size: 10px; color: #94a3b8; }
+${r} .mono { font-family: ui-monospace, monospace; font-size: 11px; }
+`
+  return base + (thermal ? thermalCss : a4Css)
+}
+
 const Finances = () => {
   const { user } = useAuth()
   const { showToast } = useToast()
@@ -329,11 +552,13 @@ const Finances = () => {
   const [editingTreasury, setEditingTreasury] = useState(null)
   const [pendingWithdrawals, setPendingWithdrawals] = useState([])
   const [pendingDeposits, setPendingDeposits] = useState([])
+  const [rejectTreasuryModal, setRejectTreasuryModal] = useState({ open: false, req: null, reason: '' })
   const [showReceiptModal, setShowReceiptModal] = useState(false)
   const [receiptAmount, setReceiptAmount] = useState('')
   const [receiptCustomerName, setReceiptCustomerName] = useState('')
   const [receiptNizair, setReceiptNizair] = useState('')
   const [receiptPaper, setReceiptPaper] = useState('a4') // 'a4' | 'thermal'
+  const [treasuryPrintModal, setTreasuryPrintModal] = useState({ open: false, row: null, paper: 'a4' })
   const [paymentMethods, setPaymentMethods] = useState(() => loadPaymentMethods())
 
   const loadPendingRequests = async () => {
@@ -389,14 +614,8 @@ const Finances = () => {
     await loadData()
   }
 
-  const handleRejectWithdrawal = async (req) => {
-    const res = await rejectPendingTreasuryRequest(req)
-    if (!res?.success) {
-      showToast(res?.error || 'فشل في الرفض', 'error')
-      return
-    }
-    showToast('تم رفض طلب السحب', 'info')
-    await loadPendingRequests()
+  const handleRejectWithdrawal = (req) => {
+    setRejectTreasuryModal({ open: true, req, reason: '' })
   }
 
   const handleApproveDeposit = async (req) => {
@@ -410,13 +629,28 @@ const Finances = () => {
     await loadData()
   }
 
-  const handleRejectDeposit = async (req) => {
-    const res = await rejectPendingTreasuryRequest(req)
+  const handleRejectDeposit = (req) => {
+    setRejectTreasuryModal({ open: true, req, reason: '' })
+  }
+
+  const confirmRejectTreasuryRequest = async () => {
+    const req = rejectTreasuryModal.req
+    const reason = (rejectTreasuryModal.reason || '').trim()
+    if (!req) {
+      setRejectTreasuryModal({ open: false, req: null, reason: '' })
+      return
+    }
+    if (!reason) {
+      showToast('اكتب سبب الرفض', 'error')
+      return
+    }
+    const res = await rejectPendingTreasuryRequest(req, { reason })
     if (!res?.success) {
       showToast(res?.error || 'فشل في الرفض', 'error')
       return
     }
-    showToast('تم رفض طلب الإيداع', 'info')
+    showToast('تم رفض الطلب وتسجيل السبب', 'info')
+    setRejectTreasuryModal({ open: false, req: null, reason: '' })
     await loadPendingRequests()
   }
 
@@ -682,17 +916,15 @@ const Finances = () => {
 
   const transactionsWithBalance = useMemo(() => {
     const treasuryCurrent = Number(treasuryDisplaySummary.current_balance || 0)
-    const clientMoney = Number(financeSummary.total_client_money_remaining_with_us || 0)
-    const isDateFiltered = !!(treasuryDateFrom || treasuryDateTo)
     let treasuryRunning = treasuryCurrent
     return filteredTransactions.map((tx) => {
-      const balanceAfter = Math.round((treasuryRunning + (isDateFiltered ? 0 : clientMoney)) * 100) / 100
+      const balanceAfter = Math.round(treasuryRunning * 100) / 100
       const amount = Number(tx.amount || 0)
       if (tx.transaction_type === 'deposit') treasuryRunning -= amount
       else if (tx.transaction_type === 'expense') treasuryRunning += amount
       return { ...tx, balance_after: balanceAfter }
     })
-  }, [filteredTransactions, treasuryDisplaySummary.current_balance, financeSummary.total_client_money_remaining_with_us, treasuryDateFrom, treasuryDateTo])
+  }, [filteredTransactions, treasuryDisplaySummary.current_balance])
 
   const treasuryTransactionsTotalPages = useMemo(
     () => Math.max(1, Math.ceil(transactionsWithBalance.length / TREASURY_TRANSACTIONS_PAGE_SIZE)),
@@ -1112,6 +1344,25 @@ const Finances = () => {
     setTimeout(() => { try { if (!w.closed) w.close() } catch (_) {} }, 120000)
   }
 
+  const handlePrintTreasuryMovement = () => {
+    const row = treasuryPrintModal.row
+    if (!row) return
+    const thermal = treasuryPrintModal.paper === 'thermal'
+    const pmLabel = getPaymentMethodLabel(row.payment_method || 'cash', selectablePaymentMethods)
+    const html = buildTreasuryMovementHtmlDocument(thermal, row, pmLabel)
+    const w = window.open('', '_blank', 'noopener,noreferrer,width=520,height=720')
+    if (!w) {
+      showToast('السماح بالنوافذ المنبثقة للطباعة', 'error')
+      return
+    }
+    w.document.open()
+    w.document.write(html)
+    w.document.close()
+    w.addEventListener('afterprint', () => { try { w.close() } catch (_) {} })
+    setTimeout(() => { try { if (!w.closed) w.close() } catch (_) {} }, 120000)
+    setTreasuryPrintModal({ open: false, row: null, paper: 'a4' })
+  }
+
   const receiptPreview = useMemo(() => {
     const amt = Number(String(receiptAmount || '').replace(/,/g, '').trim())
     const okAmount = Number.isFinite(amt) && amt > 0
@@ -1132,6 +1383,20 @@ const Finances = () => {
       thermal,
     }
   }, [receiptAmount, receiptCustomerName, receiptNizair, receiptPaper])
+
+  const treasuryPrintPreview = useMemo(() => {
+    const row = treasuryPrintModal.row
+    if (!row) {
+      return { innerHtml: '', scopedCss: '', thermal: false }
+    }
+    const thermal = treasuryPrintModal.paper === 'thermal'
+    const pmLabel = getPaymentMethodLabel(row.payment_method || 'cash', selectablePaymentMethods)
+    return {
+      innerHtml: buildTreasuryMovementInnerHtml(thermal, row, pmLabel),
+      scopedCss: buildTreasuryMovementPreviewScopedCss(thermal),
+      thermal,
+    }
+  }, [treasuryPrintModal.row, treasuryPrintModal.paper, selectablePaymentMethods])
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 p-6">
@@ -1269,18 +1534,13 @@ const Finances = () => {
               {(treasuryDateFrom || treasuryDateTo) ? 'صافي الحركات في الفترة المحددة' : 'رصيد الخزنة الحالي'}
             </p>
             <p className="text-3xl font-bold text-cyan-100">
-              {(treasuryDateFrom || treasuryDateTo)
-                ? Number(treasuryDisplaySummary.current_balance || 0).toFixed(2)
-                : (
-                    Number(treasuryDisplaySummary.current_balance || 0) +
-                    Number(financeSummary.total_client_money_remaining_with_us || 0)
-                  ).toFixed(2)}
+              {Number(treasuryDisplaySummary.current_balance || 0).toFixed(2)}
             </p>
-            <p className="text-sm text-cyan-300/90 mt-2">
-              {(treasuryDateFrom || treasuryDateTo)
-                ? `= إيداعات الخزنة (${Number(treasuryDisplaySummary.total_deposits || 0).toFixed(2)}) + مدفوعات الطلبات (${Number(treasuryDisplaySummary.payments_in_period || 0).toFixed(2)}) - مصروفات الخزنة (${Number(treasuryDisplaySummary.total_expenses || 0).toFixed(2)}) - مصروفات الطلبات (${Number(treasuryDisplaySummary.request_expenses_in_period || 0).toFixed(2)})`
-                : `= حركات الخزنة (${Number(treasuryDisplaySummary.current_balance || 0).toFixed(2)}) + إجمالي المتبقي معاك من فلوس العملاء (${Number(financeSummary.total_client_money_remaining_with_us || 0).toFixed(2)})`}
-            </p>
+            {(treasuryDateFrom || treasuryDateTo) && (
+              <p className="text-sm text-cyan-300/90 mt-2">
+                {`= إيداعات الخزنة (${Number(treasuryDisplaySummary.total_deposits || 0).toFixed(2)}) + مدفوعات الطلبات (${Number(treasuryDisplaySummary.payments_in_period || 0).toFixed(2)}) - مصروفات الخزنة (${Number(treasuryDisplaySummary.total_expenses || 0).toFixed(2)}) - مصروفات الطلبات (${Number(treasuryDisplaySummary.request_expenses_in_period || 0).toFixed(2)})`}
+              </p>
+            )}
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-6">
@@ -1386,6 +1646,54 @@ const Finances = () => {
                   </div>
                 </div>
               )}
+            </div>
+          )}
+
+          {rejectTreasuryModal.open && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              className="fixed inset-0 z-[10000] flex items-center justify-center bg-black/60 p-4"
+              onClick={() => setRejectTreasuryModal({ open: false, req: null, reason: '' })}
+            >
+              <div
+                className="bg-slate-800 border border-red-500/40 rounded-2xl p-6 max-w-lg w-full shadow-xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <h3 className="text-lg font-bold text-red-300 mb-2">رفض طلب الخزنة</h3>
+                <p className="text-slate-400 text-sm mb-3">
+                  {(rejectTreasuryModal.req?.type || rejectTreasuryModal.req?.request_type) === 'deposit' ? 'طلب إيداع' : 'طلب سحب'}
+                  {' — '}
+                  <span className="text-white font-semibold">{Number(rejectTreasuryModal.req?.amount || 0).toFixed(2)}</span>
+                  {rejectTreasuryModal.req?.from_page ? (
+                    <span className="text-amber-300 mr-2"> — من {rejectTreasuryModal.req.from_page}</span>
+                  ) : null}
+                </p>
+                <label className="block text-sm text-slate-300 mb-1">سبب الرفض <span className="text-red-400">*</span></label>
+                <textarea
+                  value={rejectTreasuryModal.reason}
+                  onChange={(e) => setRejectTreasuryModal((m) => ({ ...m, reason: e.target.value }))}
+                  rows={4}
+                  className="w-full px-3 py-2 rounded-xl bg-slate-700/50 border border-slate-600 text-white text-sm mb-4"
+                  placeholder="سيظهر هذا السبب في صفحة متابعة الطلبات (التراخيص / خدمات مكتبية …)"
+                />
+                <div className="flex gap-2 justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setRejectTreasuryModal({ open: false, req: null, reason: '' })}
+                    className="px-4 py-2 rounded-xl bg-slate-600 text-white text-sm"
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="button"
+                    onClick={confirmRejectTreasuryRequest}
+                    className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white text-sm font-medium"
+                  >
+                    تأكيد الرفض
+                  </button>
+                </div>
+              </div>
             </div>
           )}
 
@@ -1612,7 +1920,8 @@ const Finances = () => {
                   { key: 'balance_after', label: 'الرصيد بعد الحركة', render: (v) => <span className="font-semibold text-cyan-300">{Number(v || 0).toFixed(2)}</span> },
                   { key: 'notes', label: 'ملاحظات', render: (v) => v || '-' },
                   { key: 'actions', label: 'إجراءات', render: (_, row) => (
-                    <div className="flex gap-1">
+                    <div className="flex flex-wrap gap-1">
+                      <button type="button" onClick={() => setTreasuryPrintModal({ open: true, row, paper: 'a4' })} className="px-2 py-1 rounded bg-teal-600 hover:bg-teal-500 text-white text-xs">طباعة</button>
                       <button type="button" onClick={() => setEditingTreasury(editingTreasury?.id === row.id ? null : row)} className="px-2 py-1 rounded bg-slate-600 hover:bg-slate-500 text-white text-xs">تعديل</button>
                       <button type="button" onClick={() => handleDeleteTreasury(row)} className="px-2 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white text-xs">حذف</button>
                     </div>
@@ -2172,6 +2481,83 @@ const Finances = () => {
                   >
                     <style dangerouslySetInnerHTML={{ __html: receiptPreview.scopedCss }} />
                     <div dangerouslySetInnerHTML={{ __html: receiptPreview.innerHtml }} />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {treasuryPrintModal.open && treasuryPrintModal.row && (
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="treasury-print-modal-title"
+          onClick={(e) => { if (e.target === e.currentTarget) setTreasuryPrintModal({ open: false, row: null, paper: 'a4' }) }}
+        >
+          <div className="w-full max-w-5xl max-h-[92vh] overflow-y-auto rounded-2xl border border-white/10 bg-slate-800 p-5 md:p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
+            <h2 id="treasury-print-modal-title" className="text-lg font-bold text-white mb-1">طباعة حركة خزنة</h2>
+            <p className="text-slate-500 text-xs mb-4">المعاينة تتغير فورًا عند اختيار A4 أو حراري — ثم «طباعة» تفتح نافذة الطابعة.</p>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-5 lg:gap-6">
+              <div className="space-y-3">
+                <div className="rounded-lg border border-white/10 bg-slate-900/50 p-3 text-sm text-slate-200 space-y-1">
+                  <p><span className="text-slate-500">التاريخ:</span> {String(treasuryPrintModal.row.transaction_date || '').slice(0, 10) || '—'}</p>
+                  <p><span className="text-slate-500">النوع:</span> {treasuryTypeLabelAr(treasuryPrintModal.row.transaction_type)}</p>
+                  <p><span className="text-slate-500">المبلغ:</span> <span className="font-semibold text-cyan-200">{Number(treasuryPrintModal.row.amount || 0).toFixed(2)}</span> ج.م</p>
+                  <p><span className="text-slate-500">البند:</span> {treasuryPrintModal.row.category || '—'}</p>
+                </div>
+                <div>
+                  <span className="block text-slate-300 text-sm mb-2">شكل الطباعة</span>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setTreasuryPrintModal((p) => ({ ...p, paper: 'a4' }))}
+                      className={`px-3 py-2 rounded-lg text-sm font-medium ${treasuryPrintModal.paper === 'a4' ? 'bg-cyan-600 text-white' : 'bg-slate-700/50 text-slate-300 border border-slate-600/50'}`}
+                    >
+                      A4
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setTreasuryPrintModal((p) => ({ ...p, paper: 'thermal' }))}
+                      className={`px-3 py-2 rounded-lg text-sm font-medium ${treasuryPrintModal.paper === 'thermal' ? 'bg-cyan-600 text-white' : 'bg-slate-700/50 text-slate-300 border border-slate-600/50'}`}
+                    >
+                      حراري (~80mm)
+                    </button>
+                  </div>
+                </div>
+                <div className="flex flex-wrap gap-2 justify-end pt-2 border-t border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => setTreasuryPrintModal({ open: false, row: null, paper: 'a4' })}
+                    className="px-4 py-2 rounded-xl text-sm bg-slate-600 text-white hover:bg-slate-500"
+                  >
+                    إلغاء
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handlePrintTreasuryMovement}
+                    className="px-4 py-2 rounded-xl text-sm bg-teal-600 text-white hover:bg-teal-500 font-medium"
+                  >
+                    طباعة
+                  </button>
+                </div>
+              </div>
+              <div>
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-slate-300 text-sm font-medium">معاينة المطبوعة</span>
+                  <span className="text-xs text-slate-500">{treasuryPrintPreview.thermal ? 'عرض حراري ضيق' : 'عرض A4 / نسخة رسمية'}</span>
+                </div>
+                <div
+                  className={`rounded-xl overflow-auto border border-slate-600/50 ${treasuryPrintPreview.thermal ? 'flex justify-center' : ''}`}
+                  style={{ minHeight: treasuryPrintPreview.thermal ? 340 : 300 }}
+                >
+                  <div
+                    className={`tasaheel-treasury-movement-preview ${treasuryPrintPreview.thermal ? 'w-full max-w-[240px] py-3' : 'w-full py-4'}`}
+                  >
+                    <style dangerouslySetInnerHTML={{ __html: treasuryPrintPreview.scopedCss }} />
+                    <div dangerouslySetInnerHTML={{ __html: treasuryPrintPreview.innerHtml }} />
                   </div>
                 </div>
               </div>

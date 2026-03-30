@@ -3,6 +3,7 @@
  * Both Desktop and Web share the same PostgreSQL via Backend when configured.
  */
 import axios from 'axios'
+import { formatHistoryDisplayLabel } from '../utils/customerServiceLabels'
 
 // In dev with Vite, use relative URL so /api is proxied to backend (avoids CORS + wrong host)
 const getApiUrl = () => {
@@ -165,6 +166,87 @@ export const getCustomers = async (search = '', byName = false, branchFilter = n
     return data?.items ?? data ?? []
   } catch {
     return wantPaginated ? { items: [], total: 0 } : []
+  }
+}
+
+/** ملخص خدمات سابقة للعميل من فهرس المالية (ويب أو سطح المكتب المحلي). */
+export const getCustomerServiceHistory = async ({ name, phone, nationalId, branch } = {}) => {
+  const n = (name || '').trim()
+  const p = (phone || '').trim()
+  const nid = (nationalId || '').trim()
+  const pDigits = p.replace(/\D/g, '')
+  if (n.length < 2 && pDigits.length < 5 && nid.length < 3) {
+    return { has_prior_services: false, items: [], summary: [] }
+  }
+
+  const shapeLocalRows = (rows) => {
+    const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase()
+    const normPhone = (s) => String(s || '').replace(/\D/g, '')
+    const nNorm = norm(n)
+    const pNorm = normPhone(p)
+    const nidNorm = nid.trim()
+    const filtered = rows.filter((r) => {
+      let ok = true
+      if (n.length >= 2) ok = ok && norm(r.customer_name || '').includes(nNorm)
+      if (pNorm.length >= 5) ok = ok && normPhone(r.customer_phone || '').includes(pNorm)
+      if (nidNorm.length >= 3) ok = ok && String(r.customer_national_id || '').includes(nidNorm)
+      return ok
+    })
+    const seen = new Set()
+    const items = []
+    for (const r of filtered.sort((a, b) => String(b.updated_at || '').localeCompare(String(a.updated_at || '')))) {
+      const k = `${r.module_key}:${r.request_id}`
+      if (seen.has(k)) continue
+      seen.add(k)
+      const mk = r.module_key || ''
+      items.push({
+        module_key: mk,
+        request_id: r.request_id,
+        title: (r.title || '').trim(),
+        label: formatHistoryDisplayLabel(mk, r.title),
+        updated_at: r.updated_at || null,
+      })
+      if (items.length >= 45) break
+    }
+    const summaryMap = {}
+    for (const it of items) {
+      const lbl = it.label || 'unknown'
+      if (!summaryMap[lbl]) {
+        summaryMap[lbl] = { label: lbl, module_key: it.module_key, count: 0 }
+      }
+      summaryMap[lbl].count += 1
+    }
+    return {
+      has_prior_services: items.length > 0,
+      items,
+      summary: Object.values(summaryMap),
+    }
+  }
+
+  if (isElectron() && !(await useApiForData())) {
+    const searchToken =
+      n.length >= 2 ? n : pDigits.length >= 5 ? pDigits : nid.length >= 3 ? nid : ''
+    if (!searchToken) return { has_prior_services: false, items: [], summary: [] }
+    try {
+      const rows = await window.electronAPI.dbGetFinanceRequests(searchToken, '', '', branch || null)
+      return shapeLocalRows(Array.isArray(rows) ? rows : [])
+    } catch {
+      return { has_prior_services: false, items: [], summary: [] }
+    }
+  }
+
+  try {
+    const { data } = await api().get('/api/core/customers/service-history/', {
+      params: {
+        name: n,
+        phone: p,
+        national_id: nid,
+        branch: branch || '',
+      },
+    })
+    return data || { has_prior_services: false, items: [], summary: [] }
+  } catch {
+    return { has_prior_services: false, items: [], summary: [] }
   }
 }
 
@@ -1190,22 +1272,123 @@ export const approvePendingTreasuryRequest = async (req, branchFilter = null) =>
   }
 }
 
-export const rejectPendingTreasuryRequest = async (req) => {
+const TREASURY_REJECTION_LOG_KEY = 'tasaheel.treasury_rejection_log.v1'
+const TREASURY_REJECTION_DISMISSED_KEY = 'tasaheel.treasury_rejection.dismissedIds.v1'
+
+/** رفض طلب خزنة معلق — يجب تمرير `reason` (نص سبب الرفض). */
+export const rejectPendingTreasuryRequest = async (req, options = {}) => {
   const id = typeof req === 'string' ? req : req?.id
+  const reason = (typeof options === 'string' ? options : options?.reason || '').trim()
+  if (!reason) return { success: false, error: 'يجب إدخال سبب الرفض' }
   if (isElectron() && !(await useApiForData())) {
     const r = typeof req === 'object' ? req : null
-    if (!r) return { success: true }
-    const key = r.type === 'deposit' ? 'pending_treasury_deposits' : 'pending_treasury_withdrawals'
-    const list = JSON.parse(localStorage.getItem(key) || '[]').filter((x) => x.id !== id)
-    localStorage.setItem(key, JSON.stringify(list))
+    if (!r) return { success: false, error: 'الطلب غير موجود' }
+    const pendKey = r.type === 'deposit' ? 'pending_treasury_deposits' : 'pending_treasury_withdrawals'
+    const list = JSON.parse(localStorage.getItem(pendKey) || '[]').filter((x) => x.id !== id)
+    localStorage.setItem(pendKey, JSON.stringify(list))
+    const logEntry = {
+      id: (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : `trj-${Date.now()}`,
+      pending_request_id: id,
+      request_type: r.type || r.request_type || '',
+      amount: Number(r.amount || 0),
+      category: r.category || '',
+      payment_method: r.payment_method || 'cash',
+      notes: r.notes || '',
+      from_page: r.from_page || '',
+      linked_module_key: r.linked_module_key || '',
+      linked_request_id: r.linked_request_id || '',
+      expense_item: r.expense_item || '',
+      rejection_reason: reason,
+      branch: r.branch || '',
+      rejected_by_username: '',
+      rejected_at: new Date().toISOString(),
+    }
+    const log = JSON.parse(localStorage.getItem(TREASURY_REJECTION_LOG_KEY) || '[]')
+    log.unshift(logEntry)
+    localStorage.setItem(TREASURY_REJECTION_LOG_KEY, JSON.stringify(log.slice(0, 250)))
+    try {
+      const typ = String(r.type || r.request_type || '').toLowerCase()
+      const mk = (r.linked_module_key || '').trim()
+      const rid = (r.linked_request_id || '').trim()
+      if (typ === 'deposit' && mk && rid) {
+        const amt = Number(r.amount || 0)
+        if (amt > 0) {
+          const detail = await getFinanceRequestDetails(mk, rid)
+          if (detail && detail.paid_amount != null) {
+            const newPaid = Math.max(0, Math.round((Number(detail.paid_amount) - amt) * 100) / 100)
+            const price = Number(detail.price || 0)
+            await upsertFinanceRequest({
+              module_key: mk,
+              request_id: rid,
+              title: detail.title || '',
+              customer_name: detail.customer_name || '',
+              customer_phone: detail.customer_phone || '',
+              customer_national_id: detail.customer_national_id || '',
+              customer_address: detail.customer_address || '',
+              price,
+              paid_amount: newPaid,
+              branch: detail.branch,
+            })
+          }
+        }
+      }
+    } catch (_) { /* فشل التعديل المحلي لا يمنع إتمام الرفض */ }
     return { success: true }
   }
   try {
-    const { data } = await api().post(`/api/core/treasury/pending/${id}/reject/`)
+    const { data } = await api().post(`/api/core/treasury/pending/${id}/reject/`, { reason })
     return data || { success: true }
   } catch (err) {
     return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
   }
+}
+
+/** رفضات الخزنة المسجّلة — للعرض في صفحات المتابعة (`from_page` مثل pharmacy_licenses أو خدمات مكتبية). */
+export const getTreasuryRejections = async (fromPage = '', branchFilter = null) => {
+  if (isElectron() && !(await useApiForData())) {
+    let list = JSON.parse(localStorage.getItem(TREASURY_REJECTION_LOG_KEY) || '[]')
+    if (!Array.isArray(list)) list = []
+    if (fromPage) list = list.filter((x) => (x.from_page || '') === fromPage)
+    if (branchFilter && ['tagamoa', 'giza'].includes(branchFilter)) {
+      list = list.filter((x) => !x.branch || x.branch === branchFilter)
+    }
+    list.sort((a, b) => String(b.rejected_at || '').localeCompare(String(a.rejected_at || '')))
+    return { items: list.slice(0, 100) }
+  }
+  try {
+    const { data } = await api().get('/api/core/treasury/rejections/', {
+      params: { from_page: fromPage || '', branch: branchFilter || '' },
+    })
+    return data || { items: [] }
+  } catch {
+    return { items: [] }
+  }
+}
+
+export const getDismissedTreasuryRejectionIds = () => {
+  try {
+    const raw = localStorage.getItem(TREASURY_REJECTION_DISMISSED_KEY)
+    const arr = raw ? JSON.parse(raw) : []
+    return Array.isArray(arr) ? arr : []
+  } catch {
+    return []
+  }
+}
+
+export const dismissTreasuryRejection = (rejectionId) => {
+  if (!rejectionId) return
+  try {
+    const arr = getDismissedTreasuryRejectionIds()
+    if (!arr.includes(rejectionId)) {
+      arr.push(rejectionId)
+      localStorage.setItem(TREASURY_REJECTION_DISMISSED_KEY, JSON.stringify(arr))
+    }
+  } catch (_) {}
+}
+
+export const filterUndismissedTreasuryRejections = (items) => {
+  const dismissed = new Set(getDismissedTreasuryRejectionIds())
+  return (items || []).filter((x) => x?.id && !dismissed.has(x.id))
 }
 
 // --- Central Finance ---
@@ -1406,6 +1589,8 @@ export const clearTreasuryTransactions = async () => {
     try {
       localStorage.removeItem('pending_treasury_deposits')
       localStorage.removeItem('pending_treasury_withdrawals')
+      localStorage.removeItem(TREASURY_REJECTION_LOG_KEY)
+      localStorage.removeItem(TREASURY_REJECTION_DISMISSED_KEY)
     } catch (_) {}
     if (window.electronAPI?.dbClearTreasuryTransactions) {
       return await window.electronAPI.dbClearTreasuryTransactions()

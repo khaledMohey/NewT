@@ -201,6 +201,8 @@ const initialCompanyFormationData = {
   fulfillment_powers_images: [],
   fulfillment_share_percentage: false,
   fulfillment_share_percentage_images: [],
+  fulfillment_tasaheel_authorization: false,
+  fulfillment_tasaheel_authorization_images: [],
 }
 
 const FULFILLMENT_ORDER_STORAGE_KEY = 'tasaheel.legalConsultations.fulfillmentOrder.v1'
@@ -571,6 +573,7 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
             { key: 'fulfillment_rent_ownership', label: 'عقد ايجار او تمليك(سند ملكية)', imagesKey: 'fulfillment_rent_ownership_images' },
             { key: 'fulfillment_powers', label: 'الإختصاصات لجميع الشركاء أم مدير واحد فقط', imagesKey: 'fulfillment_powers_images' },
             { key: 'fulfillment_share_percentage', label: 'نسبة الحصص لكل شريك', imagesKey: 'fulfillment_share_percentage_images' },
+            { key: 'fulfillment_tasaheel_authorization', label: 'توكيل تساهيل', imagesKey: 'fulfillment_tasaheel_authorization_images' },
           ]).map(({ key, label, imagesKey }, idx, arr) => {
             const images = Array.isArray(companyFormationData[imagesKey]) ? companyFormationData[imagesKey] : []
             return (
@@ -670,10 +673,11 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
                 name="client_name"
                 value={clientData.client_name}
                 onChange={(val) => setClientData((p) => ({ ...p, client_name: val }))}
-                onSearch={(q) => dataApi.getCustomers(q, true)}
+                onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
                 onSelect={(c) => setClientData((p) => ({ ...p, client_name: c.client_name || '', client_address: c.address || '', national_id: c.national_id || '', client_phone: c.phone || '', client_email: c.email || '', client_job: c.job || '', client_role: c.client_classification || '' }))}
                 displayField="client_name"
                 subField="phone"
+                customerServiceHistory={{ phone: clientData.client_phone, nationalId: clientData.national_id, branch: branchFilter }}
                 required
               />
             </div>
@@ -770,10 +774,11 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
                 name="client_name"
                 value={clientData.client_name}
                 onChange={(val) => setClientData((p) => ({ ...p, client_name: val }))}
-                onSearch={(q) => dataApi.getCustomers(q, true)}
+                onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
                 onSelect={(c) => setClientData((p) => ({ ...p, client_name: c.client_name || '', client_address: c.address || '', national_id: c.national_id || '', client_phone: c.phone || '', client_email: c.email || '', client_job: c.job || '', client_role: c.client_classification || '' }))}
                 displayField="client_name"
                 subField="phone"
+                customerServiceHistory={{ phone: clientData.client_phone, nationalId: clientData.national_id, branch: branchFilter }}
                 required
               />
             </div>
@@ -843,10 +848,11 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
                 name="client_name"
                 value={clientData.client_name}
                 onChange={(val) => setClientData((p) => ({ ...p, client_name: val }))}
-                onSearch={(q) => dataApi.getCustomers(q, true)}
+                onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
                 onSelect={(c) => setClientData((p) => ({ ...p, client_name: c.client_name || '', client_address: c.address || '', national_id: c.national_id || '', client_phone: c.phone || '', client_email: c.email || '', client_job: c.job || '', client_role: c.client_classification || '' }))}
                 displayField="client_name"
                 subField="phone"
+                customerServiceHistory={{ phone: clientData.client_phone, nationalId: clientData.national_id, branch: branchFilter }}
                 required
               />
             </div>
@@ -919,10 +925,11 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
                 name="client_name"
                 value={clientData.client_name}
                 onChange={(val) => setClientData((p) => ({ ...p, client_name: val }))}
-                onSearch={(q) => dataApi.getCustomers(q, true)}
+                onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
                 onSelect={(c) => setClientData((p) => ({ ...p, client_name: c.client_name || '', client_address: c.address || '', national_id: c.national_id || '', client_phone: c.phone || '', client_email: c.email || '', client_job: c.job || '', client_role: c.client_classification || '' }))}
                 displayField="client_name"
                 subField="phone"
+                customerServiceHistory={{ phone: clientData.client_phone, nationalId: clientData.national_id, branch: branchFilter }}
                 required
               />
             </div>

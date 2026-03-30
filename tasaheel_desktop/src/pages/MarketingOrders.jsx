@@ -339,11 +339,14 @@ const MarketingOrders = () => {
   }
 
   const getMarketingOrderSyncTitle = () => {
-    const ft = facilityType || ''
-    const rt = requestType || ''
-    if (ft && rt) return `تساهيل تسويق طلبات - ${ft} — ${rt}`
-    if (ft) return `تساهيل تسويق طلبات - ${ft}`
-    return 'تساهيل تسويق طلبات - بيع / ايجار / استثمار'
+    const od = selectedRecord?.order_data || {}
+    if ((od.main_type || '') === 'tashteebat') return 'طلبات (تشطيبات)'
+    const ft = facilityType || od.facility_type || ''
+    const rt = requestType || od.request_type || ''
+    if (ft && rt) return `طلبات (${ft}، ${rt})`
+    if (ft) return `طلبات (${ft})`
+    if (rt) return `طلبات (${rt})`
+    return 'طلبات'
   }
 
   const handleRegister = async (e) => {
@@ -766,10 +769,11 @@ const MarketingOrders = () => {
                       name="client_name"
                       value={clientData.client_name}
                       onChange={(val) => setClientData((p) => ({ ...p, client_name: val }))}
-                      onSearch={(q) => dataApi.getCustomers(q, true)}
+                      onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
                       onSelect={(c) => setClientData((p) => ({ ...p, client_name: c.client_name || '', client_address: c.address || '', national_id: c.national_id || '', client_phone: c.phone || '', client_email: c.email || '', client_job: c.job || '', client_role: c.client_classification || '' }))}
                       displayField="client_name"
                       subField="phone"
+                      customerServiceHistory={{ phone: clientData.client_phone, nationalId: clientData.national_id, branch: branchFilter }}
                       required
                     />
                     <div>

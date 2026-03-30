@@ -18,6 +18,7 @@ import EfficiencyImprovement from './pages/EfficiencyImprovement'
 import OfficeServices from './pages/OfficeServices'
 import ManagerRegistration from './pages/ManagerRegistration'
 import ManagerRegistrationPharmacyForm from './pages/ManagerRegistrationPharmacyForm'
+import ManagerRegistrationOwnerForm from './pages/ManagerRegistrationOwnerForm'
 import MarketingOffers from './pages/MarketingOffers'
 import PharmacyMarketingSale from './pages/PharmacyMarketingSale'
 import PreliminaryInspectionSale from './pages/PreliminaryInspectionSale'
@@ -112,6 +113,7 @@ function App() {
             <Route path="/office-services" element={<ProtectedRoute permission="marketing-orders"><OfficeServices /></ProtectedRoute>} />
             <Route path="/manager-registration" element={<ProtectedRoute permission="marketing-orders"><ManagerRegistration /></ProtectedRoute>} />
             <Route path="/manager-registration/pharmacies" element={<ProtectedRoute permission="marketing-orders"><ManagerRegistrationPharmacyForm /></ProtectedRoute>} />
+            <Route path="/manager-registration/owner" element={<ProtectedRoute permission="marketing-orders"><ManagerRegistrationOwnerForm /></ProtectedRoute>} />
             <Route path="/marketing-offers" element={<ProtectedRoute permission="marketing-offers"><MarketingOffers /></ProtectedRoute>} />
             <Route path="/marketing-offers/pharmacy-sale" element={<ProtectedRoute permission="marketing-offers"><PharmacyMarketingSale /></ProtectedRoute>} />
             <Route path="/marketing-offers/preliminary-inspection" element={<ProtectedRoute permission="marketing-offers"><PreliminaryInspectionSale /></ProtectedRoute>} />

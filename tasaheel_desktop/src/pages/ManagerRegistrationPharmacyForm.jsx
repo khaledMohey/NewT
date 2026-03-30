@@ -5,14 +5,27 @@ import AutoCompleteInput from '../components/AutoCompleteInput'
 import BranchFilter from '../components/BranchFilter'
 import { getEstablishments, createManagerRegistrationPharmacy, syncFinanceRequestRecord } from '../api/dataApi'
 import { useToast } from '../contexts/ToastContext'
+import CustomerServiceHistoryHint from '../components/CustomerServiceHistoryHint'
 
 const SERVICE_TYPES = [
   { value: 'temporary', label: 'مدير مؤقت' },
   { value: 'permanent', label: 'مدير دائم' },
 ]
 
+const GOVERNORATE_OPTIONS = [
+  'القاهرة', 'الجيزة', 'القليوبية', 'الإسكندرية', 'البحيرة', 'كفر الشيخ', 'الدقهلية',
+  'الغربية', 'الشرقية', 'المنوفية', 'دمياط', 'الإسماعيلية', 'السويس', 'بورسعيد',
+  'شمال سيناء', 'جنوب سيناء', 'مطروح', 'البحر الأحمر', 'الوادي الجديد', 'الفيوم',
+  'بني سويف', 'المنيا', 'أسيوط', 'سوهاج', 'قنا', 'الأقصر', 'أسوان',
+]
+
 const initialForm = {
   owner_name: '',
+  owner_address: '',
+  owner_phone: '',
+  owner_governorate: '',
+  owner_general_syndicate_number: '',
+  owner_professional_license_number: '',
   pharmacy_name: '',
   pharmacy_address: '',
   service_type: '',
@@ -45,6 +58,10 @@ export default function ManagerRegistrationPharmacyForm() {
     const sal = String(form.salary || '').trim()
     if (!sal) e.salary = 'مطلوب'
     else if (Number.isNaN(Number(sal)) || Number(sal) < 0) e.salary = 'أدخل رقماً صحيحاً'
+    const syndicateNo = String(form.owner_general_syndicate_number || '').trim()
+    if (syndicateNo && !/^\d+$/.test(syndicateNo)) e.owner_general_syndicate_number = 'أرقام فقط'
+    const professionalLicenseNo = String(form.owner_professional_license_number || '').trim()
+    if (professionalLicenseNo && !/^\d+$/.test(professionalLicenseNo)) e.owner_professional_license_number = 'أرقام فقط'
     if (!(form.notes || '').trim()) e.notes = 'مطلوب'
     setErrors(e)
     return Object.keys(e).length === 0
@@ -64,6 +81,11 @@ export default function ManagerRegistrationPharmacyForm() {
       const res = await createManagerRegistrationPharmacy({
         form_data: {
           owner_name: form.owner_name.trim(),
+          owner_address: (form.owner_address || '').trim(),
+          owner_phone: (form.owner_phone || '').trim(),
+          owner_governorate: (form.owner_governorate || '').trim(),
+          owner_general_syndicate_number: (form.owner_general_syndicate_number || '').trim(),
+          owner_professional_license_number: (form.owner_professional_license_number || '').trim(),
           pharmacy_name: form.pharmacy_name.trim(),
           pharmacy_address: form.pharmacy_address.trim(),
           service_type: form.service_type,
@@ -149,6 +171,69 @@ export default function ManagerRegistrationPharmacyForm() {
                 placeholder="اسم صاحب الصيدلية"
               />
               {errors.owner_name && <p className="text-red-400 text-xs mt-1">{errors.owner_name}</p>}
+              <CustomerServiceHistoryHint
+                clientName={form.owner_name}
+                phone={form.owner_phone}
+                nationalId=""
+                branch={branchFilter}
+              />
+            </div>
+            <div>
+              <label className={labelClass}>عنوان الصاحب</label>
+              <input
+                type="text"
+                value={form.owner_address}
+                onChange={(e) => setField('owner_address', e.target.value)}
+                className={inputClass}
+                placeholder="عنوان الصاحب"
+              />
+            </div>
+            <div>
+              <label className={labelClass}>رقم هاتف الصاحب</label>
+              <input
+                type="text"
+                value={form.owner_phone}
+                onChange={(e) => setField('owner_phone', e.target.value)}
+                className={inputClass}
+                placeholder="رقم الهاتف"
+              />
+            </div>
+            <div>
+              <label className={labelClass}>المحافظة</label>
+              <select
+                value={form.owner_governorate}
+                onChange={(e) => setField('owner_governorate', e.target.value)}
+                className={inputClass}
+              >
+                <option value="">اختر المحافظة (اختياري)</option>
+                {GOVERNORATE_OPTIONS.map((gov) => (
+                  <option key={gov} value={gov}>{gov}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className={labelClass}>رقم قيد النقابة العامة</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={form.owner_general_syndicate_number}
+                onChange={(e) => setField('owner_general_syndicate_number', e.target.value.replace(/\D/g, ''))}
+                className={`${inputClass} ${errors.owner_general_syndicate_number ? 'border-red-500' : ''}`}
+                placeholder="أرقام فقط"
+              />
+              {errors.owner_general_syndicate_number && <p className="text-red-400 text-xs mt-1">{errors.owner_general_syndicate_number}</p>}
+            </div>
+            <div>
+              <label className={labelClass}>رقم ترخيص مزاولة المهنة</label>
+              <input
+                type="text"
+                inputMode="numeric"
+                value={form.owner_professional_license_number}
+                onChange={(e) => setField('owner_professional_license_number', e.target.value.replace(/\D/g, ''))}
+                className={`${inputClass} ${errors.owner_professional_license_number ? 'border-red-500' : ''}`}
+                placeholder="أرقام فقط"
+              />
+              {errors.owner_professional_license_number && <p className="text-red-400 text-xs mt-1">{errors.owner_professional_license_number}</p>}
             </div>
 
             <div>

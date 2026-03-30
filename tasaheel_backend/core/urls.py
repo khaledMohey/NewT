@@ -4,6 +4,7 @@ from . import views
 urlpatterns = [
     # Customers
     path('customers/', views.customer_list),
+    path('customers/service-history/', views.customer_service_history),
     path('customers/create/', views.customer_create),
     path('customers/<str:pk>/delete/', views.customer_delete),
     path('customers/<str:pk>/payments/', views.customer_payments),
@@ -101,6 +102,7 @@ urlpatterns = [
     path('treasury/pending/create/', views.pending_treasury_create),
     path('treasury/pending/<str:pk>/approve/', views.pending_treasury_approve),
     path('treasury/pending/<str:pk>/reject/', views.pending_treasury_reject),
+    path('treasury/rejections/', views.treasury_rejections_list),
     # Central Finance
     path('finance/requests/', views.finance_requests),
     path('finance/requests/clear/', views.finance_clear_requests),

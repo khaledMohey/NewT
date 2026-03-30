@@ -427,10 +427,11 @@ export default function PlaceWarehouseMarketing() {
                       name="client_name"
                       value={clientData.client_name}
                       onChange={(val) => setClientData((p) => ({ ...p, client_name: val }))}
-                      onSearch={(q) => dataApi.getCustomers(q, true)}
+                      onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
                       onSelect={(c) => setClientData((p) => ({ ...p, client_name: c.client_name || '', client_phone: c.phone || '', client_job: c.job || '', client_role: c.client_classification || '' }))}
                       displayField="client_name"
                       subField="phone"
+                      customerServiceHistory={{ phone: clientData.client_phone, nationalId: clientData.national_id, branch: branchFilter }}
                       required
                     />
                     <Input label="وظيفة العميل" name="client_job" value={clientData.client_job} onChange={handleClientChange} />

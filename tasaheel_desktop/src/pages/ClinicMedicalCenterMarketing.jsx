@@ -376,10 +376,11 @@ export default function ClinicMedicalCenterMarketing() {
                       name="client_name"
                       value={clientData.client_name}
                       onChange={(val) => setClientData((p) => ({ ...p, client_name: val }))}
-                      onSearch={(q) => dataApi.getCustomers(q, true)}
+                      onSearch={(q) => dataApi.getCustomers(q, true, branchFilter)}
                       onSelect={(c) => setClientData((p) => ({ ...p, client_name: c.client_name || '', client_phone: c.phone || '' }))}
                       displayField="client_name"
                       subField="phone"
+                      customerServiceHistory={{ phone: clientData.client_phone, nationalId: '', branch: branchFilter }}
                       required
                     />
                     <Input label="رقم التليفون" name="client_phone" value={clientData.client_phone} onChange={handleClientChange} required />

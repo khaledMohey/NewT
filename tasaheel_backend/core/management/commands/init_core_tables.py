@@ -469,6 +469,26 @@ class Command(BaseCommand):
                 run_sql(cursor, f'ALTER TABLE pending_treasury_requests ADD COLUMN {col} {typ}')
             except Exception:
                 pass
+        run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS treasury_rejection_log (
+                id VARCHAR(36) PRIMARY KEY,
+                pending_request_id VARCHAR(36),
+                request_type VARCHAR(20),
+                amount DECIMAL(14,2) DEFAULT 0,
+                category VARCHAR(255),
+                payment_method VARCHAR(20),
+                notes TEXT,
+                from_page VARCHAR(100),
+                linked_module_key VARCHAR(100),
+                linked_request_id VARCHAR(36),
+                expense_item VARCHAR(255),
+                rejection_reason TEXT,
+                branch VARCHAR(20),
+                rejected_by_user_id VARCHAR(36),
+                rejected_by_username VARCHAR(255),
+                rejected_at TIMESTAMP
+            )
+        ''')
         for table in ['pharmacy_marketing_sale', 'preliminary_inspection_sale', 'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing', 'pharmacist_registration', 'engineering_drawing_request', 'facility_search_request', 'marketing_orders', 'certificates', 'legal_consultations']:
             try:
                 run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN branch VARCHAR(20)')
@@ -948,6 +968,26 @@ class Command(BaseCommand):
         run_sql(cursor, 'ALTER TABLE treasury_transactions ADD COLUMN IF NOT EXISTS payment_method VARCHAR(20)')
         for col, typ in [('linked_module_key', 'VARCHAR(100)'), ('linked_request_id', 'VARCHAR(36)'), ('expense_item', 'VARCHAR(255)'), ('expense_date', 'VARCHAR(20)'), ('expense_notes', 'TEXT')]:
             run_sql(cursor, f'ALTER TABLE pending_treasury_requests ADD COLUMN IF NOT EXISTS {col} {typ}')
+        run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS treasury_rejection_log (
+                id VARCHAR(36) PRIMARY KEY,
+                pending_request_id VARCHAR(36),
+                request_type VARCHAR(20),
+                amount DECIMAL(14,2) DEFAULT 0,
+                category VARCHAR(255),
+                payment_method VARCHAR(20),
+                notes TEXT,
+                from_page VARCHAR(100),
+                linked_module_key VARCHAR(100),
+                linked_request_id VARCHAR(36),
+                expense_item VARCHAR(255),
+                rejection_reason TEXT,
+                branch VARCHAR(20),
+                rejected_by_user_id VARCHAR(36),
+                rejected_by_username VARCHAR(255),
+                rejected_at TIMESTAMP
+            )
+        ''')
         for table in ['pharmacy_marketing_sale', 'preliminary_inspection_sale', 'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing', 'pharmacist_registration', 'engineering_drawing_request', 'facility_search_request', 'marketing_orders', 'certificates', 'legal_consultations', 'manager_registration_pharmacy']:
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS branch VARCHAR(20)')
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS created_by_user_id VARCHAR(36)')

@@ -51,7 +51,7 @@ export default function ManagerRegistration() {
       navigate('/manager-registration/pharmacies')
     }
     if (option.id === 'owner') {
-      // navigate('/manager-registration/owner')
+      navigate('/manager-registration/owner')
     }
     if (option.id === 'pharmacists') {
       // navigate('/manager-registration/pharmacists')

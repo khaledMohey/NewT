@@ -32,6 +32,7 @@ from core.models import (
     FinanceExpenseTransaction,
     TreasuryTransaction,
     PendingTreasuryRequest,
+    TreasuryRejectionLog,
 )
 
 
@@ -51,6 +52,7 @@ class Command(BaseCommand):
         # Delete in a safe-ish order: finance/treasury first, then operational requests.
         # (No FK constraints are defined in these managed=False models, but we keep it logical.)
         targets = [
+            ('treasury_rejection_log', TreasuryRejectionLog),
             ('pending_treasury_requests', PendingTreasuryRequest),
             ('treasury_transactions', TreasuryTransaction),
             ('finance_expense_transactions', FinanceExpenseTransaction),
