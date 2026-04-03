@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Unified data API: uses Electron IPC when available, otherwise REST API.
  * Both Desktop and Web share the same PostgreSQL via Backend when configured.
  */
@@ -74,6 +74,18 @@ const withUserContext = (payload = {}) => {
 }
 
 export const isElectron = () => !!window.electronAPI
+
+/** يوحّد شكل النص (NFC) ليطابق أسماء مخزّنة بشكل مختلف في قاعدة البيانات — مهم للعربية في البحث الجزئي. */
+export const normalizeSearchQuery = (s) => {
+  if (s == null || typeof s !== 'string') return ''
+  const t = s.trim()
+  if (!t) return ''
+  try {
+    return t.normalize('NFC')
+  } catch {
+    return t
+  }
+}
 
 const PREFER_API_KEY = 'prefer_api_for_data'
 let _useApiCache = null
@@ -153,14 +165,15 @@ export const getCustomers = async (search = '', byName = false, branchFilter = n
   const limit = opts?.limit ?? 150
   const offset = opts?.offset ?? 0
   const wantPaginated = opts?.paginated === true
+  const q = normalizeSearchQuery(String(search ?? ''))
   try {
     if (isElectron() && !(await useApiForData())) {
-      const res = await window.electronAPI.dbGetCustomers(search, byName, branchFilter, limit, offset)
+      const res = await window.electronAPI.dbGetCustomers(q, byName, branchFilter, limit, offset)
       const r = res || { items: [], total: 0 }
       return wantPaginated ? r : (r.items || [])
     }
     const { data } = await api().get('/api/core/customers/', {
-      params: { search, byName: byName.toString(), branch: branchFilter || '', limit, offset },
+      params: { search: q, byName: byName.toString(), branch: branchFilter || '', limit, offset },
     })
     if (wantPaginated) return { items: data?.items || [], total: data?.total ?? 0 }
     return data?.items ?? data ?? []
@@ -342,13 +355,23 @@ export const getEstablishmentTypes = async () => {
   return normalizeTypeNames(raw)
 }
 
-export const getEstablishments = async (search = '', byName = false, branchFilter = null) => {
+export const getEstablishments = async (search = '', byName = false, branchFilter = null, opts = {}) => {
+  const q = normalizeSearchQuery(String(search ?? ''))
+  const lim = opts?.limit
+  const limitParam = typeof lim === 'number' && lim > 0 ? Math.min(lim, 2000) : null
   try {
     if (isElectron() && !(await useApiForData())) {
-      return (await window.electronAPI.dbGetEstablishments(search, byName, branchFilter)) || []
+      let rows = (await window.electronAPI.dbGetEstablishments(q, byName, branchFilter)) || []
+      if (limitParam != null && rows.length > limitParam) rows = rows.slice(0, limitParam)
+      return rows
     }
     const { data } = await api().get('/api/core/establishments/', {
-      params: { search, byName: byName.toString(), branch: branchFilter || '' },
+      params: {
+        search: q,
+        byName: byName.toString(),
+        branch: branchFilter || '',
+        ...(limitParam != null ? { limit: String(limitParam) } : {}),
+      },
     })
     return data || []
   } catch {
@@ -983,6 +1006,16 @@ export const updateEmployeeAccountProfile = async (id, payload) => {
   }
 }
 
+export const deleteEmployeeAccountProfile = async (id) => {
+  if (isElectron() && !(await useApiForData())) return await window.electronAPI.dbDeleteEmployeeAccountProfile(id)
+  try {
+    await api().delete(`/api/core/employee-accounts/profiles/${id}/`)
+    return { success: true }
+  } catch (err) {
+    return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
+  }
+}
+
 export const getEmployeeAttendanceLogs = async (search = '', branchFilter = null) => {
   if (isElectron() && !(await useApiForData())) return await window.electronAPI.dbGetEmployeeAttendanceLogs(search, branchFilter)
   try {
@@ -1045,6 +1078,16 @@ export const updateEmployeeCompensation = async (id, payload) => {
   }
 }
 
+export const deleteEmployeeCompensation = async (id) => {
+  if (isElectron() && !(await useApiForData())) return await window.electronAPI.dbDeleteEmployeeCompensation(id)
+  try {
+    await api().delete(`/api/core/employee-accounts/compensations/${id}/`)
+    return { success: true }
+  } catch (err) {
+    return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
+  }
+}
+
 export const getEmployeeHolidays = async () => {
   if (isElectron() && !(await useApiForData())) return await window.electronAPI.dbGetEmployeeHolidays()
   try {
@@ -1070,6 +1113,16 @@ export const updateEmployeeHoliday = async (id, payload) => {
   if (isElectron() && !(await useApiForData())) return await window.electronAPI.dbUpdateEmployeeHoliday(id, payload)
   try {
     await api().patch(`/api/core/employee-accounts/holidays/${id}/`, payload)
+    return { success: true }
+  } catch (err) {
+    return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
+  }
+}
+
+export const deleteEmployeeHoliday = async (id) => {
+  if (isElectron() && !(await useApiForData())) return await window.electronAPI.dbDeleteEmployeeHoliday(id)
+  try {
+    await api().delete(`/api/core/employee-accounts/holidays/${id}/`)
     return { success: true }
   } catch (err) {
     return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }

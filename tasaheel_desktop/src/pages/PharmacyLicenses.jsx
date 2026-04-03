@@ -10,6 +10,7 @@ import BranchFilter from '../components/BranchFilter'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
 import LegalConsultations from './LegalConsultations'
 import { GOVERNORATES } from '../config/governorates'
+import { triggerPrint } from '../utils/print'
 
 const DEFAULT_LICENSE_TYPES = ['صيدلية عامة', 'محل خزن تابع صيدلية', 'صيدلية خاصة بمستشفى', 'مخازن', 'ملحق تابع مخزن ادوية', 'عيادة خاصة', 'عيادة تخصصية', 'مركز طبي متخصص', 'مستشفى']
 
@@ -1923,10 +1924,41 @@ const PharmacyLicenses = () => {
     return (followUpRecords || []).slice(start, start + PAGE_SIZE)
   }, [followUpRecords, followUpPage, followUpTotalPages])
 
+  const canPrintCurrentView =
+    (activeTab !== 'حسابات عملاء التراخيص' && activeTab !== 'استشارات قانونية' && !!selectedRecord) ||
+    (activeTab === 'حسابات عملاء التراخيص' && !!selectedFinanceRequest)
+  const handlePrintCurrentView = () => {
+    triggerPrint()
+  }
+
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900">
+      <style>{`
+        @page {
+          size: A4;
+          margin: 12mm;
+        }
+        @media print {
+          body {
+            background: #fff !important;
+          }
+          .print-hide {
+            display: none !important;
+          }
+          .print-only {
+            display: block !important;
+          }
+          .print-main,
+          .print-main * {
+            color: #111827 !important;
+            background: transparent !important;
+            border-color: #d1d5db !important;
+            box-shadow: none !important;
+          }
+        }
+      `}</style>
       {/* Header */}
-      <div className="bg-blue-900/80 border-b border-white/10 py-4 px-6">
+      <div className="print-hide bg-blue-900/80 border-b border-white/10 py-4 px-6">
         <div className="max-w-7xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-4">
             <LogoImg className="h-16 w-auto object-contain" alt="تساهيل" />
@@ -1939,12 +1971,12 @@ const PharmacyLicenses = () => {
         </div>
       </div>
 
-      <div className="max-w-7xl mx-auto px-6 py-4">
+      <div className="print-hide max-w-7xl mx-auto px-6 py-4">
         <h2 className="text-xl font-bold text-white text-center mb-4">التراخيص والاستشارات القانونية</h2>
       </div>
 
       {/* Tabs */}
-      <div className="max-w-7xl mx-auto px-6 py-2 border-b border-white/5">
+      <div className="print-hide max-w-7xl mx-auto px-6 py-2 border-b border-white/5">
         <div className="flex gap-2 flex-wrap">
           {tabs.map((tab) => (
             <button
@@ -1968,10 +2000,21 @@ const PharmacyLicenses = () => {
       </div>
 
       <div className="max-w-7xl mx-auto p-6">
-        <div className={`grid grid-cols-1 gap-6 ${activeTab === 'استشارات قانونية' ? 'lg:grid-cols-1' : 'lg:grid-cols-3'}`}>
+        {canPrintCurrentView ? (
+          <div className="print-hide mb-4 flex justify-end">
+            <button
+              type="button"
+              onClick={handlePrintCurrentView}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium"
+            >
+              طباعة A4
+            </button>
+          </div>
+        ) : null}
+        <div className={`print-main grid grid-cols-1 gap-6 ${activeTab === 'استشارات قانونية' ? 'lg:grid-cols-1' : 'lg:grid-cols-3'}`}>
           {/* Left Panel - hidden for استشارات قانونية */}
           {activeTab !== 'استشارات قانونية' && (
-          <div className="lg:col-span-1 space-y-4">
+          <div className="print-hide lg:col-span-1 space-y-4">
             <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-4 overflow-hidden">
               <h3 className="text-sm font-bold text-slate-300 mb-2">السجلات المحفوظة</h3>
               <div className="mb-2">

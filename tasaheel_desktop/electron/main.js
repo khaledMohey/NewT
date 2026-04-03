@@ -112,6 +112,24 @@ app.on('before-quit', async () => {
 
 // IPC Handlers
 ipcMain.handle('app:dbInitFailed', () => dbInitFailed)
+ipcMain.handle('app:printPage', async () => {
+  if (!mainWindow || !mainWindow.webContents) return { success: false, error: 'Window unavailable' }
+  try {
+    const ok = await new Promise((resolve) => {
+      mainWindow.webContents.print(
+        {
+          silent: false,
+          printBackground: true,
+          margins: { marginType: 'printableArea' },
+        },
+        (success) => resolve(!!success)
+      )
+    })
+    return ok ? { success: true } : { success: false, error: 'Print cancelled' }
+  } catch (error) {
+    return { success: false, error: error?.message || 'Print failed' }
+  }
+})
 
 ipcMain.handle('db:init', async () => {
   if (!db) return { success: false, error: 'DB unavailable' }
@@ -707,6 +725,15 @@ ipcMain.handle('db:updateEmployeeAccountProfile', async (event, id, data) => {
   }
 })
 
+ipcMain.handle('db:deleteEmployeeAccountProfile', async (event, id) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.deleteEmployeeAccountProfile(id)
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
 ipcMain.handle('db:getEmployeeAttendanceLogs', async (event, search, branchFilter) => {
   if (!db) return []
   try {
@@ -761,6 +788,15 @@ ipcMain.handle('db:updateEmployeeCompensation', async (event, id, data) => {
   }
 })
 
+ipcMain.handle('db:deleteEmployeeCompensation', async (event, id) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.deleteEmployeeCompensation(id)
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
 ipcMain.handle('db:getEmployeeHolidays', async () => {
   if (!db) return []
   try {
@@ -783,6 +819,15 @@ ipcMain.handle('db:updateEmployeeHoliday', async (event, id, data) => {
   if (!db) return { success: false, error: 'DB unavailable' }
   try {
     return await db.updateEmployeeHoliday(id, data)
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('db:deleteEmployeeHoliday', async (event, id) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.deleteEmployeeHoliday(id)
   } catch (error) {
     return { success: false, error: error.message }
   }

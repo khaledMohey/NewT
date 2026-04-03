@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import LogoImg from '../components/LogoImg'
+import { useTranslation } from 'react-i18next'
 
 const Login = () => {
   const [username, setUsername] = useState('')
@@ -10,6 +11,7 @@ const Login = () => {
   const [loading, setLoading] = useState(false)
   const [showPassword, setShowPassword] = useState(false)
   const { login, user } = useAuth()
+  const { t } = useTranslation()
   const navigate = useNavigate()
 
   useEffect(() => {
@@ -51,12 +53,12 @@ const Login = () => {
         >
           <div className="text-center mb-10">
             <div className="inline-flex items-center justify-center mb-6 mx-auto">
-              <LogoImg className="w-24 h-auto object-contain" alt="تساهيل" />
+              <LogoImg className="w-24 h-auto object-contain" alt={t('navbar.appName')} />
             </div>
             <h1 className="text-4xl font-extrabold mb-2" style={{ background: 'linear-gradient(135deg, #fff 0%, #94a3b8 100%)', WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>
-              تساهيل
+              {t('navbar.appName')}
             </h1>
-            <p className="text-slate-400 text-sm font-medium">نظام إدارة متكامل — تطبيق سطح المكتب</p>
+            <p className="text-slate-400 text-sm font-medium">{t('login.subtitle')}</p>
           </div>
 
           <form onSubmit={handleSubmit} className="space-y-6">
@@ -70,7 +72,7 @@ const Login = () => {
             )}
 
             <div className="space-y-2">
-              <label htmlFor="username" className="block text-sm font-semibold text-slate-300">اسم المستخدم</label>
+              <label htmlFor="username" className="block text-sm font-semibold text-slate-300">{t('login.username')}</label>
               <div className="relative group">
                 <div className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-cyan-400 transition-colors duration-300 z-10">
                   <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -86,14 +88,14 @@ const Login = () => {
                   className="w-full pr-12 pl-4 py-3.5 bg-slate-800/50 border-2 border-slate-600/50 rounded-xl text-white placeholder-slate-500
                     focus:outline-none focus:border-cyan-500 focus:bg-slate-800/80 focus:ring-2 focus:ring-cyan-500/30
                     hover:border-slate-500/70 transition-all duration-300 text-base"
-                  placeholder="أدخل اسم المستخدم"
+                  placeholder={t('login.usernamePlaceholder')}
                   autoComplete="username"
                 />
               </div>
             </div>
 
             <div className="space-y-2">
-              <label htmlFor="password" className="block text-sm font-semibold text-slate-300">كلمة المرور</label>
+              <label htmlFor="password" className="block text-sm font-semibold text-slate-300">{t('login.password')}</label>
               <div className="relative group">
                 <div className="absolute right-4 top-1/2 -translate-y-1/2 text-slate-400 group-focus-within:text-cyan-400 transition-colors duration-300 z-10">
                   <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -109,7 +111,7 @@ const Login = () => {
                   className="w-full pr-12 pl-12 py-3.5 bg-slate-800/50 border-2 border-slate-600/50 rounded-xl text-white placeholder-slate-500
                     focus:outline-none focus:border-cyan-500 focus:bg-slate-800/80 focus:ring-2 focus:ring-cyan-500/30
                     hover:border-slate-500/70 transition-all duration-300 text-base"
-                  placeholder="أدخل كلمة المرور"
+                  placeholder={t('login.passwordPlaceholder')}
                   autoComplete="current-password"
                 />
                 <button
@@ -117,7 +119,7 @@ const Login = () => {
                   onClick={() => setShowPassword(!showPassword)}
                   className="absolute left-3 top-1/2 -translate-y-1/2 p-1.5 rounded-lg text-slate-500 hover:text-slate-300 hover:bg-slate-700/50 transition-all duration-200"
                   tabIndex={-1}
-                  aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                  aria-label={showPassword ? t('login.hidePassword') : t('login.showPassword')}
                 >
                   {showPassword ? (
                     <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -151,20 +153,20 @@ const Login = () => {
                     <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                     <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
                   </svg>
-                  جاري تسجيل الدخول...
+                  {t('login.loggingIn')}
                 </span>
               ) : (
                 <span className="flex items-center justify-center gap-2">
                   <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M11 16l-4-4m0 0l4-4m-4 4h14m-5 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h7a3 3 0 013 3v1" />
                   </svg>
-                  تسجيل الدخول
+                  {t('login.submit')}
                 </span>
               )}
             </button>
           </form>
 
-          <p className="text-center text-slate-500 text-xs mt-6">© 2024 تساهيل — جميع الحقوق محفوظة</p>
+          <p className="text-center text-slate-500 text-xs mt-6">{t('login.copyright')}</p>
         </div>
       </div>
     </div>

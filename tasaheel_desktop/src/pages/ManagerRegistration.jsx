@@ -1,5 +1,8 @@
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import LogoImg from '../components/LogoImg'
+import { getAlertsDue } from '../api/dataApi'
+import { triggerPrint } from '../utils/print'
 
 const cardStyle = {
   background: 'linear-gradient(135deg, rgba(30, 41, 59, 0.75) 0%, rgba(15, 23, 42, 0.9) 100%)',
@@ -41,10 +44,50 @@ const OPTIONS = [
       </svg>
     ),
   },
+  {
+    id: 'alerts',
+    title: 'التنبيهات',
+    subtitle: 'من التسجيل حتى موعد الحاجة للمدير',
+    gradient: 'from-rose-500 via-red-500 to-orange-600',
+    icon: (
+      <svg className="w-12 h-12" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" />
+      </svg>
+    ),
+  },
 ]
 
 export default function ManagerRegistration() {
   const navigate = useNavigate()
+  const [alertsCount, setAlertsCount] = useState(0)
+  const handlePrintCurrentView = () => {
+    triggerPrint()
+  }
+
+  useEffect(() => {
+    let cancelled = false
+    const loadAlertsCount = async () => {
+      try {
+        const data = await getAlertsDue({ days: 366 })
+        if (cancelled) return
+        const list = Array.isArray(data?.manager_registration_pharmacy) ? data.manager_registration_pharmacy : []
+        setAlertsCount(list.length)
+      } catch {
+        if (!cancelled) setAlertsCount(0)
+      }
+    }
+    loadAlertsCount()
+    const id = window.setInterval(loadAlertsCount, 60000)
+    return () => {
+      cancelled = true
+      window.clearInterval(id)
+    }
+  }, [])
+
+  const options = useMemo(
+    () => OPTIONS.map((opt) => (opt.id === 'alerts' ? { ...opt, badge: alertsCount } : opt)),
+    [alertsCount],
+  )
 
   const handleSelect = (option) => {
     if (option.id === 'pharmacies') {
@@ -54,18 +97,33 @@ export default function ManagerRegistration() {
       navigate('/manager-registration/owner')
     }
     if (option.id === 'pharmacists') {
-      // navigate('/manager-registration/pharmacists')
+      navigate('/manager-registration/pharmacists')
+    }
+    if (option.id === 'alerts') {
+      navigate('/manager-registration/alerts')
     }
   }
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-indigo-950/40 to-slate-900">
+      <style>{`
+        @page { size: A4; margin: 12mm; }
+        @media print {
+          .print-hide { display: none !important; }
+          .print-main, .print-main * {
+            color: #111827 !important;
+            background: transparent !important;
+            border-color: #d1d5db !important;
+            box-shadow: none !important;
+          }
+        }
+      `}</style>
       <div className="absolute inset-0 overflow-hidden pointer-events-none">
         <div className="absolute top-0 right-0 w-[600px] h-[600px] bg-violet-500/10 rounded-full blur-3xl" />
         <div className="absolute bottom-0 left-0 w-[500px] h-[500px] bg-cyan-500/10 rounded-full blur-3xl" />
       </div>
 
-      <header className="relative z-10 border-b border-white/10 bg-slate-900/70 backdrop-blur-xl">
+      <header className="print-hide relative z-10 border-b border-white/10 bg-slate-900/70 backdrop-blur-xl">
         <div className="max-w-6xl mx-auto px-6 py-6">
           <div className="flex items-center gap-5">
             <button
@@ -88,15 +146,29 @@ export default function ManagerRegistration() {
       </header>
 
       <main className="relative z-10 max-w-6xl mx-auto px-6 py-14">
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-8">
-          {OPTIONS.map((option) => (
+        <div className="print-hide mb-4 flex justify-end">
+          <button
+            type="button"
+            onClick={handlePrintCurrentView}
+            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium"
+          >
+            طباعة A4
+          </button>
+        </div>
+        <div className="print-main grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-8">
+          {options.map((option) => (
             <button
               key={option.id}
               type="button"
               onClick={() => handleSelect(option)}
-              className="group text-right rounded-2xl border border-white/10 overflow-hidden transition-all duration-300 hover:-translate-y-2 hover:shadow-2xl hover:shadow-violet-500/20 hover:border-white/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900"
+              className="group relative text-right rounded-2xl border border-white/10 overflow-hidden transition-all duration-300 hover:-translate-y-2 hover:shadow-2xl hover:shadow-violet-500/20 hover:border-white/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900"
               style={cardStyle}
             >
+              {option.id === 'alerts' && (option.badge || 0) > 0 && (
+                <span className="absolute top-3 right-3 min-w-[26px] h-[26px] px-2 rounded-full bg-amber-500 text-white text-xs font-bold flex items-center justify-center shadow-lg">
+                  {option.badge > 99 ? '99+' : option.badge}
+                </span>
+              )}
               <div className="p-8 flex flex-col items-end h-full">
                 <div
                   className={`w-20 h-20 rounded-2xl flex items-center justify-center mb-6 bg-gradient-to-br ${option.gradient} text-white shadow-lg group-hover:scale-110 transition-transform duration-300`}

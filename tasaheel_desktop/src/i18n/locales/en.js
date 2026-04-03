@@ -1,0 +1,56 @@
+const en = {
+  app: {
+    loadingDb: 'Initializing database...',
+  },
+  navbar: {
+    back: 'Back',
+    appName: 'Tasaheel',
+    appSubtitle: 'Integrated Management System',
+    switchToEnglish: 'Switch to English',
+    switchToArabic: 'Switch to Arabic',
+    lightMode: 'Light mode',
+    darkMode: 'Dark mode',
+    admin: 'System Admin',
+    employee: 'Employee',
+    logout: 'Logout',
+  },
+  login: {
+    subtitle: 'Integrated Management System — Desktop App',
+    username: 'Username',
+    usernamePlaceholder: 'Enter username',
+    password: 'Password',
+    passwordPlaceholder: 'Enter password',
+    showPassword: 'Show password',
+    hidePassword: 'Hide password',
+    loggingIn: 'Signing in...',
+    submit: 'Sign in',
+    copyright: '© 2024 Tasaheel — All rights reserved',
+  },
+  dashboard: {
+    greeting: {
+      morning: 'Good morning',
+      afternoon: 'Good afternoon',
+      night: 'Good evening',
+      userFallback: 'User',
+    },
+    sync: {
+      label: 'Sync',
+      inProgress: 'Syncing...',
+      clickToUpdate: 'Click to update',
+      last: 'Last: {{time}}',
+    },
+    activeAlerts: 'Active alerts',
+    role: 'Your role',
+    searchPlaceholder: 'Search module...',
+    pinned: 'Pinned',
+    recentlyOpened: 'Recently opened',
+    open: 'Open',
+    pin: 'Pin',
+    unpin: 'Unpin',
+    noModulesTitle: 'There are no modules you can access',
+    noModulesDesc: 'Contact your system administrator to grant the required permissions',
+    noResults: 'No results for "{{query}}"',
+  },
+}
+
+export default en

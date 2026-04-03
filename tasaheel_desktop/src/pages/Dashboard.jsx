@@ -3,6 +3,9 @@ import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import LogoImg from '../components/LogoImg'
 import { getAlertsDue } from '../api/dataApi'
+import { useTranslation } from 'react-i18next'
+import { useLanguage } from '../contexts/LanguageContext'
+import { fallbackTranslateText } from '../contexts/LanguageContext'
 const RECENT_KEY = 'tasaheel_dashboard_recent'
 const PINNED_KEY = 'tasaheel_dashboard_pinned'
 const COLLAPSED_KEY = 'tasaheel_dashboard_collapsed'
@@ -31,15 +34,16 @@ const IconChevronDown = () => <svg className="w-5 h-5" fill="none" stroke="curre
 const IconChevronLeft = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>
 const IconSync = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
 
-const getTimeGreeting = () => {
+const getTimeGreeting = (t) => {
   const h = new Date().getHours()
-  if (h >= 5 && h < 12) return 'صباح الخير'
-  if (h >= 12 && h < 17) return 'مساء الخير'
-  return 'ليلة سعيدة'
+  if (h >= 5 && h < 12) return t('dashboard.greeting.morning')
+  if (h >= 12 && h < 17) return t('dashboard.greeting.afternoon')
+  return t('dashboard.greeting.night')
 }
 
-const formatDateAr = () => {
-  return new Date().toLocaleDateString('ar-EG', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })
+const formatDate = (language) => {
+  const locale = language === 'en' ? 'en-US' : 'ar-EG'
+  return new Date().toLocaleDateString(locale, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })
 }
 
 const loadRecent = () => {
@@ -162,6 +166,9 @@ const allItems = sections.flatMap((s) => s.items)
 const Dashboard = () => {
   const navigate = useNavigate()
   const { user, hasPermission, loading: authLoading } = useAuth()
+  const { t } = useTranslation()
+  const { language } = useLanguage()
+  const tr = useCallback((value) => (language === 'en' ? fallbackTranslateText(value || '') : value || ''), [language])
   const [moduleSearch, setModuleSearch] = useState('')
   const [recentItems, setRecentItems] = useState(loadRecent)
   const [pinnedIds, setPinnedIds] = useState(loadPinned)
@@ -178,10 +185,10 @@ const Dashboard = () => {
     setSyncing(true)
     try {
       const res = await window.electronAPI.syncFull()
-      if (res?.success) setLastSync(new Date().toLocaleTimeString('ar-SA'))
+      if (res?.success) setLastSync(new Date().toLocaleTimeString(language === 'en' ? 'en-US' : 'ar-SA'))
     } catch (_) {}
     finally { syncingRef.current = false; setSyncing(false) }
-  }, [])
+  }, [language])
 
   useEffect(() => {
     if (!window.electronAPI?.syncFull) return
@@ -232,11 +239,11 @@ const Dashboard = () => {
     return sections.map((s) => ({
       ...s,
       items: s.items.filter((p) =>
-        p.title.toLowerCase().includes(q) ||
-        (p.description || '').toLowerCase().includes(q)
+        tr(p.title).toLowerCase().includes(q) ||
+        tr(p.description || '').toLowerCase().includes(q)
       ),
     })).filter((s) => s.items.length > 0)
-  }, [moduleSearch])
+  }, [moduleSearch, tr])
 
   const visibleSections = useMemo(() => {
     return filteredSections.map((section) => {
@@ -292,7 +299,7 @@ const Dashboard = () => {
               type="button"
               onClick={(e) => handleTogglePin(page.id, e)}
               className={`absolute top-3 left-3 p-1 rounded-lg transition-opacity opacity-0 group-hover:opacity-100 hover:bg-white/10 z-10 ${isPinned ? 'opacity-100 text-amber-400' : 'text-slate-400'}`}
-              title={isPinned ? 'إلغاء التثبيت' : 'تثبيت'}
+              title={isPinned ? t('dashboard.unpin') : t('dashboard.pin')}
             >
               <IconStar />
             </button>
@@ -303,11 +310,11 @@ const Dashboard = () => {
             </div>
             <div className="flex-1 min-w-0">
               <h3 className="text-base font-bold text-white mb-1 group-hover:text-cyan-300 transition-colors">
-                {page.title}
+                {tr(page.title)}
               </h3>
-              {page.description ? <p className="text-slate-500 text-sm line-clamp-2">{page.description}</p> : null}
+              {page.description ? <p className="text-slate-500 text-sm line-clamp-2">{tr(page.description)}</p> : null}
               <div className="mt-3 flex items-center gap-2 text-cyan-400 text-sm font-medium opacity-70 group-hover:opacity-100 transition-opacity">
-                <span>افتح</span>
+                <span>{t('dashboard.open')}</span>
                 <IconChevronLeft />
               </div>
             </div>
@@ -370,9 +377,9 @@ const Dashboard = () => {
           <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
             <div>
               <h1 className="text-2xl sm:text-3xl font-bold text-white mb-1">
-                {getTimeGreeting()}، {user?.username || 'مستخدم'}
+                {getTimeGreeting(t)}، {user?.username || t('dashboard.greeting.userFallback')}
               </h1>
-              <p className="text-slate-400">{formatDateAr()}</p>
+              <p className="text-slate-400">{formatDate(language)}</p>
             </div>
             <div className="flex flex-wrap items-center gap-4">
               {window.electronAPI?.syncFull && (
@@ -386,8 +393,8 @@ const Dashboard = () => {
                     <IconSync className="text-cyan-400" />
                   </div>
                   <div className="text-right">
-                    <p className="text-xs text-slate-400">مزامنة</p>
-                    <p className="text-sm font-semibold text-cyan-300">{syncing ? 'جاري...' : lastSync ? `آخر: ${lastSync}` : 'اضغط للتحديث'}</p>
+                    <p className="text-xs text-slate-400">{t('dashboard.sync.label')}</p>
+                    <p className="text-sm font-semibold text-cyan-300">{syncing ? t('dashboard.sync.inProgress') : lastSync ? t('dashboard.sync.last', { time: lastSync }) : t('dashboard.sync.clickToUpdate')}</p>
                   </div>
                 </button>
               )}
@@ -400,7 +407,7 @@ const Dashboard = () => {
                     <IconBell className="text-amber-400" />
                   </div>
                   <div className="text-right">
-                    <p className="text-xs text-slate-400">تنبيهات نشطة</p>
+                    <p className="text-xs text-slate-400">{t('dashboard.activeAlerts')}</p>
                     <p className="text-sm font-bold text-amber-300">{alertsLoading ? '...' : alertsCount}</p>
                   </div>
                 </div>
@@ -410,8 +417,8 @@ const Dashboard = () => {
                   <IconUsers />
                 </div>
                 <div className="text-right">
-                  <p className="text-xs text-slate-400">دورك</p>
-                  <p className="text-sm font-semibold text-cyan-300">{user?.role === 'Admin' ? 'مدير النظام' : 'موظف'}</p>
+                  <p className="text-xs text-slate-400">{t('dashboard.role')}</p>
+                  <p className="text-sm font-semibold text-cyan-300">{user?.role === 'Admin' ? t('navbar.admin') : t('navbar.employee')}</p>
                 </div>
               </div>
             </div>
@@ -426,7 +433,7 @@ const Dashboard = () => {
               type="text"
               value={moduleSearch}
               onChange={(e) => setModuleSearch(e.target.value)}
-              placeholder="ابحث عن وحدة..."
+              placeholder={t('dashboard.searchPlaceholder')}
               className="w-full pl-4 pr-12 py-3 rounded-xl bg-slate-800/50 border border-slate-600/50 text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500 transition-colors"
             />
           </div>
@@ -437,7 +444,7 @@ const Dashboard = () => {
           <div className="mb-8">
             <h2 className="text-lg font-bold text-slate-300 mb-4 flex items-center gap-2">
               <IconStar className="w-5 h-5 text-amber-400" />
-              المثبتة
+              {t('dashboard.pinned')}
             </h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
               {pinnedItems.map((page) => (
@@ -452,7 +459,7 @@ const Dashboard = () => {
           <div className="mb-8">
             <h2 className="text-lg font-bold text-slate-300 mb-4 flex items-center gap-2">
               <span className="w-1 h-6 rounded-full bg-cyan-500" />
-              آخر ما فتحت
+              {t('dashboard.recentlyOpened')}
             </h2>
             <div className="flex flex-wrap gap-3">
               {recentFiltered.map((item) => {
@@ -467,7 +474,7 @@ const Dashboard = () => {
                     className="flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-700/50 hover:bg-cyan-500/20 border border-slate-600/50 hover:border-cyan-500/40 text-white text-sm font-medium transition-all"
                   >
                     <page.Icon className="w-4 h-4 text-cyan-400" />
-                    {page.title}
+                    {tr(page.title)}
                   </button>
                 )
               })}
@@ -501,7 +508,7 @@ const Dashboard = () => {
               >
                 <h2 className="text-lg font-bold text-slate-300 flex items-center gap-2">
                   <span className={`w-1 h-6 rounded-full bg-gradient-to-b from-cyan-500 to-blue-600 transition-transform ${collapsedSections.includes(sec.title) ? 'rotate-0' : ''}`} />
-                  {sec.title}
+                  {tr(sec.title)}
                 </h2>
                 <span className={`text-slate-500 transition-transform duration-200 ${collapsedSections.includes(sec.title) ? 'rotate-90' : 'rotate-180'}`}>
                   <IconChevronDown />
@@ -541,7 +548,7 @@ const Dashboard = () => {
                 <button type="button" onClick={() => handleToggleSection(title)} className="flex items-center justify-between gap-2 mb-4 text-right hover:opacity-90 transition-opacity w-full">
                   <h2 className="text-lg font-bold text-slate-300 flex items-center gap-2">
                     <span className="w-1 h-6 rounded-full bg-gradient-to-b from-cyan-500 to-blue-600" />
-                    {title}
+                    {tr(title)}
                   </h2>
                   <span className={`text-slate-500 transition-transform duration-200 ${collapsedSections.includes(title) ? 'rotate-90' : 'rotate-180'}`}><IconChevronDown /></span>
                 </button>
@@ -571,7 +578,7 @@ const Dashboard = () => {
                 <button type="button" onClick={() => handleToggleSection(title)} className="flex items-center justify-between gap-2 mb-4 text-right hover:opacity-90 transition-opacity w-full">
                   <h2 className="text-lg font-bold text-slate-300 flex items-center gap-2">
                     <span className="w-1 h-6 rounded-full bg-gradient-to-b from-cyan-500 to-blue-600" />
-                    {title}
+                    {tr(title)}
                   </h2>
                   <span className={`text-slate-500 transition-transform duration-200 ${collapsedSections.includes(title) ? 'rotate-90' : 'rotate-180'}`}><IconChevronDown /></span>
                 </button>
@@ -614,14 +621,14 @@ const Dashboard = () => {
             <div className="w-16 h-16 rounded-full bg-amber-500/20 flex items-center justify-center mx-auto mb-4">
               <IconBell className="w-8 h-8 text-amber-400" />
             </div>
-            <p className="text-amber-200 font-medium text-lg">لا توجد وحدات مسموح لك بالوصول إليها</p>
-            <p className="text-slate-400 text-sm mt-2">تواصل مع مدير النظام لتفعيل الصلاحيات المناسبة لحسابك</p>
+            <p className="text-amber-200 font-medium text-lg">{t('dashboard.noModulesTitle')}</p>
+            <p className="text-slate-400 text-sm mt-2">{t('dashboard.noModulesDesc')}</p>
           </div>
         )}
 
         {hasAnyModule && visibleSections.length === 0 && moduleSearch.trim() && (
           <div className="text-center py-12 text-slate-500">
-            <p>لا توجد نتائج لـ &quot;{moduleSearch}&quot;</p>
+            <p>{t('dashboard.noResults', { query: moduleSearch })}</p>
           </div>
         )}
       </div>

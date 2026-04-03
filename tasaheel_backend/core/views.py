@@ -1,10 +1,11 @@
-"""
+﻿"""
 API views for core data - customers, establishments, pharmacy licenses.
 Uses the same PostgreSQL database as the Desktop app for real-time sync.
 """
 import json
 import logging
 import re
+import unicodedata
 import uuid
 from datetime import datetime, timedelta
 from django.utils import timezone
@@ -17,6 +18,49 @@ from django.db.models import Q, Sum
 from django.db.utils import OperationalError, ProgrammingError
 
 logger = logging.getLogger(__name__)
+
+
+def _normalize_search_text(s):
+    if s is None:
+        return ''
+    if not isinstance(s, str):
+        s = str(s)
+    t = s.strip()
+    if not t:
+        return ''
+    try:
+        return unicodedata.normalize('NFC', t)
+    except Exception:
+        return t
+
+
+def _text_contains_unicode(haystack, needle):
+    """
+    مطابقة «يحتوي» للنصوص العربية/Unicode خارج محرك LIKE في SQLite
+    (الذي غالباً لا يطابق UTF-8 متعدد البايت كما يتوقع المستخدم).
+    """
+    if not needle:
+        return True
+    if haystack is None:
+        h = ''
+    elif not isinstance(haystack, str):
+        h = str(haystack)
+    else:
+        h = haystack
+    try:
+        h_nfc = unicodedata.normalize('NFC', h)
+        n_nfc = unicodedata.normalize('NFC', needle)
+        if n_nfc in h_nfc:
+            return True
+        h_nfd = unicodedata.normalize('NFD', h)
+        n_nfd = unicodedata.normalize('NFD', needle)
+        return n_nfd in h_nfd
+    except Exception:
+        return needle in h
+
+
+# أقصى عدد صفوف نفحصها في الذاكرة عند البحث مع SQLite (أداء مقابل اكتمال النتائج)
+_SQLITE_TEXT_SEARCH_SCAN = 15000
 
 from .models import Customer, CustomerPayment, Establishment, EstablishmentType, PharmacyLicense, PharmacyLicenseType, PharmacyMarketingSale, PreliminaryInspectionSale, LicensedWarehouseMarketing, PlaceWarehouseMarketing, ClinicMedicalCenterMarketing, PharmacistRegistration, EngineeringDrawingRequest, FacilitySearchRequest, MarketingOrder, Certificate, LegalConsultation, ManagerRegistrationPharmacy, EmployeeAccountsProfile, EmployeeAttendanceLog, EmployeeCompensation, EmployeeHoliday, EmployeePayrollCycle, EmployeePayrollLine, TreasuryTransaction, PendingTreasuryRequest, TreasuryRejectionLog, FinanceRequestIndex, FinancePaymentTransaction, FinanceExpenseTransaction
 
@@ -52,7 +96,7 @@ def _ensure_treasury_rejection_log_table():
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def customer_list(request):
-    search = request.query_params.get('search', '').strip()
+    search = _normalize_search_text(request.query_params.get('search', ''))
     by_name = request.query_params.get('byName', 'false').lower() == 'true'
     branch = request.query_params.get('branch', '').strip() or None
     limitParam = request.query_params.get('limit', '150')
@@ -61,21 +105,42 @@ def customer_list(request):
     qs = Customer.objects.all().order_by('-created_at')
     if branch and branch in ('tagamoa', 'giza'):
         qs = qs.filter(branch=branch)
-    if search:
-        if by_name:
-            qs = qs.filter(client_name__icontains=search)
-        else:
-            qs = qs.filter(
-                Q(client_name__icontains=search) |
-                Q(national_id__icontains=search) |
-                Q(phone__icontains=search) |
-                Q(email__icontains=search) |
-                Q(address__icontains=search) |
-                Q(job__icontains=search) |
-                Q(neighborhood__icontains=search)
-            )
-    total = qs.count()
-    data = list(qs[offset:offset + limit].values())
+    if search and connection.vendor == 'sqlite':
+        rows = list(qs.values()[:_SQLITE_TEXT_SEARCH_SCAN])
+        filtered = []
+        for c in rows:
+            if by_name:
+                ok = _text_contains_unicode(c.get('client_name'), search)
+            else:
+                ok = (
+                    _text_contains_unicode(c.get('client_name'), search)
+                    or _text_contains_unicode(c.get('national_id'), search)
+                    or _text_contains_unicode(c.get('phone'), search)
+                    or _text_contains_unicode(c.get('email'), search)
+                    or _text_contains_unicode(c.get('address'), search)
+                    or _text_contains_unicode(c.get('job'), search)
+                    or _text_contains_unicode(c.get('neighborhood'), search)
+                )
+            if ok:
+                filtered.append(c)
+        total = len(filtered)
+        data = filtered[offset : offset + limit]
+    else:
+        if search:
+            if by_name:
+                qs = qs.filter(client_name__icontains=search)
+            else:
+                qs = qs.filter(
+                    Q(client_name__icontains=search) |
+                    Q(national_id__icontains=search) |
+                    Q(phone__icontains=search) |
+                    Q(email__icontains=search) |
+                    Q(address__icontains=search) |
+                    Q(job__icontains=search) |
+                    Q(neighborhood__icontains=search)
+                )
+        total = qs.count()
+        data = list(qs[offset:offset + limit].values())
     for c in data:
         c['paid_amount'] = float(c['paid_amount'] or 0)
         c['total_amount'] = float(c['total_amount'] or 0)
@@ -326,12 +391,39 @@ def establishment_types_list(request):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def establishment_list(request):
-    search = request.query_params.get('search', '').strip()
+    search = _normalize_search_text(request.query_params.get('search', ''))
     by_name = request.query_params.get('byName', 'false').lower() == 'true'
     branch = request.query_params.get('branch', '').strip() or None
+    limit_raw = (request.query_params.get('limit') or '').strip()
     qs = Establishment.objects.all().order_by('-created_at')
     if branch and branch in ('tagamoa', 'giza'):
         qs = qs.filter(branch=branch)
+    if search and connection.vendor == 'sqlite':
+        rows = list(qs.values()[:_SQLITE_TEXT_SEARCH_SCAN])
+        filtered = []
+        for e in rows:
+            if by_name:
+                ok = _text_contains_unicode(e.get('establishment_name'), search)
+            else:
+                ok = (
+                    _text_contains_unicode(e.get('establishment_name'), search)
+                    or _text_contains_unicode(e.get('address'), search)
+                    or _text_contains_unicode(e.get('license_number'), search)
+                    or _text_contains_unicode(e.get('establishment_type'), search)
+                    or _text_contains_unicode(e.get('neighborhood'), search)
+                    or _text_contains_unicode(e.get('license_holder'), search)
+                    or _text_contains_unicode(e.get('establishment_manager'), search)
+                    or _text_contains_unicode(e.get('establishment_status'), search)
+                )
+            if ok:
+                filtered.append(e)
+        if limit_raw:
+            try:
+                lim = min(max(int(limit_raw), 1), 2000)
+                filtered = filtered[:lim]
+            except ValueError:
+                pass
+        return Response(filtered)
     if search:
         if by_name:
             qs = qs.filter(establishment_name__icontains=search)
@@ -346,6 +438,12 @@ def establishment_list(request):
                 Q(establishment_manager__icontains=search) |
                 Q(establishment_status__icontains=search)
             )
+    if limit_raw:
+        try:
+            lim = min(max(int(limit_raw), 1), 2000)
+            qs = qs[:lim]
+        except ValueError:
+            pass
     return Response(list(qs.values()))
 
 
@@ -857,22 +955,53 @@ def alerts_due(request):
             })
         out['legal_consultations'].sort(key=lambda x: x['proposed_end_date'] or '')
 
-        # 8. Manager Registration Pharmacy: يظهر قبل التاريخ بـ 5 أيام (من اليوم-5 إلى اليوم+90)
-        start_show = today - timedelta(days=5)
+        # 8. تسجيل مدير: يظهر من تاريخ إنشاء السجل حتى نهاية يوم «التاريخ المطلوب للمدير» (شامل)
         for rec in _branch_filter(ManagerRegistrationPharmacy.objects.all()):
             if ('manager_registration_pharmacy', rec.id) in dismissed:
                 continue
-            d = _parse_date_safe(rec.manager_needed_date)
-            if not d or d < start_show or d > end_date:
+            d_need = _parse_date_safe(rec.manager_needed_date)
+            if not d_need:
+                continue
+            c_at = getattr(rec, 'created_at', None)
+            if c_at is not None and hasattr(c_at, 'date'):
+                c_date = c_at.date()
+            elif isinstance(c_at, str) and c_at.strip():
+                c_date = _parse_date_safe(c_at[:10]) or today
+            else:
+                c_date = today
+            if today < c_date or today > d_need:
                 continue
             try:
                 fd = json.loads(rec.form_data) if rec.form_data else {}
             except Exception:
                 fd = {}
+            reg_type = (fd.get('registration_type') or '').strip()
+            if reg_type == 'pharmacist':
+                sub_label = 'تسجيل مدير — صيدلي'
+            elif reg_type == 'owner':
+                sub_label = 'تسجيل مدير — صاحب'
+            else:
+                sub_label = 'تسجيل مدير — صيدليات'
+            display_name = (
+                fd.get('owner_name') or fd.get('pharmacist_name') or fd.get('pharmacy_name') or ''
+            )
+            created_iso = None
+            if c_at is not None and hasattr(c_at, 'isoformat'):
+                try:
+                    created_iso = c_at.isoformat()
+                except Exception:
+                    created_iso = str(c_at)[:19]
+            elif isinstance(c_at, str):
+                created_iso = c_at
             out['manager_registration_pharmacy'].append({
-                'id': rec.id, 'module_key': 'manager_registration_pharmacy', 'sub_label': 'تسجيل مدير للصيدليات',
-                'form_data': rec.form_data, 'client_name': fd.get('owner_name') or fd.get('pharmacy_name') or '',
-                'proposed_end_date': rec.manager_needed_date, 'branch': getattr(rec, 'branch', None),
+                'id': rec.id,
+                'module_key': 'manager_registration_pharmacy',
+                'sub_label': sub_label,
+                'form_data': rec.form_data,
+                'client_name': display_name,
+                'proposed_end_date': rec.manager_needed_date,
+                'created_at': created_iso,
+                'branch': getattr(rec, 'branch', None),
             })
         out['manager_registration_pharmacy'].sort(key=lambda x: x['proposed_end_date'] or '')
 
@@ -2075,6 +2204,8 @@ def _profile_to_dict(rec):
         'grace_minutes': rec.grace_minutes or 15,
         'overtime_normal_multiplier': _safe_float(rec.overtime_normal_multiplier, 1.25),
         'overtime_holiday_multiplier': _safe_float(rec.overtime_holiday_multiplier, 1.5),
+        'work_start_hour': rec.work_start_hour or '09:00',
+        'work_hours_per_day': _safe_float(rec.work_hours_per_day, 8),
         'is_active': bool(rec.is_active),
         'created_at': rec.created_at,
         'updated_at': rec.updated_at,
@@ -2223,15 +2354,28 @@ def employee_profiles(request):
     data = dict(request.data)
     data_id = data.get('id') or str(uuid.uuid4())
     now = timezone.now()
+    employee_id = str(data.get('employee_id', '') or '').strip()
+    employee_name = str(data.get('employee_name', '') or '').strip()
+    if not employee_id and not employee_name:
+        return Response({'success': False, 'error': 'أدخل رقم الموظف أو اسم الموظف'}, status=status.HTTP_400_BAD_REQUEST)
+    duplicate_qs = EmployeeAccountsProfile.objects.all()
+    if employee_id:
+        duplicate_qs = duplicate_qs.filter(employee_id=employee_id)
+    else:
+        duplicate_qs = duplicate_qs.filter(employee_name__iexact=employee_name)
+    if duplicate_qs.exists():
+        return Response({'success': False, 'error': 'هذا الموظف موجود بالفعل، استخدم تعديل بدلاً من إضافة سجل جديد'}, status=status.HTTP_400_BAD_REQUEST)
     row = {
         'id': data_id,
-        'employee_id': data.get('employee_id', ''),
-        'employee_name': data.get('employee_name', ''),
+        'employee_id': employee_id,
+        'employee_name': employee_name,
         'hourly_rate': _safe_float(data.get('hourly_rate', 0)),
         'monthly_hours': int(data.get('monthly_hours') or 176),
         'grace_minutes': int(data.get('grace_minutes') or 15),
         'overtime_normal_multiplier': _safe_float(data.get('overtime_normal_multiplier', 1.25), 1.25),
         'overtime_holiday_multiplier': _safe_float(data.get('overtime_holiday_multiplier', 1.5), 1.5),
+        'work_start_hour': data.get('work_start_hour') or '09:00',
+        'work_hours_per_day': _safe_float(data.get('work_hours_per_day', 8), 8),
         'is_active': bool(data.get('is_active', True)),
         'created_at': now,
         'updated_at': now,
@@ -2243,7 +2387,7 @@ def employee_profiles(request):
         return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
 
-@api_view(['GET', 'PATCH', 'PUT'])
+@api_view(['GET', 'PATCH', 'PUT', 'DELETE'])
 @permission_classes([IsAuthenticated])
 def employee_profile_detail(request, pk):
     if request.method == 'GET':
@@ -2251,17 +2395,36 @@ def employee_profile_detail(request, pk):
             return Response(_profile_to_dict(EmployeeAccountsProfile.objects.get(id=pk)))
         except EmployeeAccountsProfile.DoesNotExist:
             return Response(None)
+    if request.method == 'DELETE':
+        try:
+            EmployeeAttendanceLog.objects.filter(employee_profile_id=pk).delete()
+            EmployeeCompensation.objects.filter(employee_profile_id=pk).delete()
+            EmployeePayrollLine.objects.filter(employee_profile_id=pk).delete()
+            EmployeeAccountsProfile.objects.filter(id=pk).delete()
+            return Response({'success': True})
+        except Exception as e:
+            return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
     data = dict(request.data)
     updates = {'updated_at': timezone.now()}
-    if 'employee_id' in data: updates['employee_id'] = data.get('employee_id', '')
-    if 'employee_name' in data: updates['employee_name'] = data.get('employee_name', '')
+    if 'employee_id' in data: updates['employee_id'] = str(data.get('employee_id', '') or '').strip()
+    if 'employee_name' in data: updates['employee_name'] = str(data.get('employee_name', '') or '').strip()
     if 'hourly_rate' in data: updates['hourly_rate'] = _safe_float(data.get('hourly_rate', 0))
     if 'monthly_hours' in data: updates['monthly_hours'] = int(data.get('monthly_hours') or 176)
     if 'grace_minutes' in data: updates['grace_minutes'] = int(data.get('grace_minutes') or 15)
     if 'overtime_normal_multiplier' in data: updates['overtime_normal_multiplier'] = _safe_float(data.get('overtime_normal_multiplier', 1.25), 1.25)
     if 'overtime_holiday_multiplier' in data: updates['overtime_holiday_multiplier'] = _safe_float(data.get('overtime_holiday_multiplier', 1.5), 1.5)
+    if 'work_start_hour' in data: updates['work_start_hour'] = data.get('work_start_hour') or '09:00'
+    if 'work_hours_per_day' in data: updates['work_hours_per_day'] = _safe_float(data.get('work_hours_per_day', 8), 8)
     if 'is_active' in data: updates['is_active'] = bool(data.get('is_active'))
     try:
+        check_id = (updates.get('employee_id') or '').strip()
+        check_name = (updates.get('employee_name') or '').strip()
+        if check_id:
+            if EmployeeAccountsProfile.objects.exclude(id=pk).filter(employee_id=check_id).exists():
+                return Response({'success': False, 'error': 'رقم الموظف مستخدم بالفعل'}, status=status.HTTP_400_BAD_REQUEST)
+        elif check_name:
+            if EmployeeAccountsProfile.objects.exclude(id=pk).filter(employee_name__iexact=check_name).exists():
+                return Response({'success': False, 'error': 'اسم الموظف موجود بالفعل'}, status=status.HTTP_400_BAD_REQUEST)
         EmployeeAccountsProfile.objects.filter(id=pk).update(**updates)
         return Response({'success': True})
     except Exception as e:
@@ -2418,7 +2581,7 @@ def employee_compensations(request):
         return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
 
-@api_view(['GET', 'PATCH', 'PUT'])
+@api_view(['GET', 'PATCH', 'PUT', 'DELETE'])
 @permission_classes([IsAuthenticated])
 def employee_compensation_detail(request, pk):
     if request.method == 'GET':
@@ -2426,6 +2589,12 @@ def employee_compensation_detail(request, pk):
             return Response(_comp_to_dict(EmployeeCompensation.objects.get(id=pk)))
         except EmployeeCompensation.DoesNotExist:
             return Response(None)
+    if request.method == 'DELETE':
+        try:
+            EmployeeCompensation.objects.filter(id=pk).delete()
+            return Response({'success': True})
+        except Exception as e:
+            return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
     data = dict(request.data)
     updates = {'updated_at': timezone.now()}
     for k in ['employee_profile_id', 'employee_id', 'employee_name', 'comp_date', 'comp_type', 'notes']:
@@ -2464,7 +2633,7 @@ def employee_holidays(request):
         return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
 
-@api_view(['GET', 'PATCH', 'PUT'])
+@api_view(['GET', 'PATCH', 'PUT', 'DELETE'])
 @permission_classes([IsAuthenticated])
 def employee_holiday_detail(request, pk):
     if request.method == 'GET':
@@ -2472,6 +2641,12 @@ def employee_holiday_detail(request, pk):
             return Response(_holiday_to_dict(EmployeeHoliday.objects.get(id=pk)))
         except EmployeeHoliday.DoesNotExist:
             return Response(None)
+    if request.method == 'DELETE':
+        try:
+            EmployeeHoliday.objects.filter(id=pk).delete()
+            return Response({'success': True})
+        except Exception as e:
+            return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
     data = dict(request.data)
     updates = {'updated_at': timezone.now()}
     for k in ['holiday_date', 'name', 'weekday']:

@@ -1,9 +1,12 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   createEmployeeAccountProfile,
   createEmployeeCompensation,
   createEmployeeHoliday,
+  deleteEmployeeAccountProfile,
+  deleteEmployeeCompensation,
+  deleteEmployeeHoliday,
   getEmployeeAccountProfiles,
   getEmployeeCompensations,
   getEmployeeHolidays,
@@ -26,9 +29,11 @@ const EmployeeLedger = () => {
   const [selectedProfileId, setSelectedProfileId] = useState(null)
   const [selectedCompId, setSelectedCompId] = useState(null)
   const [selectedHolidayId, setSelectedHolidayId] = useState(null)
-  const [profileForm, setProfileForm] = useState({ employee_id: '', employee_name: '', hourly_rate: '0', monthly_hours: '176', grace_minutes: '15', overtime_normal_multiplier: '1.25', overtime_holiday_multiplier: '1.5', work_start_hour: '09:00', work_hours_per_day: '8', is_active: true })
+  const [profileForm, setProfileForm] = useState({ employee_id: '', employee_name: '', hourly_rate: '', monthly_hours: '', grace_minutes: '', overtime_normal_multiplier: '', overtime_holiday_multiplier: '', work_start_hour: '', work_hours_per_day: '', is_active: true })
   const [compForm, setCompForm] = useState({ employee_profile_id: '', employee_id: '', employee_name: '', comp_date: '', comp_type: 'bonus', amount: '0', notes: '' })
   const [holidayForm, setHolidayForm] = useState({ holiday_date: '', name: '', is_weekly_off: false, weekday: '' })
+  const autoSaveTimeoutRef = useRef(null)
+  const profileHydratingRef = useRef(false)
 
   const loadAll = async () => {
     const [p, c, h] = await Promise.all([getEmployeeAccountProfiles('', branchFilter), getEmployeeCompensations('', branchFilter), getEmployeeHolidays()])
@@ -68,12 +73,57 @@ const EmployeeLedger = () => {
   const saveProfile = async (e) => {
     e.preventDefault()
     setStatus('')
+    const employeeId = String(profileForm.employee_id || '').trim()
+    const employeeName = String(profileForm.employee_name || '').trim()
+    if (!employeeId && !employeeName) return setStatus('أدخل رقم الموظف أو اسم الموظف')
     const payload = { ...profileForm, hourly_rate: Number(profileForm.hourly_rate || 0), monthly_hours: Number(profileForm.monthly_hours || 176), grace_minutes: Number(profileForm.grace_minutes || 15), overtime_normal_multiplier: Number(profileForm.overtime_normal_multiplier || 1.25), overtime_holiday_multiplier: Number(profileForm.overtime_holiday_multiplier || 1.5), work_hours_per_day: Number(profileForm.work_hours_per_day || 8) }
     const res = selectedProfileId ? await updateEmployeeAccountProfile(selectedProfileId, payload) : await createEmployeeAccountProfile(payload)
     if (!res?.success) return setStatus(res?.error || 'فشل حفظ ملف الموظف')
     setStatus(selectedProfileId ? 'تم تعديل ملف الموظف' : 'تم حفظ ملف الموظف')
     await loadAll()
   }
+
+  const autoSaveProfile = async () => {
+    if (!selectedProfileId) return
+    const employeeId = String(profileForm.employee_id || '').trim()
+    const employeeName = String(profileForm.employee_name || '').trim()
+    if (!employeeId && !employeeName) return
+    const payload = {
+      ...profileForm,
+      hourly_rate: Number(profileForm.hourly_rate || 0),
+      monthly_hours: Number(profileForm.monthly_hours || 176),
+      grace_minutes: Number(profileForm.grace_minutes || 15),
+      overtime_normal_multiplier: Number(profileForm.overtime_normal_multiplier || 1.25),
+      overtime_holiday_multiplier: Number(profileForm.overtime_holiday_multiplier || 1.5),
+      work_hours_per_day: Number(profileForm.work_hours_per_day || 8),
+    }
+    const res = await updateEmployeeAccountProfile(selectedProfileId, payload)
+    if (!res?.success) return setStatus(res?.error || 'فشل الحفظ التلقائي')
+    setStatus('تم الحفظ تلقائيًا')
+  }
+
+  const removeProfile = async () => {
+    if (!selectedProfileId) return
+    if (!window.confirm('تأكيد حذف ملف الموظف؟ سيتم حذف السجلات المرتبطة به.')) return
+    setStatus('')
+    const res = await deleteEmployeeAccountProfile(selectedProfileId)
+    if (!res?.success) return setStatus(res?.error || 'فشل حذف ملف الموظف')
+    setSelectedProfileId(null)
+    setProfileForm({ employee_id: '', employee_name: '', hourly_rate: '', monthly_hours: '', grace_minutes: '', overtime_normal_multiplier: '', overtime_holiday_multiplier: '', work_start_hour: '', work_hours_per_day: '', is_active: true })
+    setStatus('تم حذف ملف الموظف')
+    await loadAll()
+  }
+
+  useEffect(() => {
+    if (!selectedProfileId || profileHydratingRef.current) return
+    if (autoSaveTimeoutRef.current) clearTimeout(autoSaveTimeoutRef.current)
+    autoSaveTimeoutRef.current = setTimeout(() => {
+      autoSaveProfile()
+    }, 700)
+    return () => {
+      if (autoSaveTimeoutRef.current) clearTimeout(autoSaveTimeoutRef.current)
+    }
+  }, [profileForm, selectedProfileId])
 
   const saveCompensation = async (e) => {
     e.preventDefault()
@@ -85,6 +135,18 @@ const EmployeeLedger = () => {
     await loadAll()
   }
 
+  const removeCompensation = async () => {
+    if (!selectedCompId) return
+    if (!window.confirm('تأكيد حذف الحركة؟')) return
+    setStatus('')
+    const res = await deleteEmployeeCompensation(selectedCompId)
+    if (!res?.success) return setStatus(res?.error || 'فشل حذف الحركة')
+    setSelectedCompId(null)
+    setCompForm({ employee_profile_id: '', employee_id: '', employee_name: '', comp_date: '', comp_type: 'bonus', amount: '0', notes: '' })
+    setStatus('تم حذف الحركة')
+    await loadAll()
+  }
+
   const saveHoliday = async (e) => {
     e.preventDefault()
     setStatus('')
@@ -92,6 +154,18 @@ const EmployeeLedger = () => {
     const res = selectedHolidayId ? await updateEmployeeHoliday(selectedHolidayId, payload) : await createEmployeeHoliday(payload)
     if (!res?.success) return setStatus(res?.error || 'فشل حفظ الإجازة')
     setStatus(selectedHolidayId ? 'تم تعديل الإجازة' : 'تم حفظ الإجازة')
+    await loadAll()
+  }
+
+  const removeHoliday = async () => {
+    if (!selectedHolidayId) return
+    if (!window.confirm('تأكيد حذف الإجازة؟')) return
+    setStatus('')
+    const res = await deleteEmployeeHoliday(selectedHolidayId)
+    if (!res?.success) return setStatus(res?.error || 'فشل حذف الإجازة')
+    setSelectedHolidayId(null)
+    setHolidayForm({ holiday_date: '', name: '', is_weekly_off: false, weekday: '' })
+    setStatus('تم حذف الإجازة')
     await loadAll()
   }
 
@@ -124,7 +198,7 @@ const EmployeeLedger = () => {
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
             <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-4 space-y-2 max-h-[65vh] overflow-y-auto">
               {profileRecords.map((r) => (
-                <button key={r.id} onClick={() => { setSelectedProfileId(r.id); setProfileForm({ employee_id: r.employee_id || '', employee_name: r.employee_name || '', hourly_rate: String(r.hourly_rate || 0), monthly_hours: String(r.monthly_hours || 176), grace_minutes: String(r.grace_minutes || 15), overtime_normal_multiplier: String(r.overtime_normal_multiplier || 1.25), overtime_holiday_multiplier: String(r.overtime_holiday_multiplier || 1.5), work_start_hour: r.work_start_hour || '09:00', work_hours_per_day: String(r.work_hours_per_day || 8), is_active: !!r.is_active }) }} className={`w-full text-right p-3 rounded-lg border ${selectedProfileId === r.id ? 'border-cyan-400 bg-cyan-500/10' : 'border-slate-700 bg-slate-700/20 hover:bg-slate-700/40'}`}>
+                <button key={r.id} onClick={() => { profileHydratingRef.current = true; setSelectedProfileId(r.id); setProfileForm({ employee_id: r.employee_id || '', employee_name: r.employee_name || '', hourly_rate: String(r.hourly_rate || 0), monthly_hours: String(r.monthly_hours || 176), grace_minutes: String(r.grace_minutes || 15), overtime_normal_multiplier: String(r.overtime_normal_multiplier || 1.25), overtime_holiday_multiplier: String(r.overtime_holiday_multiplier || 1.5), work_start_hour: r.work_start_hour || '09:00', work_hours_per_day: String(r.work_hours_per_day || 8), is_active: !!r.is_active }); setTimeout(() => { profileHydratingRef.current = false }, 0) }} className={`w-full text-right p-3 rounded-lg border ${selectedProfileId === r.id ? 'border-cyan-400 bg-cyan-500/10' : 'border-slate-700 bg-slate-700/20 hover:bg-slate-700/40'}`}>
                   <div className="text-white font-semibold">{r.employee_name || 'بدون اسم'}</div>
                   <div className="text-slate-400 text-sm">{r.employee_id || '-'} | أجر الساعة: {r.hourly_rate || 0}</div>
                 </button>
@@ -150,7 +224,8 @@ const EmployeeLedger = () => {
                 <label className="flex items-center gap-2 text-slate-300"><input type="checkbox" checked={profileForm.is_active} onChange={(e) => setProfileForm((p) => ({ ...p, is_active: e.target.checked }))} /> نشط</label>
                 <div className="md:col-span-2 flex gap-2">
                   <button className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white">{selectedProfileId ? 'تعديل' : 'حفظ'}</button>
-                  <button type="button" onClick={() => { setSelectedProfileId(null); setProfileForm({ employee_id: '', employee_name: '', hourly_rate: '0', monthly_hours: '176', grace_minutes: '15', overtime_normal_multiplier: '1.25', overtime_holiday_multiplier: '1.5', work_start_hour: '09:00', work_hours_per_day: '8', is_active: true }) }} className="px-5 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-white">جديد</button>
+                  <button type="button" onClick={() => { setSelectedProfileId(null); setProfileForm({ employee_id: '', employee_name: '', hourly_rate: '', monthly_hours: '', grace_minutes: '', overtime_normal_multiplier: '', overtime_holiday_multiplier: '', work_start_hour: '', work_hours_per_day: '', is_active: true }); profileHydratingRef.current = false }} className="px-5 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-white">جديد</button>
+                  {selectedProfileId && <button type="button" onClick={removeProfile} className="px-5 py-2 rounded-lg bg-red-700 hover:bg-red-600 text-white">حذف</button>}
                 </div>
               </form>
             </div>
@@ -187,6 +262,7 @@ const EmployeeLedger = () => {
                 <div className="md:col-span-2 flex gap-2">
                   <button className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white">{selectedCompId ? 'تعديل' : 'حفظ'}</button>
                   <button type="button" onClick={() => { setSelectedCompId(null); setCompForm({ employee_profile_id: '', employee_id: '', employee_name: '', comp_date: '', comp_type: 'bonus', amount: '0', notes: '' }) }} className="px-5 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-white">جديد</button>
+                  {selectedCompId && <button type="button" onClick={removeCompensation} className="px-5 py-2 rounded-lg bg-red-700 hover:bg-red-600 text-white">حذف</button>}
                 </div>
               </form>
             </div>
@@ -221,6 +297,7 @@ const EmployeeLedger = () => {
                 <div className="md:col-span-2 flex gap-2">
                   <button className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white">{selectedHolidayId ? 'تعديل' : 'حفظ'}</button>
                   <button type="button" onClick={() => { setSelectedHolidayId(null); setHolidayForm({ holiday_date: '', name: '', is_weekly_off: false, weekday: '' }) }} className="px-5 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-white">جديد</button>
+                  {selectedHolidayId && <button type="button" onClick={removeHoliday} className="px-5 py-2 rounded-lg bg-red-700 hover:bg-red-600 text-white">حذف</button>}
                 </div>
               </form>
             </div>

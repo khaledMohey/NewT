@@ -305,6 +305,8 @@ class EmployeeAccountsProfile(models.Model):
     grace_minutes = models.IntegerField(default=15)
     overtime_normal_multiplier = models.DecimalField(max_digits=5, decimal_places=2, default=1.25)
     overtime_holiday_multiplier = models.DecimalField(max_digits=5, decimal_places=2, default=1.5)
+    work_start_hour = models.CharField(max_length=10, blank=True, null=True)
+    work_hours_per_day = models.DecimalField(max_digits=5, decimal_places=2, default=8)
     is_active = models.BooleanField(default=True)
     created_at = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(null=True, blank=True)

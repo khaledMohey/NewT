@@ -3,6 +3,7 @@ import * as dataApi from '../api/dataApi'
 import AutoCompleteInput from '../components/AutoCompleteInput'
 import BranchFilter from '../components/BranchFilter'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
+import { triggerPrint } from '../utils/print'
 
 const generateUUID = () => {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
@@ -316,6 +317,10 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
     setSavedRecords([])
     setHasSearched(false)
     setRecordsSearch('')
+  }
+
+  const handlePrint = () => {
+    triggerPrint()
   }
 
   useEffect(() => {
@@ -989,18 +994,51 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
 
   const innerContent = (
     <>
+        <style>{`
+          @page {
+            size: A4;
+            margin: 12mm;
+          }
+          @media print {
+            body {
+              background: #fff !important;
+            }
+            .print-hide {
+              display: none !important;
+            }
+            .print-only {
+              display: block !important;
+            }
+            .print-root,
+            .print-root * {
+              color: #111827 !important;
+              background: transparent !important;
+              border-color: #d1d5db !important;
+              box-shadow: none !important;
+            }
+          }
+        `}</style>
         <div className="flex items-center gap-4 mb-6">
           {selectedOption ? (
             <button
               type="button"
               onClick={handleBack}
-              className="px-3 py-2 rounded-xl bg-slate-700/70 hover:bg-slate-600 text-slate-300 text-sm font-medium flex items-center gap-2"
+              className="print-hide px-3 py-2 rounded-xl bg-slate-700/70 hover:bg-slate-600 text-slate-300 text-sm font-medium flex items-center gap-2"
             >
               <span aria-hidden>←</span>
               رجوع
             </button>
           ) : null}
           <h1 className="text-2xl font-bold text-white">استشارات قانونية</h1>
+          {selectedRecord?.id ? (
+            <button
+              type="button"
+              onClick={handlePrint}
+              className="print-hide mr-auto px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium"
+            >
+              طباعة A4
+            </button>
+          ) : null}
         </div>
 
         {!selectedOption ? (
@@ -1020,8 +1058,8 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
             </div>
           </div>
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
-            <div className="lg:col-span-1 space-y-4">
+          <div className="print-root grid grid-cols-1 lg:grid-cols-4 gap-6">
+            <div className="print-hide lg:col-span-1 space-y-4">
               <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-4 overflow-hidden">
                 <h3 className="text-sm font-bold text-slate-300 mb-2">السجلات المحفوظة</h3>
                 <div className="mb-2"><BranchFilter value={branchFilter} onChange={setBranchFilter} /></div>

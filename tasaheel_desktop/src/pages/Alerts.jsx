@@ -85,7 +85,14 @@ const DAYS_OPTIONS = [
 ]
 
 const MANAGER_PHARMACY_FORM_LABELS = {
+  registration_type: 'نوع التسجيل',
   owner_name: 'اسم الصاحب',
+  pharmacist_name: 'اسم الصيدلي',
+  pharmacist_address: 'عنوان الصيدلي',
+  pharmacist_phone: 'هاتف الصيدلي',
+  pharmacist_governorate: 'محافظة الصيدلي',
+  pharmacist_general_syndicate_number: 'رقم قيد النقابة (صيدلي)',
+  pharmacist_professional_license_number: 'رقم ترخيص المهنة (صيدلي)',
   pharmacy_name: 'اسم الصيدلية',
   pharmacy_address: 'عنوان الصيدلية',
   service_type: 'نوع الخدمة',
@@ -95,6 +102,7 @@ const MANAGER_PHARMACY_FORM_LABELS = {
   establishment_id: 'رقم المنشأة',
 }
 const MANAGER_PHARMACY_SERVICE_LABELS = { temporary: 'مدير مؤقت', permanent: 'مدير دائم' }
+const MANAGER_REGISTRATION_TYPE_LABELS = { pharmacy: 'صيدليات', owner: 'صاحب', pharmacist: 'صيدلي' }
 
 const MODULE_CONFIG = {
   pharmacy_licenses: { title: 'تراخيص الصيدليات والمخازن', path: '/pharmacy-licenses' },
@@ -102,7 +110,7 @@ const MODULE_CONFIG = {
   marketing_offers: { title: 'تساهيل تسويق عروض', path: '/marketing-offers' },
   certificates: { title: 'الشهادات والفواتير', path: '/certificates' },
   legal_consultations: { title: 'استشارات قانونية', path: '/legal-consultations' },
-  manager_registration_pharmacy: { title: 'تسجيل مدير للصيدليات', path: '/manager-registration/pharmacies' },
+  manager_registration_pharmacy: { title: 'تسجيل مدير', path: '/manager-registration/alerts' },
 }
 
 const formatDate = (s) => {
@@ -124,6 +132,14 @@ const toDateKey = (s) => {
 const isLicenseIssueAlert = (item) => item?.sectionKey === 'pharmacy_licenses' && item?.alert_kind === 'license_issue'
 
 const getDisplayName = (item) => {
+  if (item?.sectionKey === 'manager_registration_pharmacy' || item?.module_key === 'manager_registration_pharmacy') {
+    try {
+      const fd = typeof item?.form_data === 'string' ? JSON.parse(item?.form_data || '{}') : item?.form_data || {}
+      return fd.owner_name || fd.pharmacist_name || fd.pharmacy_name || item?.client_name || ''
+    } catch {
+      return item?.client_name || ''
+    }
+  }
   if (item?.module_key === 'pharmacy_licenses') {
     try {
       const ld = typeof item?.location_data === 'string' ? JSON.parse(item?.location_data || '{}') : item?.location_data || {}
@@ -169,6 +185,13 @@ const Alerts = () => {
 
   useEffect(() => {
     loadAlerts()
+  }, [branchFilter, daysAhead])
+
+  useEffect(() => {
+    const id = setInterval(() => {
+      loadAlerts()
+    }, 60000)
+    return () => clearInterval(id)
   }, [branchFilter, daysAhead])
 
   const handleDismiss = async (moduleKey, recordId) => {
@@ -402,8 +425,18 @@ const Alerts = () => {
                               <p className="font-medium text-white truncate">{getDisplayName(item) || 'بدون اسم'}</p>
                               <p className="text-slate-400 text-sm mt-0.5">
                                 {subTitle && <span>{subTitle} · </span>}
-                                {issueAlert ? 'موعد تنبيه الصدور:' : 'الموعد المقترح:'}{' '}
-                                <span className="text-amber-300">{formatDate(item.proposed_end_date)}</span>
+                                {sectionKey === 'manager_registration_pharmacy' && item.created_at ? (
+                                  <>
+                                    من <span className="text-slate-300">{formatDate(item.created_at)}</span>
+                                    {' '}حتى نهاية{' '}
+                                    <span className="text-amber-300">{formatDate(item.proposed_end_date)}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    {issueAlert ? 'موعد تنبيه الصدور:' : 'الموعد المقترح:'}{' '}
+                                    <span className="text-amber-300">{formatDate(item.proposed_end_date)}</span>
+                                  </>
+                                )}
                               </p>
                             </div>
                             <div className="flex items-center gap-3 shrink-0">
@@ -428,7 +461,7 @@ const Alerts = () => {
                                   onClick={() => handleDismiss(dismissKey, item.id)}
                                   className="px-4 py-2 rounded-xl bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 text-sm hover:bg-emerald-500/40 hover:text-white transition-colors"
                                 >
-                                  تم
+                                  {sectionKey === 'manager_registration_pharmacy' ? 'حذف التنبيه' : 'تم'}
                                 </button>
                               )}
                             </div>
@@ -536,7 +569,7 @@ const Alerts = () => {
                                 <div key={k} className="border-b border-slate-600/20 pb-2 mb-2">
                                   <p className="text-xs text-slate-500 mb-0.5">{formLabels[k] || k}</p>
                                   <p className="text-white text-sm break-words">
-                                    {typeof v === 'boolean' ? (v ? 'نعم' : 'لا') : (selectedItem.sectionKey === 'manager_registration_pharmacy' && k === 'service_type' ? (MANAGER_PHARMACY_SERVICE_LABELS[v] || v) : String(v))}
+                                    {typeof v === 'boolean' ? (v ? 'نعم' : 'لا') : (selectedItem.sectionKey === 'manager_registration_pharmacy' && k === 'service_type' ? (MANAGER_PHARMACY_SERVICE_LABELS[v] || v) : selectedItem.sectionKey === 'manager_registration_pharmacy' && k === 'registration_type' ? (MANAGER_REGISTRATION_TYPE_LABELS[v] || v) : String(v))}
                                   </p>
                                 </div>
                               ))}
@@ -562,7 +595,7 @@ const Alerts = () => {
                       onClick={() => handleDismiss(selectedItem.dismiss_module_key || selectedItem.module_key || selectedItem.sectionKey, selectedItem.id)}
                       className="flex-1 px-4 py-2.5 rounded-xl bg-emerald-600/30 border border-emerald-500/40 text-emerald-200 text-sm hover:bg-emerald-500/40 font-medium"
                     >
-                      تم
+                      {selectedItem.sectionKey === 'manager_registration_pharmacy' ? 'حذف التنبيه' : 'تم'}
                     </button>
                   )}
                   <button

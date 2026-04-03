@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron')
 
 contextBridge.exposeInMainWorld('electronAPI', {
   dbInitFailed: () => ipcRenderer.invoke('app:dbInitFailed'),
+  printPage: () => ipcRenderer.invoke('app:printPage'),
   // Database
   dbInit: () => ipcRenderer.invoke('db:init'),
   dbGetEmployees: () => ipcRenderer.invoke('db:getEmployees'),
@@ -97,15 +98,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   dbGetEmployeeAccountProfiles: (search, branch) => ipcRenderer.invoke('db:getEmployeeAccountProfiles', search, branch),
   dbCreateEmployeeAccountProfile: (data) => ipcRenderer.invoke('db:createEmployeeAccountProfile', data),
   dbUpdateEmployeeAccountProfile: (id, data) => ipcRenderer.invoke('db:updateEmployeeAccountProfile', id, data),
+  dbDeleteEmployeeAccountProfile: (id) => ipcRenderer.invoke('db:deleteEmployeeAccountProfile', id),
   dbGetEmployeeAttendanceLogs: (search, branch) => ipcRenderer.invoke('db:getEmployeeAttendanceLogs', search, branch),
   dbCreateEmployeeAttendanceLog: (data) => ipcRenderer.invoke('db:createEmployeeAttendanceLog', data),
   dbUpdateEmployeeAttendanceLog: (id, data) => ipcRenderer.invoke('db:updateEmployeeAttendanceLog', id, data),
   dbGetEmployeeCompensations: (search, branch) => ipcRenderer.invoke('db:getEmployeeCompensations', search, branch),
   dbCreateEmployeeCompensation: (data) => ipcRenderer.invoke('db:createEmployeeCompensation', data),
   dbUpdateEmployeeCompensation: (id, data) => ipcRenderer.invoke('db:updateEmployeeCompensation', id, data),
+  dbDeleteEmployeeCompensation: (id) => ipcRenderer.invoke('db:deleteEmployeeCompensation', id),
   dbGetEmployeeHolidays: () => ipcRenderer.invoke('db:getEmployeeHolidays'),
   dbCreateEmployeeHoliday: (data) => ipcRenderer.invoke('db:createEmployeeHoliday', data),
   dbUpdateEmployeeHoliday: (id, data) => ipcRenderer.invoke('db:updateEmployeeHoliday', id, data),
+  dbDeleteEmployeeHoliday: (id) => ipcRenderer.invoke('db:deleteEmployeeHoliday', id),
   dbGetEmployeePayrollCycles: () => ipcRenderer.invoke('db:getEmployeePayrollCycles'),
   dbGetEmployeePayrollCycleLines: (cycleId) => ipcRenderer.invoke('db:getEmployeePayrollCycleLines', cycleId),
   dbComputeEmployeePayroll: (payload) => ipcRenderer.invoke('db:computeEmployeePayroll', payload),

@@ -280,6 +280,8 @@ class Command(BaseCommand):
                 grace_minutes INTEGER DEFAULT 15,
                 overtime_normal_multiplier DECIMAL(5,2) DEFAULT 1.25,
                 overtime_holiday_multiplier DECIMAL(5,2) DEFAULT 1.5,
+                work_start_hour VARCHAR(10),
+                work_hours_per_day DECIMAL(5,2) DEFAULT 8,
                 is_active BOOLEAN DEFAULT true,
                 created_at DATETIME,
                 updated_at DATETIME
@@ -789,6 +791,8 @@ class Command(BaseCommand):
                 grace_minutes INTEGER DEFAULT 15,
                 overtime_normal_multiplier DECIMAL(5,2) DEFAULT 1.25,
                 overtime_holiday_multiplier DECIMAL(5,2) DEFAULT 1.5,
+                work_start_hour VARCHAR(10),
+                work_hours_per_day DECIMAL(5,2) DEFAULT 8,
                 is_active BOOLEAN DEFAULT true,
                 created_at TIMESTAMP,
                 updated_at TIMESTAMP
@@ -998,6 +1002,8 @@ class Command(BaseCommand):
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS created_by_username VARCHAR(255)')
         for col in ['region', 'area1', 'area2']:
             run_sql(cursor, f'ALTER TABLE customers ADD COLUMN IF NOT EXISTS {col} VARCHAR(255)')
+        run_sql(cursor, 'ALTER TABLE employee_accounts_profiles ADD COLUMN IF NOT EXISTS work_start_hour VARCHAR(10)')
+        run_sql(cursor, 'ALTER TABLE employee_accounts_profiles ADD COLUMN IF NOT EXISTS work_hours_per_day DECIMAL(5,2) DEFAULT 8')
         # Migration: rename pharmacy license types and add new types
         try:
             run_sql(cursor, "UPDATE pharmacy_license_types SET name='صيدلية عامة' WHERE name='صيدليات عامة'")

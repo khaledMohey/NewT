@@ -8,6 +8,7 @@ import {
 import { useToast } from '../contexts/ToastContext'
 import LoadingSpinner from '../components/LoadingSpinner'
 import BranchFilter from '../components/BranchFilter'
+import { triggerPrint } from '../utils/print'
 
 const TAB_KEYS = {
   FINANCIAL: 'financial',
@@ -101,6 +102,9 @@ const Reports = () => {
   const [financeRequests, setFinanceRequests] = useState([])
   const [treasurySummary, setTreasurySummary] = useState({ current_balance: 0, total_deposits: 0, total_expenses: 0, transactions_count: 0 })
   const [treasuryTransactions, setTreasuryTransactions] = useState([])
+  const handlePrintCurrentView = () => {
+    triggerPrint()
+  }
 
   const loadData = async () => {
     setLoading(true)
@@ -282,9 +286,30 @@ const Reports = () => {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 p-6">
+      <style>{`
+        @page { size: A4; margin: 12mm; }
+        @media print {
+          .print-hide { display: none !important; }
+          .print-main, .print-main * {
+            color: #111827 !important;
+            background: transparent !important;
+            border-color: #d1d5db !important;
+            box-shadow: none !important;
+          }
+        }
+      `}</style>
       <div className="max-w-7xl mx-auto">
         <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-6">
-          <div className="flex justify-between items-center mb-6 flex-wrap gap-3">
+          <div className="print-hide mb-4 flex justify-end">
+            <button
+              type="button"
+              onClick={handlePrintCurrentView}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium"
+            >
+              طباعة A4
+            </button>
+          </div>
+          <div className="print-hide flex justify-between items-center mb-6 flex-wrap gap-3">
             <h1 className="text-2xl font-bold text-white">التقارير</h1>
             <div className="flex gap-3 items-center">
               <BranchFilter value={branchFilter} onChange={setBranchFilter} />
@@ -298,7 +323,7 @@ const Reports = () => {
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-6">
+          <div className="print-hide grid grid-cols-1 md:grid-cols-4 gap-3 mb-6">
             <input
               type="date"
               value={fromDate}
@@ -319,7 +344,7 @@ const Reports = () => {
               className="md:col-span-2 border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2"
             />
           </div>
-          <div className="flex flex-wrap gap-3 mb-4 items-center">
+          <div className="print-hide flex flex-wrap gap-3 mb-4 items-center">
             <span className="text-slate-300 text-sm">ترتيب الطلبات:</span>
             <select
               value={sortOrderRequests}
@@ -332,7 +357,7 @@ const Reports = () => {
             <span className="text-slate-400 text-xs">(يطبّق على تقارير الطلبات وتصدير Excel)</span>
           </div>
 
-          <div className="flex gap-2 mb-6">
+          <div className="print-hide flex gap-2 mb-6">
             <button
               type="button"
               onClick={() => setActiveTab(TAB_KEYS.FINANCIAL)}
@@ -364,7 +389,7 @@ const Reports = () => {
           )}
 
           {activeTab === TAB_KEYS.FINANCIAL && (
-            <div>
+            <div className="print-main">
               <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-6 gap-3 mb-4">
                 <div className="rounded-lg border border-indigo-500/30 p-4 bg-indigo-500/10">
                   <p className="text-sm text-indigo-300">عدد الطلبات</p>
@@ -403,7 +428,7 @@ const Reports = () => {
           )}
 
           {activeTab === TAB_KEYS.REQUESTS && (
-            <div className="space-y-6">
+            <div className="print-main space-y-6">
               <div className="flex justify-between items-center flex-wrap gap-2">
                 <div className="flex gap-2 flex-wrap items-center">
                   <select
@@ -579,7 +604,7 @@ const Reports = () => {
           )}
 
           {activeTab === TAB_KEYS.TREASURY && (
-            <div className="space-y-6">
+            <div className="print-main space-y-6">
               <div className="flex justify-between items-center flex-wrap gap-2">
                 <div className="flex items-center gap-2">
                   <span className="text-slate-300 text-sm">ترتيب حركات الخزنة:</span>

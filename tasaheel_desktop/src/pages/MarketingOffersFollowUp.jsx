@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import * as dataApi from '../api/dataApi'
 import LogoImg from '../components/LogoImg'
 import BranchFilter from '../components/BranchFilter'
+import { triggerPrint } from '../utils/print'
 
 const OFFER_TYPES = [
   { key: '', label: 'كل الأنواع' },
@@ -239,9 +240,25 @@ export default function MarketingOffersFollowUp() {
     }
   }
 
+  const handlePrintCurrentView = () => {
+    triggerPrint()
+  }
+
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900">
-      <div className="bg-blue-900/80 border-b border-white/10 py-4 px-6">
+      <style>{`
+        @page { size: A4; margin: 12mm; }
+        @media print {
+          .print-hide { display: none !important; }
+          .print-main, .print-main * {
+            color: #111827 !important;
+            background: transparent !important;
+            border-color: #d1d5db !important;
+            box-shadow: none !important;
+          }
+        }
+      `}</style>
+      <div className="print-hide bg-blue-900/80 border-b border-white/10 py-4 px-6">
         <div className="max-w-7xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-4">
             <button onClick={() => navigate('/marketing-offers')} className="p-2 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 text-white">
@@ -257,7 +274,16 @@ export default function MarketingOffersFollowUp() {
       </div>
 
       <div className="max-w-7xl mx-auto p-6">
-        <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-4 mb-6 space-y-4">
+        <div className="print-hide mb-4 flex justify-end">
+          <button
+            type="button"
+            onClick={handlePrintCurrentView}
+            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium"
+          >
+            طباعة A4
+          </button>
+        </div>
+        <div className="print-hide rounded-2xl bg-slate-800/50 border border-white/10 p-4 mb-6 space-y-4">
           <div className="flex flex-wrap gap-4 items-end">
             <BranchFilter value={branchFilter} onChange={setBranchFilter} />
             <div className="flex flex-col gap-1">
@@ -348,7 +374,7 @@ export default function MarketingOffersFollowUp() {
         </div>
 
         {/* جزء التنبيهات — منفصل فوق الطلبات */}
-        <div className="rounded-2xl bg-slate-800/50 border border-white/10 overflow-hidden mb-6">
+        <div className="print-main rounded-2xl bg-slate-800/50 border border-white/10 overflow-hidden mb-6">
           <h2 className="text-lg font-bold text-slate-200 p-4 border-b border-white/10 flex items-center gap-2">
             <span className="w-1 h-6 rounded-full bg-amber-500" />
             التنبيهات — طلبات مر عليها أسبوع من تاريخ التسجيل
@@ -393,7 +419,7 @@ export default function MarketingOffersFollowUp() {
         </div>
 
         {/* جزء الطلبات */}
-        <div className="rounded-2xl bg-slate-800/50 border border-white/10 overflow-hidden">
+        <div className="print-main rounded-2xl bg-slate-800/50 border border-white/10 overflow-hidden">
           <h2 className="text-lg font-bold text-slate-200 p-4 border-b border-white/10 flex items-center gap-2">
             <span className="w-1 h-6 rounded-full bg-cyan-500" />
             الطلبات

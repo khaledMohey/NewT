@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import LogoImg from '../components/LogoImg'
-import { createManagerRegistrationPharmacy, syncFinanceRequestRecord } from '../api/dataApi'
+import AutoCompleteInput from '../components/AutoCompleteInput'
+import BranchFilter from '../components/BranchFilter'
+import ManagerRegistrationRequestsList, { notifyManagerRegistrationChanged } from '../components/ManagerRegistrationRequestsList'
+import { getCustomers, getEstablishments, createManagerRegistrationPharmacy, syncFinanceRequestRecord } from '../api/dataApi'
 import { useToast } from '../contexts/ToastContext'
-import CustomerServiceHistoryHint from '../components/CustomerServiceHistoryHint'
 
 const GOVERNORATE_OPTIONS = [
   'القاهرة', 'الجيزة', 'القليوبية', 'الإسكندرية', 'البحيرة', 'كفر الشيخ', 'الدقهلية',
@@ -19,6 +21,7 @@ const initialForm = {
   owner_governorate: '',
   owner_general_syndicate_number: '',
   owner_professional_license_number: '',
+  manager_needed_date: '',
 }
 
 const cardStyle = {
@@ -31,6 +34,8 @@ export default function ManagerRegistrationOwnerForm() {
   const navigate = useNavigate()
   const { showToast } = useToast()
   const [form, setForm] = useState(initialForm)
+  const [branchFilter, setBranchFilter] = useState(null)
+  const [establishmentSearch, setEstablishmentSearch] = useState('')
   const [errors, setErrors] = useState({})
   const [submitting, setSubmitting] = useState(false)
 
@@ -53,6 +58,7 @@ export default function ManagerRegistrationOwnerForm() {
     const professionalNo = String(form.owner_professional_license_number || '').trim()
     if (!professionalNo) e.owner_professional_license_number = 'مطلوب'
     else if (!/^\d+$/.test(professionalNo)) e.owner_professional_license_number = 'أرقام فقط'
+    if (!(form.manager_needed_date || '').trim()) e.manager_needed_date = 'مطلوب'
     setErrors(e)
     return Object.keys(e).length === 0
   }
@@ -62,7 +68,7 @@ export default function ManagerRegistrationOwnerForm() {
     if (!validate()) return
     setSubmitting(true)
     try {
-      const managerNeededDate = new Date().toISOString().slice(0, 10)
+      const managerNeededDate = form.manager_needed_date.trim()
       const payload = {
         form_data: {
           registration_type: 'owner',
@@ -72,6 +78,7 @@ export default function ManagerRegistrationOwnerForm() {
           owner_governorate: (form.owner_governorate || '').trim(),
           owner_general_syndicate_number: form.owner_general_syndicate_number.trim(),
           owner_professional_license_number: form.owner_professional_license_number.trim(),
+          manager_needed_date: managerNeededDate,
         },
         manager_needed_date: managerNeededDate,
       }
@@ -90,6 +97,7 @@ export default function ManagerRegistrationOwnerForm() {
         })
       }
       showToast('تم تسجيل بيانات الصاحب بنجاح', 'success')
+      notifyManagerRegistrationChanged()
       setForm(initialForm)
       setErrors({})
     } catch (err) {
@@ -124,6 +132,7 @@ export default function ManagerRegistrationOwnerForm() {
               <h1 className="text-xl font-bold text-white">تسجيل صاحب</h1>
               <p className="text-slate-400 text-sm">بيانات الصاحب</p>
             </div>
+            <BranchFilter value={branchFilter} onChange={setBranchFilter} inline />
           </div>
         </div>
       </header>
@@ -133,20 +142,22 @@ export default function ManagerRegistrationOwnerForm() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
             <div className="md:col-span-2">
               <label className={labelClass}>الاسم <span className="text-red-400">*</span></label>
-              <input
-                type="text"
+              <AutoCompleteInput
                 value={form.owner_name}
-                onChange={(e) => setField('owner_name', e.target.value)}
+                onChange={(val) => setField('owner_name', val)}
+                onSearch={(q) => getCustomers(q, true, branchFilter, { limit: 400 })}
+                onSelect={(c) => {
+                  setField('owner_name', c?.client_name || '')
+                  setField('owner_phone', c?.phone || '')
+                  setField('owner_address', c?.address || '')
+                }}
+                displayField="client_name"
+                subField="phone"
+                placeholder="ابحث من قائمة العملاء أو اكتب اسماً جديداً"
                 className={`${inputClass} ${errors.owner_name ? 'border-red-500' : ''}`}
-                placeholder="اسم الصاحب"
+                debounceMs={180}
               />
               {errors.owner_name && <p className="text-red-400 text-xs mt-1">{errors.owner_name}</p>}
-              <CustomerServiceHistoryHint
-                clientName={form.owner_name}
-                phone={form.owner_phone}
-                nationalId=""
-                branch={null}
-              />
             </div>
 
             <div className="md:col-span-2">
@@ -159,6 +170,23 @@ export default function ManagerRegistrationOwnerForm() {
                 placeholder="العنوان"
               />
               {errors.owner_address && <p className="text-red-400 text-xs mt-1">{errors.owner_address}</p>}
+            </div>
+
+            <div className="md:col-span-2">
+              <label className={labelClass}>نسخ عنوان من قائمة المنشآت (اختياري)</label>
+              <AutoCompleteInput
+                value={establishmentSearch}
+                onChange={setEstablishmentSearch}
+                onSearch={(q) => getEstablishments(q, true, branchFilter, { limit: 400 })}
+                onSelect={(e) => {
+                  setField('owner_address', e?.address || '')
+                  setEstablishmentSearch('')
+                }}
+                displayField="establishment_name"
+                subField="address"
+                placeholder="ابحث باسم المنشأة لملء العنوان"
+                className={inputClass}
+              />
             </div>
 
             <div>
@@ -212,6 +240,22 @@ export default function ManagerRegistrationOwnerForm() {
               />
               {errors.owner_professional_license_number && <p className="text-red-400 text-xs mt-1">{errors.owner_professional_license_number}</p>}
             </div>
+
+            <div className="md:col-span-2">
+              <label className={labelClass}>
+                التاريخ الذي يُحتاج فيه المدير <span className="text-red-400">*</span>
+              </label>
+              <input
+                type="date"
+                value={form.manager_needed_date}
+                onChange={(e) => setField('manager_needed_date', e.target.value)}
+                className={`${inputClass} ${errors.manager_needed_date ? 'border-red-500' : ''}`}
+              />
+              <p className="text-slate-500 text-xs mt-1">
+                يظهر التنبيه من تاريخ التسجيل حتى نهاية هذا اليوم (يمكن حذف التنبيه من قسم التنبيهات)
+              </p>
+              {errors.manager_needed_date && <p className="text-red-400 text-xs mt-1">{errors.manager_needed_date}</p>}
+            </div>
           </div>
 
           <div className="mt-8 flex flex-wrap gap-3">
@@ -231,6 +275,8 @@ export default function ManagerRegistrationOwnerForm() {
             </button>
           </div>
         </form>
+
+        <ManagerRegistrationRequestsList branchFilter={branchFilter} variant="dark" />
       </main>
     </div>
   )

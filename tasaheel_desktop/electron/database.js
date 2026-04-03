@@ -1,4 +1,4 @@
-const { Pool } = require('pg')
+﻿const { Pool } = require('pg')
 const initSqlJs = require('sql.js')
 const fs = require('fs')
 const { v4: uuidv4 } = require('uuid')
@@ -7,6 +7,33 @@ const Store = require('electron-store')
 const path = require('path')
 
 const store = new Store()
+
+function normalizeSearchQuery(s) {
+  if (s == null || typeof s !== 'string') return ''
+  const t = s.trim()
+  if (!t) return ''
+  try {
+    return t.normalize('NFC')
+  } catch {
+    return t
+  }
+}
+
+/** مطابقة جزئية للعربية — SQLite/sql.js LIKE غالباً لا يطابق UTF-8 كما يتوقع المستخدم */
+function textContainsUnicode(haystack, needle) {
+  if (!needle) return true
+  const h = haystack == null ? '' : String(haystack)
+  try {
+    const hNfc = h.normalize('NFC')
+    const nNfc = needle.normalize('NFC')
+    if (hNfc.includes(nNfc)) return true
+    return h.normalize('NFD').includes(needle.normalize('NFD'))
+  } catch {
+    return h.includes(needle)
+  }
+}
+
+const SQLITE_UTF8_SEARCH_SCAN = 15000
 
 // Django-compatible password hashing (pbkdf2_sha256)
 function hashPassword(password) {
@@ -592,8 +619,9 @@ class Database {
     let q = 'SELECT * FROM customers'
     const params = []
     const conditions = []
-    if (searchQuery && searchQuery.trim()) {
-      const p = `%${searchQuery.trim()}%`
+    const sq = normalizeSearchQuery(searchQuery)
+    if (sq) {
+      const p = `%${sq}%`
       conditions.push(searchByName ? 'client_name ILIKE $1' : 'client_name ILIKE $1 OR national_id ILIKE $1 OR phone ILIKE $1 OR email ILIKE $1 OR address ILIKE $1 OR job ILIKE $1 OR neighborhood ILIKE $1')
       params.push(p)
     }
@@ -614,23 +642,45 @@ class Database {
   _getCustomersSqlite(searchQuery, searchByName, branchFilter, limit, offset) {
     const conditions = []
     const params = []
-    if (searchQuery && searchQuery.trim()) {
-      const p = `%${searchQuery.trim()}%`
-      conditions.push(searchByName ? 'client_name LIKE ?' : 'client_name LIKE ? OR national_id LIKE ? OR phone LIKE ? OR email LIKE ? OR address LIKE ? OR job LIKE ? OR neighborhood LIKE ?')
-      params.push(...(searchByName ? [p] : [p, p, p, p, p, p, p]))
-    }
+    const sq = normalizeSearchQuery(searchQuery)
     if (branchFilter) {
       conditions.push('branch = ?')
       params.push(branchFilter)
     }
-    const where = conditions.length ? ' WHERE ' + conditions.join(' AND ') : ''
-    const countRow = this._sqlGet('SELECT COUNT(*) as c FROM customers' + where, params)
-    const total = countRow?.c || 0
-    const l = Math.min(limit, 100000)
+    const baseWhere = conditions.length ? ' WHERE ' + conditions.join(' AND ') : ''
+    const mapRow = (r) => ({ ...r, manager_record_before: !!r.manager_record_before, tasaheel_client: !!r.tasaheel_client, intrusion_committee: !!r.intrusion_committee })
+
+    if (!sq) {
+      const countRow = this._sqlGet('SELECT COUNT(*) as c FROM customers' + baseWhere, params)
+      const total = countRow?.c || 0
+      const l = Math.min(limit, 100000)
+      const o = Math.max(0, offset)
+      const rows = this._sqlAll('SELECT * FROM customers' + baseWhere + ' ORDER BY created_at DESC LIMIT ? OFFSET ?', [...params, l, o])
+      return { items: rows.map(mapRow), total }
+    }
+
+    const cap = Math.min(SQLITE_UTF8_SEARCH_SCAN, 50000)
+    const allRows = this._sqlAll(
+      'SELECT * FROM customers' + baseWhere + ' ORDER BY created_at DESC LIMIT ?',
+      [...params, cap]
+    )
+    const filtered = allRows.filter((r) => {
+      if (searchByName) return textContainsUnicode(r.client_name, sq)
+      return (
+        textContainsUnicode(r.client_name, sq) ||
+        textContainsUnicode(r.national_id, sq) ||
+        textContainsUnicode(r.phone, sq) ||
+        textContainsUnicode(r.email, sq) ||
+        textContainsUnicode(r.address, sq) ||
+        textContainsUnicode(r.job, sq) ||
+        textContainsUnicode(r.neighborhood, sq)
+      )
+    })
+    const total = filtered.length
     const o = Math.max(0, offset)
-    const rows = this._sqlAll('SELECT * FROM customers' + where + ' ORDER BY created_at DESC LIMIT ? OFFSET ?', [...params, l, o])
-    const items = rows.map(r => ({ ...r, manager_record_before: !!r.manager_record_before, tasaheel_client: !!r.tasaheel_client, intrusion_committee: !!r.intrusion_committee }))
-    return { items, total }
+    const l = Math.min(limit, 100000)
+    const slice = filtered.slice(o, o + l)
+    return { items: slice.map(mapRow), total }
   }
 
   async getCustomerById(id) {
@@ -790,11 +840,12 @@ class Database {
 
   // --- Establishments ---
   async getEstablishments(searchQuery, searchByName, branchFilter) {
+    const sq = normalizeSearchQuery(searchQuery)
     if (this.isOnline && this.pool) {
       const conditions = []
       const params = []
-      if (searchQuery && searchQuery.trim()) {
-        const p = `%${searchQuery.trim()}%`
+      if (sq) {
+        const p = `%${sq}%`
         conditions.push(searchByName ? 'establishment_name ILIKE $1' : 'establishment_name ILIKE $1 OR license_number ILIKE $1 OR address ILIKE $1 OR neighborhood ILIKE $1 OR license_holder ILIKE $1 OR establishment_manager ILIKE $1 OR establishment_type ILIKE $1 OR establishment_status ILIKE $1')
         params.push(p)
       }
@@ -806,15 +857,32 @@ class Database {
     if (this.sqlite) {
       const conditions = []
       const params = []
-      if (searchQuery && searchQuery.trim()) {
-        const p = `%${searchQuery.trim()}%`
-        conditions.push(searchByName ? 'establishment_name LIKE ?' : 'establishment_name LIKE ? OR license_number LIKE ? OR address LIKE ? OR neighborhood LIKE ? OR license_holder LIKE ? OR establishment_manager LIKE ? OR establishment_type LIKE ? OR establishment_status LIKE ?')
-        params.push(...(searchByName ? [p] : [p, p, p, p, p, p, p, p]))
-      }
       this._addBranchFilter(conditions, params, branchFilter, false)
-      const where = conditions.length ? ' WHERE ' + conditions.join(' AND ') : ''
-      const rows = this._sqlAll('SELECT * FROM establishments' + where + ' ORDER BY created_at DESC', params)
-      return rows.map(r => ({ ...r, tasaheel_client: !!r.tasaheel_client }))
+      const baseWhere = conditions.length ? ' WHERE ' + conditions.join(' AND ') : ''
+      const mapEst = (r) => ({ ...r, tasaheel_client: !!r.tasaheel_client })
+      if (!sq) {
+        const rows = this._sqlAll('SELECT * FROM establishments' + baseWhere + ' ORDER BY created_at DESC', params)
+        return rows.map(mapEst)
+      }
+      const cap = Math.min(SQLITE_UTF8_SEARCH_SCAN, 50000)
+      const allRows = this._sqlAll(
+        'SELECT * FROM establishments' + baseWhere + ' ORDER BY created_at DESC LIMIT ?',
+        [...params, cap]
+      )
+      const filtered = allRows.filter((r) => {
+        if (searchByName) return textContainsUnicode(r.establishment_name, sq)
+        return (
+          textContainsUnicode(r.establishment_name, sq) ||
+          textContainsUnicode(r.license_number, sq) ||
+          textContainsUnicode(r.address, sq) ||
+          textContainsUnicode(r.neighborhood, sq) ||
+          textContainsUnicode(r.license_holder, sq) ||
+          textContainsUnicode(r.establishment_manager, sq) ||
+          textContainsUnicode(r.establishment_type, sq) ||
+          textContainsUnicode(r.establishment_status, sq)
+        )
+      })
+      return filtered.map(mapEst)
     }
     return []
   }
@@ -2223,10 +2291,19 @@ class Database {
   async createEmployeeAccountProfile(data) {
     const id = data.id || uuidv4()
     const now = new Date().toISOString()
+    const employeeId = String(data.employee_id || '').trim()
+    const employeeName = String(data.employee_name || '').trim()
+    if (!employeeId && !employeeName) return { success: false, error: 'أدخل رقم الموظف أو اسم الموظف' }
+    const existingProfiles = await this.getEmployeeAccountProfiles('')
+    const duplicate = existingProfiles.find((p) => {
+      if (employeeId) return String(p.employee_id || '').trim() === employeeId
+      return String(p.employee_name || '').trim().toLowerCase() === employeeName.toLowerCase()
+    })
+    if (duplicate) return { success: false, error: 'هذا الموظف موجود بالفعل، استخدم تعديل بدلاً من إضافة سجل جديد' }
     const row = {
       id,
-      employee_id: data.employee_id || '',
-      employee_name: data.employee_name || '',
+      employee_id: employeeId,
+      employee_name: employeeName,
       hourly_rate: parseFloat(data.hourly_rate || 0),
       monthly_hours: parseInt(data.monthly_hours || 176, 10),
       grace_minutes: parseInt(data.grace_minutes || 15, 10),
@@ -2267,6 +2344,18 @@ class Database {
     if (data.is_active !== undefined) map.is_active = data.is_active ? 1 : 0
     if (data.work_start_hour !== undefined) map.work_start_hour = data.work_start_hour || '09:00'
     if (data.work_hours_per_day !== undefined) map.work_hours_per_day = parseFloat(data.work_hours_per_day || 8)
+    const profiles = await this.getEmployeeAccountProfiles('')
+    const current = profiles.find((p) => p.id === id)
+    if (!current) return { success: false, error: 'ملف الموظف غير موجود' }
+    const candidateId = map.employee_id !== undefined ? String(map.employee_id || '').trim() : String(current.employee_id || '').trim()
+    const candidateName = map.employee_name !== undefined ? String(map.employee_name || '').trim() : String(current.employee_name || '').trim()
+    if (!candidateId && !candidateName) return { success: false, error: 'أدخل رقم الموظف أو اسم الموظف' }
+    const duplicate = profiles.find((p) => {
+      if (p.id === id) return false
+      if (candidateId) return String(p.employee_id || '').trim() === candidateId
+      return String(p.employee_name || '').trim().toLowerCase() === candidateName.toLowerCase()
+    })
+    if (duplicate) return { success: false, error: candidateId ? 'رقم الموظف مستخدم بالفعل' : 'اسم الموظف موجود بالفعل' }
 
     if (this.isOnline && this.pool) {
       const updates = []
@@ -2300,6 +2389,23 @@ class Database {
           ]
         )
       }
+    }
+    return { success: true }
+  }
+
+  async deleteEmployeeAccountProfile(id) {
+    if (!id) return { success: false, error: 'معرف الموظف غير صالح' }
+    if (this.isOnline && this.pool) {
+      await this._pgQuery('DELETE FROM employee_attendance_logs WHERE employee_profile_id = $1', [id])
+      await this._pgQuery('DELETE FROM employee_compensations WHERE employee_profile_id = $1', [id])
+      await this._pgQuery('DELETE FROM employee_payroll_lines WHERE employee_profile_id = $1', [id])
+      await this._pgQuery('DELETE FROM employee_accounts_profiles WHERE id = $1', [id])
+    }
+    if (this.sqlite) {
+      this._sqlRun('DELETE FROM employee_attendance_logs WHERE employee_profile_id = ?', [id])
+      this._sqlRun('DELETE FROM employee_compensations WHERE employee_profile_id = ?', [id])
+      this._sqlRun('DELETE FROM employee_payroll_lines WHERE employee_profile_id = ?', [id])
+      this._sqlRun('DELETE FROM employee_accounts_profiles WHERE id = ?', [id])
     }
     return { success: true }
   }
@@ -2510,6 +2616,13 @@ class Database {
     return { success: true }
   }
 
+  async deleteEmployeeCompensation(id) {
+    if (!id) return { success: false, error: 'معرف الحركة غير صالح' }
+    if (this.isOnline && this.pool) await this._pgQuery('DELETE FROM employee_compensations WHERE id = $1', [id])
+    if (this.sqlite) this._sqlRun('DELETE FROM employee_compensations WHERE id = ?', [id])
+    return { success: true }
+  }
+
   async getEmployeeHolidays() {
     if (this.isOnline && this.pool) {
       const { rows } = await this._pgQuery('SELECT * FROM employee_holidays ORDER BY holiday_date DESC NULLS LAST, updated_at DESC NULLS LAST', [])
@@ -2548,6 +2661,13 @@ class Database {
     if (this.sqlite) {
       this._sqlRun(`UPDATE employee_holidays SET holiday_date=?,name=?,is_weekly_off=?,weekday=?,updated_at=? WHERE id=?`, [merged.holiday_date || '', merged.name || '', merged.is_weekly_off ? 1 : 0, merged.weekday !== undefined ? merged.weekday : null, now, id])
     }
+    return { success: true }
+  }
+
+  async deleteEmployeeHoliday(id) {
+    if (!id) return { success: false, error: 'معرف الإجازة غير صالح' }
+    if (this.isOnline && this.pool) await this._pgQuery('DELETE FROM employee_holidays WHERE id = $1', [id])
+    if (this.sqlite) this._sqlRun('DELETE FROM employee_holidays WHERE id = ?', [id])
     return { success: true }
   }
 

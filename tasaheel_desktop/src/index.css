@@ -22,6 +22,15 @@ body {
   direction: rtl;
 }
 
+@media print {
+  .print-hide {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+}
+
 /* ===== Light Mode Overrides ===== */
 html.light-mode .min-h-screen.bg-gradient-to-br,
 html.light-mode .min-h-screen[class*="from-slate-900"] {

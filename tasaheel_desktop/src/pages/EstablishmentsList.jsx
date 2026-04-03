@@ -5,6 +5,7 @@ import LogoImg from '../components/LogoImg'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
 import BranchFilter from '../components/BranchFilter'
 import AutoCompleteInput from '../components/AutoCompleteInput'
+import { triggerPrint } from '../utils/print'
 
 const DEFAULT_TYPES = ['صيدلية', 'مخزن', 'مستشفي', 'عيادة', 'عيادة تخصصية', 'مركز طبي', 'صيدلية خاصة بمستشفي', 'ملحق تابع مخزن ادوية', 'محل خزن تابع صيدلية', 'اخرى']
 
@@ -70,6 +71,10 @@ const EstablishmentsList = () => {
     const start = (p - 1) * PAGE_SIZE
     return sortedEstablishments.slice(start, start + PAGE_SIZE)
   }, [sortedEstablishments, page, totalPages])
+
+  const handlePrintCurrentView = () => {
+    triggerPrint()
+  }
 
   const showConfirm = (message, action) => {
     setConfirmMessage(message)
@@ -290,8 +295,20 @@ const EstablishmentsList = () => {
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900">
+      <style>{`
+        @page { size: A4; margin: 12mm; }
+        @media print {
+          .print-hide { display: none !important; }
+          .print-main, .print-main * {
+            color: #111827 !important;
+            background: transparent !important;
+            border-color: #d1d5db !important;
+            box-shadow: none !important;
+          }
+        }
+      `}</style>
       {/* Header */}
-      <div className="bg-blue-900/80 border-b border-white/10 py-4 px-6">
+      <div className="print-hide bg-blue-900/80 border-b border-white/10 py-4 px-6">
         <div className="max-w-7xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-4">
             <LogoImg className="h-16 w-auto object-contain" alt="تساهيل" />
@@ -307,7 +324,7 @@ const EstablishmentsList = () => {
       {/* Tabs */}
       <div className="max-w-7xl mx-auto px-6 py-2 border-b border-white/5">
         <div className="flex gap-2">
-          {['البيانات الاساسية', 'بيانات الصاحب والمدير', 'وسائط'].map((tab, i) => (
+          {['البيانات الاساسية'].map((tab, i) => (
             <button
               key={tab}
               onClick={() => setActiveTab(i === 0 ? 'basic' : tab)}
@@ -324,9 +341,20 @@ const EstablishmentsList = () => {
       </div>
 
       <div className="max-w-7xl mx-auto p-6">
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        {selectedEstablishment?.id ? (
+          <div className="print-hide mb-4 flex justify-end">
+            <button
+              type="button"
+              onClick={handlePrintCurrentView}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium"
+            >
+              طباعة A4
+            </button>
+          </div>
+        ) : null}
+        <div className="print-main grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Left Panel */}
-          <div className="lg:col-span-1 space-y-4">
+          <div className="print-hide lg:col-span-1 space-y-4">
             <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-4">
               <div className="mb-3">
                 <BranchFilter value={branchFilter} onChange={setBranchFilter} />

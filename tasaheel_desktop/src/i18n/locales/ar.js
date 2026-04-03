@@ -1,0 +1,56 @@
+const ar = {
+  app: {
+    loadingDb: 'جاري تهيئة قاعدة البيانات...',
+  },
+  navbar: {
+    back: 'العودة',
+    appName: 'تساهيل',
+    appSubtitle: 'نظام إدارة متكامل',
+    switchToEnglish: 'Switch to English',
+    switchToArabic: 'التحويل للعربية',
+    lightMode: 'الوضع الفاتح',
+    darkMode: 'الوضع الداكن',
+    admin: 'مدير النظام',
+    employee: 'موظف',
+    logout: 'تسجيل الخروج',
+  },
+  login: {
+    subtitle: 'نظام إدارة متكامل — تطبيق سطح المكتب',
+    username: 'اسم المستخدم',
+    usernamePlaceholder: 'أدخل اسم المستخدم',
+    password: 'كلمة المرور',
+    passwordPlaceholder: 'أدخل كلمة المرور',
+    showPassword: 'إظهار كلمة المرور',
+    hidePassword: 'إخفاء كلمة المرور',
+    loggingIn: 'جاري تسجيل الدخول...',
+    submit: 'تسجيل الدخول',
+    copyright: '© 2024 تساهيل — جميع الحقوق محفوظة',
+  },
+  dashboard: {
+    greeting: {
+      morning: 'صباح الخير',
+      afternoon: 'مساء الخير',
+      night: 'ليلة سعيدة',
+      userFallback: 'مستخدم',
+    },
+    sync: {
+      label: 'مزامنة',
+      inProgress: 'جاري...',
+      clickToUpdate: 'اضغط للتحديث',
+      last: 'آخر: {{time}}',
+    },
+    activeAlerts: 'تنبيهات نشطة',
+    role: 'دورك',
+    searchPlaceholder: 'ابحث عن وحدة...',
+    pinned: 'المثبتة',
+    recentlyOpened: 'آخر ما فتحت',
+    open: 'افتح',
+    pin: 'تثبيت',
+    unpin: 'إلغاء التثبيت',
+    noModulesTitle: 'لا توجد وحدات مسموح لك بالوصول إليها',
+    noModulesDesc: 'تواصل مع مدير النظام لتفعيل الصلاحيات المناسبة لحسابك',
+    noResults: 'لا توجد نتائج لـ "{{query}}"',
+  },
+}
+
+export default ar

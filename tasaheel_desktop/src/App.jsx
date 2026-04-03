@@ -1,8 +1,10 @@
 import { HashRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import { AuthProvider } from './contexts/AuthContext'
+import { useAuth } from './contexts/AuthContext'
 import { ThemeProvider, useTheme } from './contexts/ThemeContext'
 import { ToastProvider } from './contexts/ToastContext'
+import { LanguageProvider } from './contexts/LanguageContext'
 import ProtectedRoute from './components/ProtectedRoute'
 import Navbar from './components/Navbar'
 import Login from './pages/Login'
@@ -19,6 +21,8 @@ import OfficeServices from './pages/OfficeServices'
 import ManagerRegistration from './pages/ManagerRegistration'
 import ManagerRegistrationPharmacyForm from './pages/ManagerRegistrationPharmacyForm'
 import ManagerRegistrationOwnerForm from './pages/ManagerRegistrationOwnerForm'
+import ManagerRegistrationPharmacistForm from './pages/ManagerRegistrationPharmacistForm'
+import ManagerRegistrationAlertsPage from './pages/ManagerRegistrationAlertsPage'
 import MarketingOffers from './pages/MarketingOffers'
 import PharmacyMarketingSale from './pages/PharmacyMarketingSale'
 import PreliminaryInspectionSale from './pages/PreliminaryInspectionSale'
@@ -45,6 +49,8 @@ import AttendanceEntries from './pages/employeeAccounts/AttendanceEntries'
 import PayrollRun from './pages/employeeAccounts/PayrollRun'
 import EmployeeLedger from './pages/employeeAccounts/EmployeeLedger'
 import Dashboard from './pages/Dashboard'
+import LogoImg from './components/LogoImg'
+import i18n from './i18n'
 
 function App() {
   const [dbReady, setDbReady] = useState(false)
@@ -85,13 +91,14 @@ function App() {
   if (!dbReady) {
     return (
       <div className="flex items-center justify-center min-h-screen">
-        <div className="text-primary">جاري تهيئة قاعدة البيانات...</div>
+        <div className="text-primary">{i18n.t('app.loadingDb')}</div>
       </div>
     )
   }
 
   return (
     <ThemeProvider>
+    <LanguageProvider>
     <ToastProvider>
     <AuthProvider>
       <Router>
@@ -114,6 +121,8 @@ function App() {
             <Route path="/manager-registration" element={<ProtectedRoute permission="marketing-orders"><ManagerRegistration /></ProtectedRoute>} />
             <Route path="/manager-registration/pharmacies" element={<ProtectedRoute permission="marketing-orders"><ManagerRegistrationPharmacyForm /></ProtectedRoute>} />
             <Route path="/manager-registration/owner" element={<ProtectedRoute permission="marketing-orders"><ManagerRegistrationOwnerForm /></ProtectedRoute>} />
+            <Route path="/manager-registration/pharmacists" element={<ProtectedRoute permission="marketing-orders"><ManagerRegistrationPharmacistForm /></ProtectedRoute>} />
+            <Route path="/manager-registration/alerts" element={<ProtectedRoute permission="marketing-orders"><ManagerRegistrationAlertsPage /></ProtectedRoute>} />
             <Route path="/marketing-offers" element={<ProtectedRoute permission="marketing-offers"><MarketingOffers /></ProtectedRoute>} />
             <Route path="/marketing-offers/pharmacy-sale" element={<ProtectedRoute permission="marketing-offers"><PharmacyMarketingSale /></ProtectedRoute>} />
             <Route path="/marketing-offers/preliminary-inspection" element={<ProtectedRoute permission="marketing-offers"><PreliminaryInspectionSale /></ProtectedRoute>} />
@@ -154,6 +163,7 @@ function App() {
       </Router>
     </AuthProvider>
     </ToastProvider>
+    </LanguageProvider>
     </ThemeProvider>
   )
 }
@@ -173,14 +183,61 @@ function LogoBackground() {
 
 function ConditionalLayout({ electronAPI }) {
   const location = useLocation()
+  const { user } = useAuth()
   const isLoginPage = location.pathname === '/login'
-  
+  const [printAt, setPrintAt] = useState('')
+  const [originalTitle, setOriginalTitle] = useState('')
+
+  useEffect(() => {
+    const updatePrintTime = () => {
+      try {
+        const d = new Date()
+        const datePart = d.toLocaleDateString('en-GB', { year: 'numeric', month: '2-digit', day: '2-digit' })
+        const timePart = d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })
+        setPrintAt(`${datePart} ${timePart}`)
+      } catch {
+        setPrintAt(new Date().toString())
+      }
+    }
+    const onBeforePrint = () => {
+      updatePrintTime()
+      try {
+        setOriginalTitle(document.title || '')
+        document.title = ' '
+      } catch {
+        // ignore
+      }
+    }
+    const onAfterPrint = () => {
+      try {
+        if (originalTitle) document.title = originalTitle
+      } catch {
+        // ignore
+      }
+    }
+    updatePrintTime()
+    window.addEventListener('beforeprint', onBeforePrint)
+    window.addEventListener('afterprint', onAfterPrint)
+    return () => {
+      window.removeEventListener('beforeprint', onBeforePrint)
+      window.removeEventListener('afterprint', onAfterPrint)
+    }
+  }, [originalTitle])
+
   if (isLoginPage) return null
   
   return (
     <>
-      {electronAPI && <SyncStatus />}
+      {electronAPI && <div className="print-hide"><SyncStatus /></div>}
       <Navbar />
+      <div className="print-only hidden max-w-7xl mx-auto px-6 pt-2">
+        <div className="flex flex-row-reverse items-center justify-between border-b border-slate-300 pb-2">
+          <LogoImg className="h-10 w-auto object-contain" alt="تساهيل" />
+          <p className="text-left text-sm text-slate-700 whitespace-nowrap">
+            {printAt} | {user?.username || '-'}
+          </p>
+        </div>
+      </div>
     </>
   )
 }

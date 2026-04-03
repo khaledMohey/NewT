@@ -3,9 +3,14 @@ import { useNavigate } from 'react-router-dom'
 import LogoImg from '../components/LogoImg'
 import AutoCompleteInput from '../components/AutoCompleteInput'
 import BranchFilter from '../components/BranchFilter'
-import { getEstablishments, createManagerRegistrationPharmacy, syncFinanceRequestRecord } from '../api/dataApi'
+import {
+  getCustomers,
+  getEstablishments,
+  createManagerRegistrationPharmacy,
+  syncFinanceRequestRecord,
+} from '../api/dataApi'
 import { useToast } from '../contexts/ToastContext'
-import CustomerServiceHistoryHint from '../components/CustomerServiceHistoryHint'
+import ManagerRegistrationRequestsList, { notifyManagerRegistrationChanged } from '../components/ManagerRegistrationRequestsList'
 
 const SERVICE_TYPES = [
   { value: 'temporary', label: 'مدير مؤقت' },
@@ -40,6 +45,7 @@ export default function ManagerRegistrationPharmacyForm() {
   const { showToast } = useToast()
   const [form, setForm] = useState(initialForm)
   const [branchFilter, setBranchFilter] = useState(null)
+  const [establishmentSearchOwner, setEstablishmentSearchOwner] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [errors, setErrors] = useState({})
 
@@ -80,6 +86,7 @@ export default function ManagerRegistrationPharmacyForm() {
     try {
       const res = await createManagerRegistrationPharmacy({
         form_data: {
+          registration_type: 'pharmacy',
           owner_name: form.owner_name.trim(),
           owner_address: (form.owner_address || '').trim(),
           owner_phone: (form.owner_phone || '').trim(),
@@ -109,7 +116,8 @@ export default function ManagerRegistrationPharmacyForm() {
           },
         })
       }
-      showToast('تم تسجيل الطلب بنجاح. سيظهر في التنبيهات قبل الموعد بـ 5 أيام.', 'success')
+      showToast('تم تسجيل الطلب بنجاح. سيظهر في التنبيهات من تاريخ التسجيل حتى موعد الحاجة للمدير.', 'success')
+      notifyManagerRegistrationChanged()
       setForm(initialForm)
       setErrors({})
     } catch (err) {
@@ -163,20 +171,22 @@ export default function ManagerRegistrationPharmacyForm() {
           <div className="space-y-5">
             <div>
               <label className={labelClass}>اسم الصاحب <span className="text-red-400">*</span></label>
-              <input
-                type="text"
+              <AutoCompleteInput
                 value={form.owner_name}
-                onChange={(e) => setField('owner_name', e.target.value)}
+                onChange={(val) => setField('owner_name', val)}
+                onSearch={(q) => getCustomers(q, true, branchFilter, { limit: 400 })}
+                onSelect={(c) => {
+                  setField('owner_name', c?.client_name || '')
+                  setField('owner_phone', c?.phone || '')
+                  setField('owner_address', c?.address || '')
+                }}
+                displayField="client_name"
+                subField="phone"
+                placeholder="ابحث من قائمة العملاء أو اكتب اسماً جديداً"
                 className={`${inputClass} ${errors.owner_name ? 'border-red-500' : ''}`}
-                placeholder="اسم صاحب الصيدلية"
+                debounceMs={180}
               />
               {errors.owner_name && <p className="text-red-400 text-xs mt-1">{errors.owner_name}</p>}
-              <CustomerServiceHistoryHint
-                clientName={form.owner_name}
-                phone={form.owner_phone}
-                nationalId=""
-                branch={branchFilter}
-              />
             </div>
             <div>
               <label className={labelClass}>عنوان الصاحب</label>
@@ -186,6 +196,22 @@ export default function ManagerRegistrationPharmacyForm() {
                 onChange={(e) => setField('owner_address', e.target.value)}
                 className={inputClass}
                 placeholder="عنوان الصاحب"
+              />
+            </div>
+            <div>
+              <label className={labelClass}>نسخ عنوان الصاحب من قائمة المنشآت (اختياري)</label>
+              <AutoCompleteInput
+                value={establishmentSearchOwner}
+                onChange={setEstablishmentSearchOwner}
+                onSearch={(q) => getEstablishments(q, true, branchFilter, { limit: 400 })}
+                onSelect={(e) => {
+                  setField('owner_address', e?.address || '')
+                  setEstablishmentSearchOwner('')
+                }}
+                displayField="establishment_name"
+                subField="address"
+                placeholder="ابحث باسم المنشأة لملء عنوان الصاحب"
+                className={inputClass}
               />
             </div>
             <div>
@@ -241,11 +267,11 @@ export default function ManagerRegistrationPharmacyForm() {
               <AutoCompleteInput
                 value={form.pharmacy_name}
                 onChange={(val) => setField('pharmacy_name', val)}
-                onSearch={(q) => getEstablishments(q, true, branchFilter)}
+                onSearch={(q) => getEstablishments(q, true, branchFilter, { limit: 400 })}
                 onSelect={handleEstablishmentSelect}
                 displayField="establishment_name"
                 subField="address"
-                placeholder="ابحث من قوائم المنشآت..."
+                placeholder="ابحث من قائمة المنشآت..."
                 className={`${inputClass} ${errors.pharmacy_name ? 'border-red-500' : ''}`}
                 required
               />
@@ -287,7 +313,7 @@ export default function ManagerRegistrationPharmacyForm() {
                 onChange={(e) => setField('manager_needed_date', e.target.value)}
                 className={`${inputClass} ${errors.manager_needed_date ? 'border-red-500' : ''}`}
               />
-              <p className="text-slate-500 text-xs mt-1">سيظهر الطلب في التنبيهات من 5 أيام قبل هذا التاريخ حتى الموعد</p>
+              <p className="text-slate-500 text-xs mt-1">يظهر التنبيه من تاريخ التسجيل حتى نهاية هذا اليوم (يمكن حذف التنبيه من قسم التنبيهات)</p>
               {errors.manager_needed_date && <p className="text-red-400 text-xs mt-1">{errors.manager_needed_date}</p>}
             </div>
 
@@ -335,6 +361,8 @@ export default function ManagerRegistrationPharmacyForm() {
             </button>
           </div>
         </form>
+
+        <ManagerRegistrationRequestsList branchFilter={branchFilter} variant="dark" />
       </main>
     </div>
   )

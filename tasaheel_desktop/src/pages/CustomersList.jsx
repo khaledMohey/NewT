@@ -7,6 +7,7 @@ import NeighborhoodSelect from '../components/NeighborhoodSelect'
 import BranchFilter from '../components/BranchFilter'
 import AutoCompleteInput from '../components/AutoCompleteInput'
 import { GOVERNORATES } from '../config/governorates'
+import { triggerPrint } from '../utils/print'
 
 const CustomerRow = memo(({ c, isSelected, onSelect, onDetails, onPrint, onDelete }) => (
   <div
@@ -866,10 +867,26 @@ const CustomersList = ({ officeServicesMode = false }) => {
     return (officeOrders || []).slice(start, start + OFFICE_ORDERS_PAGE_SIZE)
   }, [officeOrders, officeOrdersPage, officeOrdersTotalPages])
 
+  const handlePrintCurrentView = () => {
+    triggerPrint()
+  }
+
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900">
+      <style>{`
+        @page { size: A4; margin: 12mm; }
+        @media print {
+          .print-hide { display: none !important; }
+          .print-main, .print-main * {
+            color: #111827 !important;
+            background: transparent !important;
+            border-color: #d1d5db !important;
+            box-shadow: none !important;
+          }
+        }
+      `}</style>
       {/* Header */}
-      <div className="bg-blue-900/80 border-b border-white/10 py-4 px-6">
+      <div className="print-hide bg-blue-900/80 border-b border-white/10 py-4 px-6">
         <div className="max-w-7xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-4">
             <LogoImg className="h-16 w-auto object-contain" alt="تساهيل" />
@@ -883,8 +900,19 @@ const CustomersList = ({ officeServicesMode = false }) => {
       </div>
 
       <div className="max-w-7xl mx-auto p-6">
+        {selectedCustomer?.id ? (
+          <div className="print-hide mb-4 flex justify-end">
+            <button
+              type="button"
+              onClick={handlePrintCurrentView}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium"
+            >
+              طباعة A4
+            </button>
+          </div>
+        ) : null}
         {officeServicesMode && officeTreasuryRejections.length > 0 && (
-          <div className="mb-6 space-y-2">
+          <div className="print-hide mb-6 space-y-2">
             <h3 className="text-sm font-bold text-rose-300">طلبات مالية رُفضت من الماليات (متابعة الطلبات)</h3>
             {officeTreasuryRejections.map((rj) => (
               <div key={rj.id} className="rounded-xl border border-rose-500/40 bg-rose-950/20 p-3 text-sm text-slate-200">
@@ -914,7 +942,7 @@ const CustomersList = ({ officeServicesMode = false }) => {
           </div>
         )}
         {officeServicesMode && (
-          <div className="mb-6 rounded-2xl bg-slate-800/50 border border-white/10 p-4">
+          <div className="print-hide mb-6 rounded-2xl bg-slate-800/50 border border-white/10 p-4">
             <label className="block text-sm font-bold text-slate-300 mb-2">اختار خدمه</label>
             <select
               value={selectedService}
@@ -964,9 +992,9 @@ const CustomersList = ({ officeServicesMode = false }) => {
             )}
           </div>
         )}
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="print-main grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Left Panel - Search & List */}
-          <div className="lg:col-span-1 space-y-4">
+          <div className="print-hide lg:col-span-1 space-y-4">
             <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-4">
               <p className="text-slate-400 text-xs mb-3">
                 {officeServicesMode ? 'ابحث بالاسم - اكتب مباشرة تظهر النتائج، اختر عميل ليملأ بياناته تلقائياً' : 'ابحث بالاسم، التليفون، الرقم القومي، البريد، العنوان، أو المهنة'}

@@ -1,17 +1,21 @@
 import { useNavigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import { useTheme } from '../contexts/ThemeContext'
+import { useLanguage } from '../contexts/LanguageContext'
+import { useTranslation } from 'react-i18next'
 
 const Navbar = () => {
   const navigate = useNavigate()
   const location = useLocation()
   const { user, logout } = useAuth()
   const { isDark, toggleTheme } = useTheme()
+  const { language, toggleLanguage } = useLanguage()
+  const { t } = useTranslation()
   const isDashboard = location.pathname === '/dashboard'
 
   return (
     <div 
-      className="sticky top-0 z-50 border-b border-white/5"
+      className="print-hide sticky top-0 z-50 border-b border-white/5"
       style={{
         background: 'linear-gradient(180deg, rgba(15, 23, 42, 0.95) 0%, rgba(15, 23, 42, 0.9) 100%)',
         backdropFilter: 'blur(20px)',
@@ -29,18 +33,18 @@ const Navbar = () => {
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                   <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M10 19l-7-7m0 0l7-7m-7 7h18" />
                 </svg>
-                العودة
+                {t('navbar.back')}
               </button>
             )}
             <div className="flex items-center gap-3">
               <img
                 src={isDark ? '/darkmode.png' : '/lightmode.png'}
-                alt="تساهيل"
+                alt={t('navbar.appName')}
                 className="h-14 w-auto object-contain"
               />
               <div>
-                <h1 className="text-xl font-bold text-white">تساهيل</h1>
-                <p className="text-slate-500 text-xs">نظام إدارة متكامل</p>
+                <h1 className="text-xl font-bold text-white">{t('navbar.appName')}</h1>
+                <p className="text-slate-500 text-xs">{t('navbar.appSubtitle')}</p>
               </div>
             </div>
           </div>
@@ -48,8 +52,18 @@ const Navbar = () => {
           <div className="flex items-center gap-3">
             <button
               type="button"
+              onClick={toggleLanguage}
+              title={language === 'ar' ? t('navbar.switchToEnglish') : t('navbar.switchToArabic')}
+              className="flex items-center justify-center w-10 h-10 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white transition-all duration-300"
+            >
+              <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 2a10 10 0 100 20 10 10 0 000-20zm0 0c2.8 2.7 4.5 6.2 4.5 10S14.8 19.3 12 22m0-20C9.2 4.7 7.5 8.2 7.5 12s1.7 7.3 4.5 10m-9.5-10h19" />
+              </svg>
+            </button>
+            <button
+              type="button"
               onClick={toggleTheme}
-              title={isDark ? 'الوضع الفاتح' : 'الوضع الداكن'}
+              title={isDark ? t('navbar.lightMode') : t('navbar.darkMode')}
               className="flex items-center justify-center w-10 h-10 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-slate-300 hover:text-white transition-all duration-300"
             >
               {isDark ? (
@@ -64,7 +78,7 @@ const Navbar = () => {
             </button>
             <div className="hidden sm:block text-left px-4 py-2 rounded-xl bg-white/5 border border-white/5">
               <p className="text-sm font-semibold text-white">{user?.username}</p>
-              <p className="text-xs text-cyan-400/90">{user?.role === 'Admin' ? 'مدير النظام' : 'موظف'}</p>
+              <p className="text-xs text-cyan-400/90">{user?.role === 'Admin' ? t('navbar.admin') : t('navbar.employee')}</p>
             </div>
             <button
               onClick={logout}
@@ -75,7 +89,7 @@ const Navbar = () => {
               <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 16l4-4m0 0l-4-4m4 4H7m6 4v1a3 3 0 01-3 3H6a3 3 0 01-3-3V7a3 3 0 013-3h4a3 3 0 013 3v1" />
               </svg>
-              تسجيل الخروج
+              {t('navbar.logout')}
             </button>
           </div>
         </div>
