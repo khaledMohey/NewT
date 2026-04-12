@@ -6,6 +6,13 @@ import AutoCompleteInput from '../components/AutoCompleteInput'
 import LogoImg from '../components/LogoImg'
 import BranchFilter from '../components/BranchFilter'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
+import {
+  migrateLegacyNotes,
+  mergeDraftIntoStoredNotes,
+  removeNoteFromObject,
+  getNoteAuthorFromWindow,
+} from '../utils/timestampedNotes'
+import TimestampedNotesBlock from '../components/TimestampedNotesBlock'
 
 const buildMapsUrl = (address) => {
   const trimmed = (address || '').trim()
@@ -26,6 +33,7 @@ const initialClientData = {
   client_role: '',
   tasaheel: '',
   notes: '',
+  notes_log: [],
   registration_date: '',
   is_done: false,
   offer_category: '',
@@ -121,6 +129,7 @@ export default function PlaceWarehouseMarketing() {
   const [success, setSuccess] = useState('')
   const [sortOrder, setSortOrder] = useState('newest_first')
   const messageRef = useRef(null)
+  const [clientNotesDraft, setClientNotesDraft] = useState('')
 
   const sortedRecords = useMemo(() => {
     const dateKey = (r) => (r.updated_at || r.created_at || '').toString()
@@ -169,12 +178,18 @@ export default function PlaceWarehouseMarketing() {
   useEffect(() => {
     if (selectedRecord) {
       const cd = selectedRecord.client_data || {}
+      const merged = migrateLegacyNotes(
+        { ...initialClientData, ...cd },
+        'notes',
+        'notes_log',
+        selectedRecord.updated_at || selectedRecord.created_at
+      )
       setClientData({
-        ...initialClientData,
-        ...cd,
+        ...merged,
         registration_date: cd.registration_date || (selectedRecord.created_at ? selectedRecord.created_at.toString().split('T')[0] : ''),
         is_done: !!cd.is_done,
       })
+      setClientNotesDraft('')
       const md = selectedRecord.marketing_data || {}
       const type = md.listing_type || 'sale'
       setListingType(type)
@@ -199,6 +214,7 @@ export default function PlaceWarehouseMarketing() {
   const clearForm = () => {
     setSelectedRecord(null)
     setClientData(initialClientData)
+    setClientNotesDraft('')
     const initial = listingType === 'rent' ? initialMarketingDataRent : initialMarketingDataSale
     setMarketingData(initial)
     setError('')
@@ -212,6 +228,7 @@ export default function PlaceWarehouseMarketing() {
     setHasSearched(false)
     setRecordsSearch('')
     setListingType(type)
+    setClientNotesDraft('')
     setMarketingData(type === 'rent' ? initialMarketingDataRent : initialMarketingDataSale)
   }
 
@@ -223,18 +240,42 @@ export default function PlaceWarehouseMarketing() {
     navigate('/marketing-offers')
   }
 
+  const handleClientNoteRemove = async (noteId) => {
+    const next = removeNoteFromObject(clientData, 'notes', 'notes_log', noteId)
+    setClientData(next)
+    if (!selectedRecord?.id) return
+    setLoading(true)
+    setError('')
+    setSuccess('')
+    try {
+      const res = await dataApi.updatePlaceWarehouseMarketing(selectedRecord.id, { client_data: next })
+      if (res?.success !== false) {
+        setSuccess('تم حذف الملاحظة')
+        fetchSavedRecords(recordsSearch)
+      } else {
+        setError(res?.error || 'فشل حفظ حذف الملاحظة')
+      }
+    } catch (err) {
+      setError(err?.message || 'فشل حفظ حذف الملاحظة')
+    } finally {
+      setLoading(false)
+    }
+  }
+
   const handleSave = async (e) => {
     e.preventDefault()
     setError('')
     setSuccess('')
     setLoading(true)
     try {
+      const author = getNoteAuthorFromWindow()
+      const workingClient = mergeDraftIntoStoredNotes(clientData, 'notes', 'notes_log', clientNotesDraft, { by: author })
       const payload = {
         id: selectedRecord?.id,
         client_data: {
-          ...clientData,
-          registration_date: clientData.registration_date || (!selectedRecord?.id ? new Date().toISOString().split('T')[0] : ''),
-          is_done: !!clientData.is_done,
+          ...workingClient,
+          registration_date: workingClient.registration_date || (!selectedRecord?.id ? new Date().toISOString().split('T')[0] : ''),
+          is_done: !!workingClient.is_done,
         },
         marketing_data: { ...marketingData, listing_type: listingType },
         price: 0,
@@ -242,27 +283,27 @@ export default function PlaceWarehouseMarketing() {
         media_json: { video: mediaVideo?.name || null, images: mediaImages.filter(Boolean).map((f) => f?.name).filter(Boolean) },
       }
       // تسجيل العميل تلقائياً في قائمة العملاء
-      if ((clientData.client_name || '').trim()) {
+      if ((workingClient.client_name || '').trim()) {
         await ensureCustomerExists({
-          name: clientData.client_name,
-          phone: clientData.client_phone,
-          address: clientData.client_address,
-          nationalId: clientData.national_id,
-          email: clientData.client_email,
-          job: clientData.client_job,
-          clientClassification: clientData.client_role,
+          name: workingClient.client_name,
+          phone: workingClient.client_phone,
+          address: workingClient.client_address,
+          nationalId: workingClient.national_id,
+          email: workingClient.client_email,
+          job: workingClient.client_job,
+          clientClassification: workingClient.client_role,
           branchFilter,
         })
       }
       // تسجيل المنشأة (بيانات المخزن من بيانات التسويق) تلقائياً في قائمة المنشآت
-      const estName = (marketingData.store_address || '').trim() || (clientData.client_name ? `${clientData.client_name} — مخزن` : '')
+      const estName = (marketingData.store_address || '').trim() || (workingClient.client_name ? `${workingClient.client_name} — مخزن` : '')
       if (estName) {
         await ensureEstablishmentExists({
           name: estName,
           address: marketingData.store_address,
           neighborhood: marketingData.neighborhood,
           status: '',
-          ownerName: clientData.client_name,
+          ownerName: workingClient.client_name,
           licenseNumber: '',
           establishmentType: 'مخزن',
           branchFilter,
@@ -273,6 +314,8 @@ export default function PlaceWarehouseMarketing() {
         if (res?.success) {
           setError('')
           setSuccess('تم تحديث البيانات بنجاح')
+          setClientData(workingClient)
+          setClientNotesDraft('')
           fetchSavedRecords(recordsSearch)
           messageRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
         } else {
@@ -285,6 +328,8 @@ export default function PlaceWarehouseMarketing() {
         if (res?.success) {
           setError('')
           setSuccess('تم الحفظ بنجاح — تمت إضافة السجل إلى القائمة')
+          setClientData(workingClient)
+          setClientNotesDraft('')
           setSelectedRecord({ id: res.id })
           fetchSavedRecords(recordsSearch)
           messageRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
@@ -456,8 +501,14 @@ export default function PlaceWarehouseMarketing() {
                     <Input label="تاريخ تسجيل الطلب" name="registration_date" type="date" value={clientData.registration_date || (!selectedRecord?.id ? new Date().toISOString().split('T')[0] : '')} onChange={handleClientChange} />
                     <Input label="تساهيل" name="tasaheel" value={clientData.tasaheel} onChange={handleClientChange} />
                     <div className="md:col-span-2">
-                      <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
-                      <textarea name="notes" value={clientData.notes} onChange={handleClientChange} rows={3} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500" />
+                      <TimestampedNotesBlock
+                        label="ملاحظات"
+                        entries={clientData.notes_log}
+                        draftValue={clientNotesDraft}
+                        onDraftChange={setClientNotesDraft}
+                        onRemoveNote={handleClientNoteRemove}
+                        disabled={loading}
+                      />
                     </div>
                   </div>
                 </div>

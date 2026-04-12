@@ -7,6 +7,14 @@ import ConfirmDialog from '../components/ConfirmDialog'
 import BranchFilter from '../components/BranchFilter'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
 import { triggerPrint } from '../utils/print'
+import {
+  migrateLegacyNotes,
+  mergeDraftIntoStoredNotes,
+  removeNoteFromObject,
+  getNoteAuthorFromWindow,
+} from '../utils/timestampedNotes'
+import TimestampedNotesBlock from '../components/TimestampedNotesBlock'
+import MonthlyTargetProgress from '../components/MonthlyTargetProgress'
 
 const getTodayDate = () => new Date().toISOString().split('T')[0]
 
@@ -18,6 +26,35 @@ const buildMapsUrl = (address) => {
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(trimmed)}`
 }
 
+/** أرقام ونقطة عشرية واحدة فقط — للعمولة */
+const sanitizeDecimalDigits = (raw) => {
+  const s = String(raw ?? '').replace(/[^\d.]/g, '')
+  const dot = s.indexOf('.')
+  if (dot === -1) return s
+  return s.slice(0, dot + 1) + s.slice(dot + 1).replace(/\./g, '')
+}
+
+const parseMoney = (v) => {
+  const n = parseFloat(String(v ?? '').replace(/[^\d.]/g, ''))
+  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0
+}
+
+/** تم اعتماد العمولة من الماليات (المتبقي على الصافي = صفر) */
+const isCommissionFinanceApproved = (r) => {
+  if (!r?.id) return false
+  const gross = Number(r.price || 0)
+  const exp = Math.max(0, Number(r.service_expenses || 0))
+  const net =
+    r.net_amount != null && r.net_amount !== ''
+      ? Number(r.net_amount)
+      : Math.max(0, Math.round((gross - exp) * 100) / 100)
+  const paid = Number(r.paid_amount || 0)
+  return net > 0 && paid >= net - 0.001
+}
+
+const newPendingTreasuryId = () =>
+  typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pt-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`
+
 const initialClientData = {
   client_name: '',
   client_job: '',
@@ -26,13 +63,16 @@ const initialClientData = {
   client_email: '',
   client_phone: '',
   service_price: '',
+  service_expenses: '',
   amount_paid: '',
   requested_amount: '',
+  commission: '',
   order_status: '',
   client_role: '',
   registration_date: '',
   tasaheel: false,
   notes: '',
+  notes_log: [],
 }
 
 const initialEstablishmentData = {
@@ -177,6 +217,7 @@ const MarketingOrders = () => {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
+  const [clientNotesDraft, setClientNotesDraft] = useState('')
 
   // ايجار/شراء/بيع صيدليات
   const [facilityType, setFacilityType] = useState('') // صيدلية | مخزن | مستشفي | عيادة
@@ -202,6 +243,12 @@ const MarketingOrders = () => {
     const sorted = [...list].sort((a, b) => dateKey(b).localeCompare(dateKey(a)))
     return sortOrder === 'oldest_first' ? sorted.reverse() : sorted
   }, [savedRecords, sortOrder])
+
+  const commissionApproved = isCommissionFinanceApproved(selectedRecord)
+  const commissionRejectedReason =
+    typeof selectedRecord?.client_data === 'object' && selectedRecord?.client_data?.commission_rejected_reason
+      ? String(selectedRecord.client_data.commission_rejected_reason)
+      : ''
 
   const showConfirm = (message, action) => {
     setConfirmMessage(message)
@@ -240,11 +287,30 @@ const MarketingOrders = () => {
   useEffect(() => {
     if (selectedRecord) {
       const cd = selectedRecord.client_data || {}
+      const approved = isCommissionFinanceApproved(selectedRecord)
+      const legacyPrice = Number(selectedRecord.price) > 0 ? String(selectedRecord.price) : ''
+      const commissionFromCd = approved
+        ? legacyPrice
+        : cd.commission != null && String(cd.commission).trim() !== ''
+          ? sanitizeDecimalDigits(cd.commission)
+          : legacyPrice
+      const svcExpRaw =
+        selectedRecord.service_expenses != null && selectedRecord.service_expenses !== ''
+          ? sanitizeDecimalDigits(String(selectedRecord.service_expenses))
+          : cd.service_expenses != null && String(cd.service_expenses).trim() !== ''
+            ? sanitizeDecimalDigits(String(cd.service_expenses))
+            : ''
+      const merged = migrateLegacyNotes(
+        { ...initialClientData, ...cd, commission: commissionFromCd, service_expenses: svcExpRaw },
+        'notes',
+        'notes_log',
+        selectedRecord.updated_at || selectedRecord.created_at
+      )
       setClientData({
-        ...initialClientData,
-        ...cd,
+        ...merged,
         registration_date: cd.registration_date || (selectedRecord.created_at ? String(selectedRecord.created_at).split('T')[0] : ''),
       })
+      setClientNotesDraft('')
       setEstablishmentData({ ...initialEstablishmentData, ...(selectedRecord.establishment_data || {}) })
       const od = selectedRecord.order_data || {}
       const mainType = od.main_type || selectedRecord.order_type || ''
@@ -282,6 +348,7 @@ const MarketingOrders = () => {
     setClinicData(initialClinicData)
     setClientData(initialClientData)
     setEstablishmentData(initialEstablishmentData)
+    setClientNotesDraft('')
     setError('')
     setSuccess('')
   }
@@ -350,12 +417,36 @@ const MarketingOrders = () => {
     return 'طلبات'
   }
 
+  const handleClientNoteRemove = async (noteId) => {
+    const next = removeNoteFromObject(clientData, 'notes', 'notes_log', noteId)
+    setClientData(next)
+    if (!selectedRecord?.id) return
+    setLoading(true)
+    setError('')
+    setSuccess('')
+    try {
+      const res = await dataApi.updateMarketingOrder(selectedRecord.id, { client_data: next })
+      if (res?.success !== false) {
+        setSuccess('تم حذف الملاحظة')
+        fetchSavedRecords(recordsSearch)
+      } else {
+        setError(res?.error || 'فشل حفظ حذف الملاحظة')
+      }
+    } catch (err) {
+      setError(err?.message || 'فشل حفظ حذف الملاحظة')
+    } finally {
+      setLoading(false)
+    }
+  }
+
   const handleRegister = async (e) => {
     e.preventDefault()
     setError('')
     setSuccess('')
     setLoading(true)
     try {
+      const author = getNoteAuthorFromWindow()
+      const workingClient = mergeDraftIntoStoredNotes(clientData, 'notes', 'notes_log', clientNotesDraft, { by: author })
       const od = selectedRecord?.order_data || {}
       const isWhRent = facilityType === 'مخزن' && requestType === 'ايجار'
       const isWhPurchase = facilityType === 'مخزن' && (requestType === 'بيع' || requestType === 'استثمار')
@@ -369,29 +460,53 @@ const MarketingOrders = () => {
             ...extraData,
           }
       const orderType = facilityType || 'pharmacy_rent_buy_sell'
+      const commissionVal = parseMoney(workingClient.commission)
+      const approvedFin = isCommissionFinanceApproved(selectedRecord)
       const clientWithReg = {
-        ...clientData,
-        registration_date: clientData.registration_date || (!selectedRecord?.id ? getTodayDate() : ''),
+        ...workingClient,
+        commission: sanitizeDecimalDigits(workingClient.commission),
+        service_expenses: sanitizeDecimalDigits(workingClient.service_expenses),
+        registration_date: workingClient.registration_date || (!selectedRecord?.id ? getTodayDate() : ''),
       }
+      if (commissionVal > 0 && !approvedFin) {
+        clientWithReg.commission_pending = true
+        delete clientWithReg.commission_rejected_reason
+      } else {
+        delete clientWithReg.commission_pending
+      }
+      let priceRow = 0
+      let paidRow = 0
+      if (commissionVal > 0) {
+        if (approvedFin) {
+          priceRow = Math.round(Number(selectedRecord.price || 0) * 100) / 100
+          paidRow = Math.round(Number(selectedRecord.paid_amount || 0) * 100) / 100
+        }
+      } else if (approvedFin) {
+        paidRow = Math.round(Number(selectedRecord.paid_amount || 0) * 100) / 100
+        priceRow = Math.round(Number(selectedRecord.price || 0) * 100) / 100
+      }
+      const svcExp = parseMoney(workingClient.service_expenses)
+      const netForFinance = Math.max(0, Math.round((priceRow - svcExp) * 100) / 100)
       const payload = {
         id: selectedRecord?.id,
         order_type: orderType,
         client_data: clientWithReg,
         establishment_data: establishmentData,
         order_data: orderData,
-        price: 0,
-        paid_amount: 0,
+        price: priceRow,
+        service_expenses: svcExp,
+        paid_amount: paidRow,
       }
       // تسجيل العميل والمنشأة تلقائياً في قوائم العملاء والمنشآت
-      if ((clientData.client_name || '').trim()) {
+      if ((clientWithReg.client_name || '').trim()) {
         await ensureCustomerExists({
-          name: clientData.client_name,
-          phone: clientData.client_phone,
-          address: clientData.client_address,
-          nationalId: clientData.national_id,
-          email: clientData.client_email,
-          job: clientData.client_job,
-          clientClassification: clientData.client_role,
+          name: clientWithReg.client_name,
+          phone: clientWithReg.client_phone,
+          address: clientWithReg.client_address,
+          nationalId: clientWithReg.national_id,
+          email: clientWithReg.client_email,
+          job: clientWithReg.client_job,
+          clientClassification: clientWithReg.client_role,
           branchFilter,
         })
       }
@@ -411,8 +526,40 @@ const MarketingOrders = () => {
       if (selectedRecord?.id) {
         const res = await dataApi.updateMarketingOrder(selectedRecord.id, payload)
         if (res?.success) {
-          await dataApi.syncFinanceRequestRecord({ moduleKey: 'marketing_order', requestId: selectedRecord.id, title: syncTitle, payload })
-          setSuccess('تم تحديث البيانات بنجاح')
+          const reqId = selectedRecord.id
+          if (commissionVal > 0 && !approvedFin) {
+            const pend = await dataApi.createPendingTreasuryRequest({
+              id: newPendingTreasuryId(),
+              type: 'deposit',
+              amount: commissionVal,
+              category: 'عمولة طلب تسويق',
+              payment_method: 'cash',
+              transaction_date: new Date().toISOString().slice(0, 10),
+              notes: `${syncTitle} — ${(clientWithReg.client_name || '').trim() || reqId}`.trim(),
+              from_page: 'marketing_orders',
+              linked_module_key: 'marketing_order',
+              linked_request_id: reqId,
+            })
+            if (pend?.success === false) {
+              setError(pend?.error || 'تم حفظ الطلب لكن فشل إرسال طلب العمولة للماليات')
+            } else {
+              setSuccess('تم التحديث وإرسال طلب العمولة للماليات للموافقة')
+            }
+          } else if (approvedFin || commissionVal === 0) {
+            const fin = await dataApi.syncFinanceRequestRecord({
+              moduleKey: 'marketing_order',
+              requestId: reqId,
+              title: syncTitle,
+              payload: { ...payload, price: netForFinance, paid_amount: paidRow },
+            })
+            if (fin?.success === false) {
+              setError(fin?.error || 'تم الحفظ لكن فشل تحديث الماليات')
+            } else {
+              setSuccess('تم تحديث البيانات بنجاح')
+            }
+          }
+          setClientData(clientWithReg)
+          setClientNotesDraft('')
           fetchSavedRecords(recordsSearch)
         } else {
           setError(res?.error || 'فشل في التحديث')
@@ -420,9 +567,41 @@ const MarketingOrders = () => {
       } else {
         const res = await dataApi.createMarketingOrder(payload)
         if (res?.success) {
-          await dataApi.syncFinanceRequestRecord({ moduleKey: 'marketing_order', requestId: res.id, title: syncTitle, payload })
-          setSuccess('تم الحفظ بنجاح')
-          setSelectedRecord({ id: res.id })
+          const reqId = res.id
+          if (commissionVal > 0) {
+            const pend = await dataApi.createPendingTreasuryRequest({
+              id: newPendingTreasuryId(),
+              type: 'deposit',
+              amount: commissionVal,
+              category: 'عمولة طلب تسويق',
+              payment_method: 'cash',
+              transaction_date: new Date().toISOString().slice(0, 10),
+              notes: `${syncTitle} — ${(clientWithReg.client_name || '').trim() || reqId}`.trim(),
+              from_page: 'marketing_orders',
+              linked_module_key: 'marketing_order',
+              linked_request_id: reqId,
+            })
+            if (pend?.success === false) {
+              setError(pend?.error || 'تم حفظ الطلب لكن فشل إرسال طلب العمولة للماليات')
+            } else {
+              setSuccess('تم الحفظ وإرسال طلب العمولة للماليات للموافقة')
+            }
+          } else {
+            const fin = await dataApi.syncFinanceRequestRecord({
+              moduleKey: 'marketing_order',
+              requestId: reqId,
+              title: syncTitle,
+              payload: { ...payload, price: 0, paid_amount: 0, service_expenses: svcExp },
+            })
+            if (fin?.success === false) {
+              setError(fin?.error || 'تم الحفظ لكن فشل ربط الماليات')
+            } else {
+              setSuccess('تم الحفظ بنجاح')
+            }
+          }
+          setClientData(clientWithReg)
+          setClientNotesDraft('')
+          setSelectedRecord({ id: reqId })
           fetchSavedRecords(recordsSearch)
         } else {
           setError(res?.error || 'فشل في الحفظ')
@@ -486,6 +665,7 @@ const MarketingOrders = () => {
       </div>
 
       <div className="max-w-7xl mx-auto px-6 py-8">
+        <MonthlyTargetProgress sectionKey="orders" />
         {selectedRecord?.id ? (
           <div className="print-hide mb-4 flex justify-end">
             <button
@@ -828,8 +1008,78 @@ const MarketingOrders = () => {
                     {(facilityType === 'مخزن' || facilityType === 'صيدلية') && (
                       <div><label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المطلوب</label><input name="requested_amount" type="number" value={clientData.requested_amount} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="رقم فقط — لا يظهر في الماليات" /></div>
                     )}
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">العمولة</label>
+                      <input
+                        name="commission"
+                        inputMode="decimal"
+                        lang="en"
+                        autoComplete="off"
+                        value={clientData.commission}
+                        disabled={commissionApproved}
+                        onChange={(e) =>
+                          setClientData((p) => ({ ...p, commission: sanitizeDecimalDigits(e.target.value) }))
+                        }
+                        className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white disabled:opacity-60"
+                        placeholder={
+                          commissionApproved
+                            ? 'معتمدة من الماليات'
+                            : 'أرقام فقط — تُرسل كطلب موافقة للماليات'
+                        }
+                      />
+                      {commissionApproved ? (
+                        <p className="text-xs text-emerald-400/90 mt-1">تم اعتماد العمولة وتسجيلها في الماليات.</p>
+                      ) : parseMoney(clientData.commission) > 0 ? (
+                        <p className="text-xs text-amber-400/90 mt-1">
+                          بعد الحفظ يُرسل طلب للماليات؛ لا يُسجَّل في الماليات إلا بعد الموافقة من صفحة الماليات (طلبات معلقة).
+                        </p>
+                      ) : null}
+                      {commissionRejectedReason ? (
+                        <p className="text-xs text-red-300/90 mt-1">رفض الماليات: {commissionRejectedReason}</p>
+                      ) : null}
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">مصاريف الخدمة</label>
+                      <input
+                        name="service_expenses"
+                        inputMode="decimal"
+                        lang="en"
+                        autoComplete="off"
+                        value={clientData.service_expenses}
+                        onChange={(e) =>
+                          setClientData((p) => ({ ...p, service_expenses: sanitizeDecimalDigits(e.target.value) }))
+                        }
+                        className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                        placeholder="0"
+                      />
+                      <p className="text-xs text-slate-500 mt-1">
+                        سعر الطلب في الماليات = الصافي (العمولة المعتمدة أو القيمة المعتمدة − المصاريف).
+                      </p>
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">صافي المبلغ في الماليات (تقديري)</label>
+                      <div className="w-full px-4 py-2 rounded-xl bg-slate-900/50 border border-slate-600/40 text-cyan-200 font-medium">
+                        {(() => {
+                          const g = commissionApproved
+                            ? Number(selectedRecord?.price || 0)
+                            : parseMoney(clientData.commission)
+                          const n = Math.max(0, Math.round((g - parseMoney(clientData.service_expenses)) * 100) / 100)
+                          return n.toFixed(2)
+                        })()}
+                      </div>
+                    </div>
                     <div><label className="block text-sm font-medium text-slate-400 mb-1">حالة الطلب</label><input name="order_status" value={clientData.order_status} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
                     <div><label className="block text-sm font-medium text-slate-400 mb-1">تاريخ تسجيل الطلب</label><input name="registration_date" type="date" value={clientData.registration_date || ''} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
+                    <div className="md:col-span-2">
+                      <TimestampedNotesBlock
+                        label="ملاحظات"
+                        entries={clientData.notes_log}
+                        draftValue={clientNotesDraft}
+                        onDraftChange={setClientNotesDraft}
+                        onRemoveNote={handleClientNoteRemove}
+                        disabled={loading}
+                      />
+                    </div>
                   </div>
                 </div>
 

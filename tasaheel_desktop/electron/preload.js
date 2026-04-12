@@ -60,6 +60,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   dbGetPharmacyLicenseById: (id) => ipcRenderer.invoke('db:getPharmacyLicenseById', id),
   dbCreatePharmacyLicense: (data) => ipcRenderer.invoke('db:createPharmacyLicense', data),
   dbUpdatePharmacyLicense: (id, data) => ipcRenderer.invoke('db:updatePharmacyLicense', id, data),
+  dbDeletePharmacyLicensePermanent: (id) => ipcRenderer.invoke('db:deletePharmacyLicensePermanent', id),
 
   // Pharmacy Marketing Sale
   dbGetPharmacyMarketingSales: (search, branch) => ipcRenderer.invoke('db:getPharmacyMarketingSales', search, branch),
@@ -136,7 +137,26 @@ contextBridge.exposeInMainWorld('electronAPI', {
   dbDeleteFinanceExpense: (expenseId) => ipcRenderer.invoke('db:deleteFinanceExpense', expenseId),
   dbUpdateFinanceExpense: (expenseId, payload) => ipcRenderer.invoke('db:updateFinanceExpense', expenseId, payload),
   dbGetFinanceRequestTransactions: (moduleKey, requestId) => ipcRenderer.invoke('db:getFinanceRequestTransactions', moduleKey, requestId),
+  dbGetEmployeeClosingReport: (payload) => ipcRenderer.invoke('db:getEmployeeClosingReport', payload),
   dbClearFinanceRequests: () => ipcRenderer.invoke('db:clearFinanceRequests'),
+  dbGetInventoryProducts: (search, branch) => ipcRenderer.invoke('db:getInventoryProducts', search, branch),
+  dbGetFifoCostForQuantity: (productId, qty, branch) => ipcRenderer.invoke('db:getFifoCostForQuantity', productId, qty, branch),
+  dbCreateInventoryProduct: (data) => ipcRenderer.invoke('db:createInventoryProduct', data),
+  dbUpdateInventoryProduct: (data) => ipcRenderer.invoke('db:updateInventoryProduct', data),
+  dbDeleteInventoryProduct: (data) => ipcRenderer.invoke('db:deleteInventoryProduct', data),
+  dbGetInventoryLots: (productId, branch) => ipcRenderer.invoke('db:getInventoryLots', productId, branch),
+  dbCreateInventoryLot: (data) => ipcRenderer.invoke('db:createInventoryLot', data),
+  dbUpdateInventoryLot: (data) => ipcRenderer.invoke('db:updateInventoryLot', data),
+  dbDeleteInventoryLot: (data) => ipcRenderer.invoke('db:deleteInventoryLot', data),
+  dbCreateInventorySalePending: (data) => ipcRenderer.invoke('db:createInventorySalePending', data),
+  dbApproveInventorySale: (saleId) => ipcRenderer.invoke('db:approveInventorySale', saleId),
+  dbRejectInventorySale: (saleId, reason) => ipcRenderer.invoke('db:rejectInventorySale', saleId, reason),
+  dbGetInventorySales: (status, branch, dateFrom, dateTo) => ipcRenderer.invoke('db:getInventorySales', status, branch, dateFrom, dateTo),
+  dbGetInventorySalesWithLines: (status, branch, dateFrom, dateTo) => ipcRenderer.invoke('db:getInventorySalesWithLines', status, branch, dateFrom, dateTo),
+  dbGetInventoryDayProductTotals: (dateStr, branch) => ipcRenderer.invoke('db:getInventoryDayProductTotals', dateStr, branch),
+  dbGetInventorySaleLines: (saleId) => ipcRenderer.invoke('db:getInventorySaleLines', saleId),
+  dbCreateInventoryDailyClosing: (data) => ipcRenderer.invoke('db:createInventoryDailyClosing', data),
+  dbGetInventoryDailyClosings: (branch) => ipcRenderer.invoke('db:getInventoryDailyClosings', branch),
   dbGetFacilitySearchRequests: (search, searchType, branch) => ipcRenderer.invoke('db:getFacilitySearchRequests', search, searchType, branch),
   dbGetFacilitySearchRequestById: (id) => ipcRenderer.invoke('db:getFacilitySearchRequestById', id),
   dbCreateFacilitySearchRequest: (data) => ipcRenderer.invoke('db:createFacilitySearchRequest', data),
@@ -149,6 +169,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   dbGetMarketingOrders: (search, branch) => ipcRenderer.invoke('db:getMarketingOrders', search, branch),
   dbCreateMarketingOrder: (data) => ipcRenderer.invoke('db:createMarketingOrder', data),
   dbUpdateMarketingOrder: (id, data) => ipcRenderer.invoke('db:updateMarketingOrder', id, data),
+  dbApproveMarketingCommissionPending: (requestId, amount, opts) =>
+    ipcRenderer.invoke('db:approveMarketingCommissionPending', requestId, amount, opts || {}),
 
   // Certificates
   dbGetCertificates: (search, branch) => ipcRenderer.invoke('db:getCertificates', search, branch),

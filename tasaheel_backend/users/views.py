@@ -1,3 +1,5 @@
+import json
+from datetime import datetime
 from rest_framework import status, generics
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -17,6 +19,59 @@ def _get_max_devices():
         return int(s.value or 0)
     except (SystemSetting.DoesNotExist, ValueError):
         return 0  # 0 = unlimited
+
+
+def _get_monthly_targets():
+    try:
+        s = SystemSetting.objects.filter(key='monthly_targets').first()
+        raw = (s.value or '').strip() if s else ''
+        if not raw:
+            return {}
+        obj = json.loads(raw)
+        return obj if isinstance(obj, dict) else {}
+    except Exception:
+        return {}
+
+
+def _parse_setting_date(val):
+    if val is None:
+        return None
+    s = str(val).strip()[:10]
+    if len(s) != 10:
+        return None
+    try:
+        return datetime.strptime(s, '%Y-%m-%d').date()
+    except ValueError:
+        return None
+
+
+def _sanitize_monthly_targets(payload):
+    allowed_keys = ['licenses_legal', 'orders', 'offers', 'efficiency']
+    out = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    ps = _parse_setting_date(payload.get('period_start'))
+    pe = _parse_setting_date(payload.get('period_end'))
+    if ps and pe and pe < ps:
+        ps, pe = pe, ps
+    out['period_start'] = ps.isoformat() if ps else ''
+    out['period_end'] = pe.isoformat() if pe else ''
+    for k in allowed_keys:
+        row = payload.get(k) if isinstance(payload.get(k), dict) else {}
+        try:
+            amount = float(row.get('target_amount') or 0)
+        except Exception:
+            amount = 0.0
+        try:
+            count = int(float(row.get('target_count') or 0))
+        except Exception:
+            count = 0
+        out[k] = {
+            'enabled': bool(row.get('enabled', False)),
+            'target_amount': max(0.0, round(amount, 2)),
+            'target_count': max(0, count),
+        }
+    return out
 
 
 class LoginView(TokenObtainPairView):
@@ -214,6 +269,7 @@ def update_manager_profile_view(request):
     password_confirm = request.data.get('password_confirm')
     branch = request.data.get('branch')
     max_devices = request.data.get('max_devices')
+    monthly_targets = request.data.get('monthly_targets')
     
     if not old_password:
         return Response({'error': 'كلمة المرور الحالية مطلوبة'}, status=status.HTTP_400_BAD_REQUEST)
@@ -248,6 +304,12 @@ def update_manager_profile_view(request):
         if n < 0:
             n = 0
         SystemSetting.objects.update_or_create(key='max_devices', defaults={'value': str(n)})
+    if monthly_targets is not None:
+        sanitized = _sanitize_monthly_targets(monthly_targets)
+        SystemSetting.objects.update_or_create(
+            key='monthly_targets',
+            defaults={'value': json.dumps(sanitized, ensure_ascii=False)}
+        )
     
     request.user.save()
     return Response({'success': True, 'user': UserSerializer(request.user).data})
@@ -260,7 +322,31 @@ def get_manager_settings_view(request):
     if not request.user.is_admin:
         return Response({'error': 'غير مصرح'}, status=status.HTTP_403_FORBIDDEN)
     max_devices = _get_max_devices()
-    return Response({'max_devices': max_devices})
+    return Response({'max_devices': max_devices, 'monthly_targets': _get_monthly_targets()})
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_monthly_targets_view(request):
+    if not request.user.is_admin:
+        return Response({'error': 'غير مصرح'}, status=status.HTTP_403_FORBIDDEN)
+    return Response({'monthly_targets': _get_monthly_targets()})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def update_monthly_targets_view(request):
+    if not request.user.is_admin:
+        return Response({'error': 'غير مصرح'}, status=status.HTTP_403_FORBIDDEN)
+    monthly_targets = request.data.get('monthly_targets')
+    if monthly_targets is None:
+        return Response({'error': 'monthly_targets مطلوبة'}, status=status.HTTP_400_BAD_REQUEST)
+    sanitized = _sanitize_monthly_targets(monthly_targets)
+    SystemSetting.objects.update_or_create(
+        key='monthly_targets',
+        defaults={'value': json.dumps(sanitized, ensure_ascii=False)}
+    )
+    return Response({'success': True, 'monthly_targets': sanitized})
 
 
 @api_view(['POST'])

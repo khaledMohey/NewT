@@ -321,6 +321,96 @@ class SyncEngine {
   }
 
   /** سحب بيانات أساسية من السيرفر وتطبيقها محلياً */
+  async pushInventorySync() {
+    if (!this.authToken || !this.db) return { success: false, error: 'لم يتم تسجيل الدخول' }
+    if (this.authToken === 'demo-offline') return { success: false, error: 'تسجيل دخول غير متصل' }
+    const pending = this.db.getInventoryPendingSync ? this.db.getInventoryPendingSync() : []
+    if (!pending.length) return { success: true, pushed: 0 }
+    const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${this.authToken}` }
+    let pushed = 0
+    let lastError = null
+    for (const row of pending) {
+      try {
+        const payload = row.payload ? JSON.parse(row.payload) : {}
+        if (row.tbl === 'inventory_products') {
+          const res = await axios.post(`${this.apiUrl}/api/core/inventory/products/create/`, payload, { headers, timeout: 30000 })
+          if (res.status === 201 || res.data?.success) {
+            this.db.removeFromSyncQueue(row.id)
+            pushed++
+          }
+        } else if (row.tbl === 'inventory_lots') {
+          const res = await axios.post(`${this.apiUrl}/api/core/inventory/lots/create/`, payload, { headers, timeout: 30000 })
+          if (res.status === 201 || res.data?.success) {
+            this.db.removeFromSyncQueue(row.id)
+            pushed++
+          }
+        } else if (row.tbl === 'inventory_lots_update') {
+          const res = await axios.post(`${this.apiUrl}/api/core/inventory/lots/update/`, payload, { headers, timeout: 30000 })
+          if (res.status === 200 || res.data?.success) {
+            this.db.removeFromSyncQueue(row.id)
+            pushed++
+          }
+        } else if (row.tbl === 'inventory_products_delete') {
+          const res = await axios.post(`${this.apiUrl}/api/core/inventory/products/delete/`, payload, { headers, timeout: 30000 })
+          if (res.status === 200 || res.data?.success) {
+            this.db.removeFromSyncQueue(row.id)
+            pushed++
+          }
+        } else if (row.tbl === 'inventory_lots_delete') {
+          const res = await axios.post(`${this.apiUrl}/api/core/inventory/lots/delete/`, payload, { headers, timeout: 30000 })
+          if (res.status === 200 || res.data?.success) {
+            this.db.removeFromSyncQueue(row.id)
+            pushed++
+          }
+        } else if (row.tbl === 'inventory_sales_pending') {
+          const body = {
+            id: payload.id,
+            lines: (payload.lines || []).map((ln) => ({
+              product_id: ln.product_id,
+              qty: ln.qty,
+              unit_sale_price: ln.unit_sale_price,
+            })),
+            payment_method: payload.payment_method || 'cash',
+            notes: payload.notes || '',
+            sale_date: payload.sale_date || '',
+            branch: payload.branch,
+          }
+          const res = await axios.post(`${this.apiUrl}/api/core/inventory/sales/pending/`, body, { headers, timeout: 30000 })
+          if (res.status === 201 || res.data?.success) {
+            this.db.removeFromSyncQueue(row.id)
+            pushed++
+          }
+        }
+      } catch (err) {
+        lastError = err?.response?.data?.error || err?.message || 'خطأ في مزامنة المخزن'
+        if (err?.response?.status === 400 && /موجود|duplicate|already/i.test(String(err?.response?.data?.error || ''))) {
+          this.db.removeFromSyncQueue(row.id)
+          pushed++
+        }
+      }
+    }
+    return { success: true, pushed, lastError: pushed < pending.length ? lastError : null }
+  }
+
+  async pullInventorySync() {
+    if (!this.authToken || !this.db || !this.db.applyFromServerInventoryFull) return { success: false, error: 'لم يتم تسجيل الدخول' }
+    try {
+      const res = await axios.get(`${this.apiUrl}/api/core/inventory/full-pull/`, {
+        params: { branch: '' },
+        headers: { Authorization: `Bearer ${this.authToken}` },
+        timeout: 120000,
+      })
+      if (res.data && typeof res.data === 'object') {
+        this.db.applyFromServerInventoryFull(res.data)
+      }
+      return { success: true, count: (res.data?.products || []).length }
+    } catch (error) {
+      let errMsg = error?.response?.data?.error || error?.message || 'فشل جلب بيانات المخزن'
+      if (error?.response?.status === 401) errMsg = 'انتهت الجلسة - سجّل الخروج ثم سجّل الدخول من الباكند'
+      return { success: false, error: errMsg }
+    }
+  }
+
   async pullCoreSync() {
     if (!this.authToken || !this.db) return { success: false, error: 'لم يتم تسجيل الدخول' }
     const BATCH = 5000
@@ -392,6 +482,8 @@ class SyncEngine {
     const treasuryPull = await this.pullTreasurySync()
     const corePush = await this.pushCoreSync()
     const corePull = await this.pullCoreSync()
+    const inventoryPush = await this.pushInventorySync()
+    const inventoryPull = await this.pullInventorySync()
 
     return {
       push: pushResult,
@@ -399,6 +491,7 @@ class SyncEngine {
       financeRequest: { push: financeRequestPush },
       treasury: { push: treasuryPush, pull: treasuryPull },
       core: { push: corePush, pull: corePull },
+      inventory: { push: inventoryPush, pull: inventoryPull },
     }
   }
 }

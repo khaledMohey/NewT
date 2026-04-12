@@ -1,9 +1,15 @@
-import { useState } from 'react'
+import { useState, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import LogoImg from '../components/LogoImg'
 import AutoCompleteInput from '../components/AutoCompleteInput'
 import BranchFilter from '../components/BranchFilter'
-import { getCustomers, getEstablishments, createManagerRegistrationPharmacy, syncFinanceRequestRecord } from '../api/dataApi'
+import {
+  getCustomers,
+  getEstablishments,
+  createManagerRegistrationPharmacy,
+  updateManagerRegistrationPharmacy,
+  syncFinanceRequestRecord,
+} from '../api/dataApi'
 import { useToast } from '../contexts/ToastContext'
 import ManagerRegistrationRequestsList, { notifyManagerRegistrationChanged } from '../components/ManagerRegistrationRequestsList'
 
@@ -14,6 +20,21 @@ const GOVERNORATE_OPTIONS = [
   'بني سويف', 'المنيا', 'أسيوط', 'سوهاج', 'قنا', 'الأقصر', 'أسوان',
 ]
 
+/** حالة التسجيل (اختياري) */
+const REGISTRATION_STATUS_OPTIONS = [
+  { value: '', label: '— لا يُحدَّد' },
+  { value: 'first_time', label: 'أول مرة يسجل' },
+  { value: 'registered_before', label: 'سجّل قبل كده' },
+]
+
+/** نوع التسجيل: دائم / موقت / فتح وغلق (خيار واحد) */
+const REGISTRATION_KIND_OPTIONS = [
+  { value: '', label: '— لا يُحدَّد' },
+  { value: 'permanent', label: 'دائم' },
+  { value: 'temporary', label: 'موقت' },
+  { value: 'open_close', label: 'فتح / غلق' },
+]
+
 const initialForm = {
   pharmacist_name: '',
   pharmacist_address: '',
@@ -21,7 +42,25 @@ const initialForm = {
   pharmacist_governorate: '',
   pharmacist_general_syndicate_number: '',
   pharmacist_professional_license_number: '',
-  manager_needed_date: '',
+  pharmacy_name: '',
+  establishment_id: '',
+  registration_status: '',
+  salary_requested: '',
+  available_register_date: '',
+  registration_kind: '',
+}
+
+function toDateInputValue(s) {
+  if (s == null || s === '') return ''
+  const str = String(s).replace(/\//g, '-').trim().slice(0, 10)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str
+  try {
+    const d = new Date(s)
+    if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10)
+  } catch {
+    /* ignore */
+  }
+  return ''
 }
 
 export default function ManagerRegistrationPharmacistForm() {
@@ -32,58 +71,123 @@ export default function ManagerRegistrationPharmacistForm() {
   const [establishmentSearch, setEstablishmentSearch] = useState('')
   const [errors, setErrors] = useState({})
   const [submitting, setSubmitting] = useState(false)
+  const [selectedListRequestId, setSelectedListRequestId] = useState(null)
 
   const inputClass =
     'w-full px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-emerald-500'
   const labelClass = 'block text-sm font-medium text-slate-700 mb-1.5'
+
+  const applyRowToForm = useCallback((rec, fd) => {
+    setSelectedListRequestId(rec?.id || null)
+    const dateVal = toDateInputValue(fd.available_register_date ?? rec?.manager_needed_date ?? fd.manager_needed_date)
+    setForm({
+      pharmacist_name: (fd.pharmacist_name || '').trim(),
+      pharmacist_address: (fd.pharmacist_address || '').trim(),
+      pharmacist_phone: (fd.pharmacist_phone || '').trim(),
+      pharmacist_governorate: (fd.pharmacist_governorate || '').trim(),
+      pharmacist_general_syndicate_number:
+        fd.pharmacist_general_syndicate_number != null
+          ? String(fd.pharmacist_general_syndicate_number).replace(/\D/g, '')
+          : '',
+      pharmacist_professional_license_number:
+        fd.pharmacist_professional_license_number != null
+          ? String(fd.pharmacist_professional_license_number).replace(/\D/g, '')
+          : '',
+      pharmacy_name: (fd.pharmacy_name || '').trim(),
+      establishment_id: (fd.establishment_id || '').trim(),
+      registration_status: (fd.registration_status || '').trim(),
+      salary_requested: fd.salary_requested != null && fd.salary_requested !== '' ? String(fd.salary_requested) : '',
+      available_register_date: dateVal,
+      registration_kind: (fd.registration_kind || '').trim(),
+    })
+    setEstablishmentSearch('')
+    setErrors({})
+  }, [])
 
   const setField = (name, value) => {
     setForm((prev) => ({ ...prev, [name]: value }))
     if (errors[name]) setErrors((e) => ({ ...e, [name]: null }))
   }
 
+  const handlePharmacyEstablishmentSelect = (item) => {
+    setField('pharmacy_name', item?.establishment_name ?? '')
+    setField('establishment_id', item?.id != null ? String(item.id) : '')
+  }
+
   const validate = () => {
     const e = {}
     if (!(form.pharmacist_name || '').trim()) e.pharmacist_name = 'مطلوب'
-    if (!(form.pharmacist_address || '').trim()) e.pharmacist_address = 'مطلوب'
     if (!(form.pharmacist_phone || '').trim()) e.pharmacist_phone = 'مطلوب'
     const generalNo = String(form.pharmacist_general_syndicate_number || '').trim()
-    if (!generalNo) e.pharmacist_general_syndicate_number = 'مطلوب'
-    else if (!/^\d+$/.test(generalNo)) e.pharmacist_general_syndicate_number = 'أرقام فقط'
+    if (generalNo && !/^\d+$/.test(generalNo)) e.pharmacist_general_syndicate_number = 'أرقام فقط'
     const professionalNo = String(form.pharmacist_professional_license_number || '').trim()
-    if (!professionalNo) e.pharmacist_professional_license_number = 'مطلوب'
-    else if (!/^\d+$/.test(professionalNo)) e.pharmacist_professional_license_number = 'أرقام فقط'
-    if (!(form.manager_needed_date || '').trim()) e.manager_needed_date = 'مطلوب'
+    if (professionalNo && !/^\d+$/.test(professionalNo)) e.pharmacist_professional_license_number = 'أرقام فقط'
+    const sal = String(form.salary_requested || '').trim()
+    if (sal && (Number.isNaN(Number(sal)) || Number(sal) < 0)) e.salary_requested = 'أدخل رقماً صحيحاً'
     setErrors(e)
     return Object.keys(e).length === 0
+  }
+
+  const startNewRequest = () => {
+    setForm(initialForm)
+    setSelectedListRequestId(null)
+    setEstablishmentSearch('')
+    setErrors({})
   }
 
   const handleSubmit = async (e) => {
     e.preventDefault()
     if (!validate()) return
     setSubmitting(true)
+    const availableDate = (form.available_register_date || '').trim()
+    const salaryStr = String(form.salary_requested || '').trim()
+    const payload = {
+      form_data: {
+        registration_type: 'pharmacist',
+        pharmacist_name: form.pharmacist_name.trim(),
+        pharmacist_address: (form.pharmacist_address || '').trim(),
+        pharmacist_phone: form.pharmacist_phone.trim(),
+        pharmacist_governorate: (form.pharmacist_governorate || '').trim(),
+        pharmacist_general_syndicate_number: (form.pharmacist_general_syndicate_number || '').trim(),
+        pharmacist_professional_license_number: (form.pharmacist_professional_license_number || '').trim(),
+        pharmacy_name: (form.pharmacy_name || '').trim(),
+        establishment_id: (form.establishment_id || '').trim() || undefined,
+        registration_status: (form.registration_status || '').trim(),
+        salary_requested: salaryStr,
+        available_register_date: availableDate,
+        registration_kind: (form.registration_kind || '').trim(),
+        manager_needed_date: availableDate,
+      },
+      manager_needed_date: availableDate || null,
+    }
+    const editingId = selectedListRequestId
     try {
-      const managerNeededDate = form.manager_needed_date.trim()
-      const payload = {
-        form_data: {
-          registration_type: 'pharmacist',
-          pharmacist_name: form.pharmacist_name.trim(),
-          pharmacist_address: form.pharmacist_address.trim(),
-          pharmacist_phone: form.pharmacist_phone.trim(),
-          pharmacist_governorate: (form.pharmacist_governorate || '').trim(),
-          pharmacist_general_syndicate_number: form.pharmacist_general_syndicate_number.trim(),
-          pharmacist_professional_license_number: form.pharmacist_professional_license_number.trim(),
-          manager_needed_date: managerNeededDate,
-        },
-        manager_needed_date: managerNeededDate,
+      let requestId = null
+      if (editingId) {
+        const res = await updateManagerRegistrationPharmacy(editingId, payload)
+        if (res?.success === false) {
+          showToast(res?.error || 'فشل حفظ التعديلات', 'error')
+          return
+        }
+        requestId = editingId
+        showToast('تم حفظ التعديلات بنجاح.', 'success')
+      } else {
+        const res = await createManagerRegistrationPharmacy(payload)
+        if (res?.success === false) {
+          showToast(res?.error || 'فشل التسجيل', 'error')
+          return
+        }
+        requestId = res?.id || res?.request_id || res?.uuid || res?.data?.id || null
+        showToast('تم تسجيل بيانات المدير بنجاح', 'success')
+        setForm(initialForm)
+        setSelectedListRequestId(null)
+        setEstablishmentSearch('')
       }
-      const res = await createManagerRegistrationPharmacy(payload)
-      const requestId = res?.id || res?.request_id || res?.uuid || res?.data?.id || null
       if (requestId) {
         await syncFinanceRequestRecord({
           moduleKey: 'manager_registration_pharmacy',
           requestId,
-          title: 'تسجيل صيدلي',
+          title: 'تسجيل مدير — مدير',
           payload: {
             price: 0,
             paid_amount: 0,
@@ -91,9 +195,7 @@ export default function ManagerRegistrationPharmacistForm() {
           },
         })
       }
-      showToast('تم تسجيل بيانات الصيدلي بنجاح', 'success')
       notifyManagerRegistrationChanged()
-      setForm(initialForm)
       setErrors({})
     } catch (err) {
       showToast(err?.response?.data?.error || err?.message || 'حدث خطأ', 'error')
@@ -125,7 +227,14 @@ export default function ManagerRegistrationPharmacistForm() {
             <LogoImg className="h-12 w-auto object-contain shrink-0" alt="تساهيل" />
             <div className="flex-1 text-right">
               <h1 className="text-xl font-bold text-white">تسجيل مدير — الصيادلة</h1>
-              <p className="text-slate-400 text-sm">الحقول ذات العلامة (*) إلزامية</p>
+              <p className="text-slate-400 text-sm">
+                إلزامي: اسم المدير ورقم الهاتف — باقي الحقول اختيارية
+                {selectedListRequestId ? (
+                  <span className="block text-amber-200/95 mt-1">
+                    وضع التعديل: يُحفظ على نفس الطلب. «طلب جديد» يفرّغ النموذج لتسجيل طلب آخر.
+                  </span>
+                ) : null}
+              </p>
             </div>
             <BranchFilter value={branchFilter} onChange={setBranchFilter} inline />
           </div>
@@ -142,7 +251,7 @@ export default function ManagerRegistrationPharmacistForm() {
           <div className="space-y-5">
             <div>
               <label className={labelClass}>
-                الاسم <span className="text-red-500">*</span>
+                اسم المدير <span className="text-red-500">*</span>
               </label>
               <AutoCompleteInput
                 value={form.pharmacist_name}
@@ -163,17 +272,32 @@ export default function ManagerRegistrationPharmacistForm() {
             </div>
 
             <div>
-              <label className={labelClass}>
-                العنوان <span className="text-red-500">*</span>
-              </label>
+              <label className={labelClass}>اسم الصيدلية</label>
+              <AutoCompleteInput
+                value={form.pharmacy_name}
+                onChange={(val) => {
+                  setField('pharmacy_name', val)
+                  if (!val) setField('establishment_id', '')
+                }}
+                onSearch={(q) => getEstablishments(q, true, branchFilter, { limit: 400 })}
+                onSelect={handlePharmacyEstablishmentSelect}
+                displayField="establishment_name"
+                subField="address"
+                placeholder="ابحث من قائمة المنشآت أو اكتب اسماً (اختياري)"
+                className={inputClass}
+                debounceMs={180}
+              />
+            </div>
+
+            <div>
+              <label className={labelClass}>العنوان <span className="text-slate-400 text-xs">(اختياري)</span></label>
               <input
                 type="text"
                 value={form.pharmacist_address}
                 onChange={(e) => setField('pharmacist_address', e.target.value)}
-                className={`${inputClass} ${errors.pharmacist_address ? 'border-red-400 ring-red-200' : ''}`}
+                className={inputClass}
                 placeholder="العنوان"
               />
-              {errors.pharmacist_address && <p className="text-red-500 text-xs mt-1">{errors.pharmacist_address}</p>}
             </div>
 
             <div>
@@ -182,8 +306,8 @@ export default function ManagerRegistrationPharmacistForm() {
                 value={establishmentSearch}
                 onChange={setEstablishmentSearch}
                 onSearch={(q) => getEstablishments(q, true, branchFilter, { limit: 400 })}
-                onSelect={(e) => {
-                  setField('pharmacist_address', e?.address || '')
+                onSelect={(est) => {
+                  setField('pharmacist_address', est?.address || '')
                   setEstablishmentSearch('')
                 }}
                 displayField="establishment_name"
@@ -227,7 +351,7 @@ export default function ManagerRegistrationPharmacistForm() {
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
               <div>
                 <label className={labelClass}>
-                  رقم قيد النقابة العامة <span className="text-red-500">*</span>
+                  رقم قيد النقابة العامة <span className="text-slate-400 text-xs">(اختياري)</span>
                 </label>
                 <input
                   type="text"
@@ -243,7 +367,7 @@ export default function ManagerRegistrationPharmacistForm() {
               </div>
               <div>
                 <label className={labelClass}>
-                  رقم ترخيص مزاولة المهنة <span className="text-red-500">*</span>
+                  رقم ترخيص مزاولة المهنة <span className="text-slate-400 text-xs">(اختياري)</span>
                 </label>
                 <input
                   type="text"
@@ -262,31 +386,80 @@ export default function ManagerRegistrationPharmacistForm() {
             </div>
 
             <div>
-              <label className={labelClass}>
-                التاريخ الذي يُحتاج فيه المدير <span className="text-red-500">*</span>
-              </label>
-              <input
-                type="date"
-                value={form.manager_needed_date}
-                onChange={(e) => setField('manager_needed_date', e.target.value)}
-                className={`${inputClass} ${errors.manager_needed_date ? 'border-red-400 ring-red-200' : ''}`}
-              />
-              <p className="text-slate-500 text-xs mt-1">
-                يظهر التنبيه من تاريخ التسجيل حتى نهاية هذا اليوم (يمكن حذف التنبيه من قسم التنبيهات)
-              </p>
-              {errors.manager_needed_date && (
-                <p className="text-red-500 text-xs mt-1">{errors.manager_needed_date}</p>
-              )}
+              <label className={labelClass}>حالة التسجيل <span className="text-slate-400 text-xs">(اختياري)</span></label>
+              <select
+                value={form.registration_status}
+                onChange={(e) => setField('registration_status', e.target.value)}
+                className={inputClass}
+              >
+                {REGISTRATION_STATUS_OPTIONS.map((o) => (
+                  <option key={o.value || 'empty'} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+              <div>
+                <label className={labelClass}>الراتب المطلوب <span className="text-slate-400 text-xs">(اختياري)</span></label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={form.salary_requested}
+                  onChange={(e) => setField('salary_requested', e.target.value)}
+                  className={`${inputClass} ${errors.salary_requested ? 'border-red-400 ring-red-200' : ''}`}
+                  placeholder="0"
+                />
+                {errors.salary_requested && <p className="text-red-500 text-xs mt-1">{errors.salary_requested}</p>}
+              </div>
+              <div>
+                <label className={labelClass}>متاح التسجيل إمتى <span className="text-slate-400 text-xs">(اختياري)</span></label>
+                <input
+                  type="date"
+                  value={form.available_register_date}
+                  onChange={(e) => setField('available_register_date', e.target.value)}
+                  className={inputClass}
+                />
+                <p className="text-slate-500 text-xs mt-1">
+                  إن وُجد تاريخ، يظهر التنبيه من تاريخ التسجيل حتى نهاية هذا اليوم
+                </p>
+              </div>
+            </div>
+
+            <div>
+              <label className={labelClass}>نوع التسجيل <span className="text-slate-400 text-xs">(اختياري)</span></label>
+              <select
+                value={form.registration_kind}
+                onChange={(e) => setField('registration_kind', e.target.value)}
+                className={inputClass}
+              >
+                {REGISTRATION_KIND_OPTIONS.map((o) => (
+                  <option key={o.value || 'empty'} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
 
           <div className="mt-8 flex flex-wrap gap-3 justify-start">
+            {selectedListRequestId ? (
+              <button
+                type="button"
+                onClick={startNewRequest}
+                className="px-8 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-medium border border-slate-200 transition-colors"
+              >
+                طلب جديد
+              </button>
+            ) : null}
             <button
               type="submit"
               disabled={submitting}
               className="px-8 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold shadow-md shadow-emerald-600/25 disabled:opacity-60 transition-colors"
             >
-              {submitting ? 'جاري التسجيل...' : 'تسجيل'}
+              {submitting ? 'جاري الحفظ...' : selectedListRequestId ? 'حفظ التعديلات' : 'تسجيل'}
             </button>
             <button
               type="button"
@@ -298,7 +471,13 @@ export default function ManagerRegistrationPharmacistForm() {
           </div>
         </form>
 
-        <ManagerRegistrationRequestsList branchFilter={branchFilter} variant="light" />
+        <ManagerRegistrationRequestsList
+          branchFilter={branchFilter}
+          variant="light"
+          listMode="pharmacist_only"
+          onRowSelect={applyRowToForm}
+          selectedRequestId={selectedListRequestId}
+        />
       </main>
     </div>
   )

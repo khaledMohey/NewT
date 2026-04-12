@@ -1,8 +1,9 @@
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import i18n from '../i18n'
+import { CUSTOM_AR_TO_EN, CUSTOM_AR_WORD_TO_EN } from '../i18n/customDictionary'
 
 const STORAGE_KEY = 'app_language'
-const AR_TO_EN_MAP = {
+const AR_TO_EN_MAP_INLINE = {
   'المنشآت': 'Establishments',
   'العملاء': 'Customers',
   'التراخيص والاستشارات القانونية': 'Licenses & Legal Consultations',
@@ -163,7 +164,9 @@ const AR_TO_EN_MAP = {
   'المعاينة الثانية': 'Second Inspection',
 }
 
-const AR_WORD_TO_EN_MAP = {
+const AR_TO_EN_MAP = { ...AR_TO_EN_MAP_INLINE, ...CUSTOM_AR_TO_EN }
+
+const AR_WORD_TO_EN_MAP_INLINE = {
   'اسم': 'Name',
   'الاسم': 'Name',
   'عنوان': 'Address',
@@ -341,7 +344,6 @@ const AR_WORD_TO_EN_MAP = {
   'حسابات': 'Accounts',
   'عملاء': 'Clients',
   'نقل': 'Transfer',
-  'ملكية': 'Ownership',
   'هندسي': 'Engineering',
   'تجديد': 'Renewal',
   'مدة': 'Period',
@@ -368,23 +370,44 @@ const AR_WORD_TO_EN_MAP = {
   'الثانية': 'Second',
 }
 
+const AR_WORD_TO_EN_MAP = { ...AR_WORD_TO_EN_MAP_INLINE, ...CUSTOM_AR_WORD_TO_EN }
+
+/** يصلح «الOwner» / «الManager» وغيرها دون ترك «ال» عربية مع كلمة إنجليزية. */
+const fixAlPlusEnglishWord = (s) =>
+  s.replace(/ال([A-Za-z][A-Za-z]*)/g, (_, w) => {
+    const lower = w.toLowerCase()
+    const known = {
+      owner: 'the owner',
+      manager: 'the manager',
+      status: 'Status',
+      date: 'Date',
+      from: 'From',
+      license: 'License',
+      administration: 'Administration',
+      form: 'form',
+    }
+    if (known[lower] !== undefined) return known[lower]
+    return 'the ' + w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()
+  })
+
 const LanguageContext = createContext(null)
 
 const translateText = (text) => {
   const trimmed = text.trim()
   if (!trimmed) return text
   if (AR_TO_EN_MAP[trimmed]) {
-    return text.replace(trimmed, AR_TO_EN_MAP[trimmed])
+    return fixAlPlusEnglishWord(text.replace(trimmed, AR_TO_EN_MAP[trimmed]))
   }
   let translated = text
   Object.entries(AR_TO_EN_MAP).forEach(([ar, en]) => {
     if (translated.includes(ar)) translated = translated.split(ar).join(en)
   })
+  translated = fixAlPlusEnglishWord(translated)
   translated = translated
     .split(/(\s+|[(){}[\]/\\|,:;.\-+_]+)/)
     .map((token) => AR_WORD_TO_EN_MAP[token] || token)
     .join('')
-  return translated
+  return fixAlPlusEnglishWord(translated)
 }
 export const fallbackTranslateText = translateText
 

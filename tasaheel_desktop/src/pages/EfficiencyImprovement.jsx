@@ -1,5 +1,6 @@
 import LogoImg from '../components/LogoImg'
 import { triggerPrint } from '../utils/print'
+import MonthlyTargetProgress from '../components/MonthlyTargetProgress'
 
 export default function EfficiencyImprovement() {
   const handlePrintCurrentView = () => {
@@ -30,6 +31,7 @@ export default function EfficiencyImprovement() {
         </div>
       </div>
       <div className="max-w-7xl mx-auto px-6 py-6">
+        <MonthlyTargetProgress sectionKey="efficiency" />
         <div className="print-hide mb-4 flex justify-end">
           <button
             type="button"

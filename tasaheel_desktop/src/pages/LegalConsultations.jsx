@@ -4,6 +4,13 @@ import AutoCompleteInput from '../components/AutoCompleteInput'
 import BranchFilter from '../components/BranchFilter'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
 import { triggerPrint } from '../utils/print'
+import {
+  migrateLegacyNotes,
+  mergeDraftIntoStoredNotes,
+  removeNoteFromObject,
+  getNoteAuthorFromWindow,
+} from '../utils/timestampedNotes'
+import TimestampedNotesBlock from '../components/TimestampedNotesBlock'
 
 const generateUUID = () => {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
@@ -114,15 +121,22 @@ const initialClientData = {
   national_id: '',
   client_phone: '',
   service_price: '',
+  service_expenses: '',
   amount_paid: '',
   order_status: '',
   client_role: '',
   proposed_end_date: getDefaultProposedDate(),
   tasaheel: false,
   notes: '',
+  notes_log: [],
 }
 
 const getDefaultDate = () => new Date().toISOString().split('T')[0]
+const toMoneyNumber = (v) => {
+  const n = Number(v)
+  return Number.isFinite(n) ? n : 0
+}
+const calcNetAmount = (servicePrice, serviceExpenses) => Math.max(0, toMoneyNumber(servicePrice) - Math.max(0, toMoneyNumber(serviceExpenses)))
 
 const initialMinutesEstablishmentData = {
   establishment_name: '',
@@ -191,6 +205,7 @@ const initialCompanyFormationData = {
   partners_count: '',
   company_address: '',
   service_price: '',
+  service_expenses: '',
   amount_paid: '',
   fulfillment_partner_ids: false,
   fulfillment_partner_ids_images: [],
@@ -217,6 +232,7 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
   const [fetchingRecords, setFetchingRecords] = useState(false)
   const [hasSearched, setHasSearched] = useState(false)
   const [clientData, setClientData] = useState(initialClientData)
+  const [clientNotesDraft, setClientNotesDraft] = useState('')
   const [minutesEstablishmentData, setMinutesEstablishmentData] = useState(initialMinutesEstablishmentData)
   const [legalEstablishmentData, setLegalEstablishmentData] = useState(initialLegalEstablishmentData)
   const [syndicateShopData, setSyndicateShopData] = useState(initialSyndicateShopData)
@@ -302,6 +318,7 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
   const clearForm = () => {
     setSelectedRecord(null)
     setSelectedOption(null)
+    setClientNotesDraft('')
     setClientData(initialClientData)
     setMinutesEstablishmentData(initialMinutesEstablishmentData)
     setLegalEstablishmentData(initialLegalEstablishmentData)
@@ -344,7 +361,14 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
         const opt = OPTIONS.find(o => o.id === selectedRecord.consultation_type)
         if (opt) setSelectedOption(opt)
       }
-      setClientData({ ...initialClientData, ...(selectedRecord.client_data || {}) })
+      const mergedClient = migrateLegacyNotes(
+        { ...initialClientData, ...(selectedRecord.client_data || {}) },
+        'notes',
+        'notes_log',
+        selectedRecord.updated_at || selectedRecord.created_at
+      )
+      setClientData(mergedClient)
+      setClientNotesDraft('')
       if (selectedRecord.form_data) {
         const fd = selectedRecord.form_data
         if (fd.syndicateShopData) setSyndicateShopData({ ...initialSyndicateShopData, ...fd.syndicateShopData })
@@ -355,11 +379,18 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
           setClientData((p) => ({ ...p, client_name: fd.companyFormationData.name || p.client_name, client_phone: fd.companyFormationData.phone || p.client_phone }))
         }
       }
+      dataApi.getFinanceRequestDetails('legal_consultation', selectedRecord.id).then((fd) => {
+        if (!fd) return
+        const paid = fd.paid_amount ?? ''
+        setClientData((prev) => ({ ...prev, amount_paid: paid }))
+        setCompanyFormationData((prev) => ({ ...prev, amount_paid: paid }))
+      }).catch(() => {})
     }
   }, [selectedRecord])
 
   useEffect(() => {
     if (selectedOption && !selectedRecord) {
+      setClientNotesDraft('')
       setClientData(initialClientData)
       if (selectedOption.id === 'minutes-violations') setMinutesEstablishmentData(initialMinutesEstablishmentData)
       if (selectedOption.id === 'legal-consultations-form') setLegalEstablishmentData(initialLegalEstablishmentData)
@@ -379,15 +410,77 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
     }))
   }
 
+  const handleClientNoteRemove = async (id) => {
+    const next = removeNoteFromObject(clientData, 'notes', 'notes_log', id)
+    setClientData(next)
+    if (!selectedRecord?.id) return
+    setLoading(true)
+    setError('')
+    setSuccess('')
+    try {
+      const clientPayload = selectedOption?.id === 'company-formation'
+        ? { ...next, client_name: companyFormationData.name, client_phone: companyFormationData.phone }
+        : next
+      const payload = {
+        id: selectedRecord.id,
+        consultation_type: selectedOption?.id || '',
+        client_data: clientPayload,
+        establishment_data: {},
+        form_data: selectedOption?.id === 'company-formation'
+          ? { companyFormationData }
+          : { syndicateShopData, legalEstablishmentData, minutesEstablishmentData },
+        price: toMoneyNumber(selectedOption?.id === 'company-formation' ? (companyFormationData.service_price || 0) : (next.service_price || 0)),
+        service_expenses: Math.max(0, toMoneyNumber(selectedOption?.id === 'company-formation' ? (companyFormationData.service_expenses || 0) : (next.service_expenses || 0))),
+        net_amount: calcNetAmount(
+          selectedOption?.id === 'company-formation' ? (companyFormationData.service_price || 0) : (next.service_price || 0),
+          selectedOption?.id === 'company-formation' ? (companyFormationData.service_expenses || 0) : (next.service_expenses || 0),
+        ),
+        paid_amount: Number(selectedOption?.id === 'company-formation' ? (companyFormationData.amount_paid || 0) : (next.amount_paid || 0)),
+      }
+      const consultationLabel = (() => {
+        const optId = selectedOption?.id || payload.consultation_type
+        if (optId === 'minutes-violations') return 'محاضر ومخالفات'
+        if (optId === 'legal-consultations-form') return 'استشارات قانونية'
+        if (optId === 'syndicate-problems') return 'مشاكل نقابة'
+        if (optId === 'company-formation') return 'تأسيس شركات'
+        return 'استشارات قانونية'
+      })()
+      const financeTitle = `استشارات قانونية - ${consultationLabel}`
+      const res = await dataApi.updateLegalConsultation(selectedRecord.id, payload)
+      if (res?.success) {
+        await dataApi.syncFinanceRequestRecord({
+          moduleKey: 'legal_consultation',
+          requestId: selectedRecord.id,
+          title: financeTitle,
+          payload: {
+            price: payload.net_amount,
+            paid_amount: payload.paid_amount,
+            client_data: { client_name: clientPayload.client_name },
+          },
+        })
+        setSuccess('تم حذف الملاحظة')
+        fetchSavedRecords(recordsSearch)
+      } else {
+        setError(res?.error || 'فشل حفظ حذف الملاحظة')
+      }
+    } catch (err) {
+      setError(err?.message || 'فشل حفظ حذف الملاحظة')
+    } finally {
+      setLoading(false)
+    }
+  }
+
   const handleRegister = async (e) => {
     e.preventDefault()
     setError('')
     setSuccess('')
     setLoading(true)
     try {
+      const author = getNoteAuthorFromWindow()
+      const workingClient = mergeDraftIntoStoredNotes(clientData, 'notes', 'notes_log', clientNotesDraft, { by: author })
       const clientPayload = selectedOption?.id === 'company-formation'
-        ? { ...clientData, client_name: companyFormationData.name, client_phone: companyFormationData.phone }
-        : clientData
+        ? { ...workingClient, client_name: companyFormationData.name, client_phone: companyFormationData.phone }
+        : workingClient
 
       // --- تسجيل العميل تلقائياً في قوائم العملاء (استشارات قانونية) ---
       await ensureCustomerExists({
@@ -449,8 +542,13 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
         form_data: selectedOption?.id === 'company-formation'
           ? { companyFormationData }
           : { syndicateShopData, legalEstablishmentData, minutesEstablishmentData },
-        price: Number(selectedOption?.id === 'company-formation' ? (companyFormationData.service_price || 0) : (clientData.service_price || 0)),
-        paid_amount: Number(selectedOption?.id === 'company-formation' ? (companyFormationData.amount_paid || 0) : (clientData.amount_paid || 0)),
+        price: toMoneyNumber(selectedOption?.id === 'company-formation' ? (companyFormationData.service_price || 0) : (workingClient.service_price || 0)),
+        service_expenses: Math.max(0, toMoneyNumber(selectedOption?.id === 'company-formation' ? (companyFormationData.service_expenses || 0) : (workingClient.service_expenses || 0))),
+        net_amount: calcNetAmount(
+          selectedOption?.id === 'company-formation' ? (companyFormationData.service_price || 0) : (workingClient.service_price || 0),
+          selectedOption?.id === 'company-formation' ? (companyFormationData.service_expenses || 0) : (workingClient.service_expenses || 0),
+        ),
+        paid_amount: Number(selectedOption?.id === 'company-formation' ? (companyFormationData.amount_paid || 0) : (workingClient.amount_paid || 0)),
       }
       const consultationLabel = (() => {
         const id = selectedOption?.id || payload.consultation_type
@@ -464,14 +562,36 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
       if (selectedRecord?.id) {
         const res = await dataApi.updateLegalConsultation(selectedRecord.id, payload)
         if (res?.success) {
-          await dataApi.syncFinanceRequestRecord({ moduleKey: 'legal_consultation', requestId: selectedRecord.id, title: financeTitle, payload })
+          setClientNotesDraft('')
+          setClientData(workingClient)
+          await dataApi.syncFinanceRequestRecord({
+            moduleKey: 'legal_consultation',
+            requestId: selectedRecord.id,
+            title: financeTitle,
+            payload: {
+              price: payload.net_amount,
+              paid_amount: payload.paid_amount,
+              client_data: { client_name: clientPayload.client_name },
+            },
+          })
           setSuccess('تم تحديث البيانات بنجاح')
           fetchSavedRecords(recordsSearch)
         } else { setError(res?.error || 'فشل في التحديث') }
       } else {
         const res = await dataApi.createLegalConsultation(payload)
         if (res?.success) {
-          await dataApi.syncFinanceRequestRecord({ moduleKey: 'legal_consultation', requestId: res.id, title: financeTitle, payload })
+          setClientNotesDraft('')
+          setClientData(workingClient)
+          await dataApi.syncFinanceRequestRecord({
+            moduleKey: 'legal_consultation',
+            requestId: res.id,
+            title: financeTitle,
+            payload: {
+              price: payload.net_amount,
+              paid_amount: payload.paid_amount,
+              client_data: { client_name: clientPayload.client_name },
+            },
+          })
           setSuccess('تم الحفظ بنجاح')
           setSelectedRecord({ id: res.id })
           fetchSavedRecords(recordsSearch)
@@ -562,6 +682,14 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
             <div>
               <label className="block text-sm font-medium text-slate-400 mb-1">سعر الخدمة</label>
               <input name="service_price" type="number" value={companyFormationData.service_price} onChange={handleCompanyFormationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-slate-400 mb-1">مصاريف الخدمة</label>
+              <input name="service_expenses" type="number" value={companyFormationData.service_expenses} onChange={handleCompanyFormationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-cyan-300 mb-1">الصافي (سعر الطلب)</label>
+              <input type="number" value={calcNetAmount(companyFormationData.service_price, companyFormationData.service_expenses)} readOnly className="w-full px-4 py-2 rounded-xl bg-slate-800/70 border border-cyan-700/40 text-cyan-200" />
             </div>
             <div>
               <label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label>
@@ -692,13 +820,22 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
             <div><label className="block text-sm font-medium text-slate-400 mb-1">الرقم القومي</label><input name="national_id" value={clientData.national_id} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
             <div><label className="block text-sm font-medium text-slate-400 mb-1">تليفون العميل<span className="text-red-500 text-xs mr-0.5">*</span></label><input name="client_phone" value={clientData.client_phone} onChange={handleClientChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
             <div><label className="block text-sm font-medium text-slate-400 mb-1">سعر الخدمة</label><input name="service_price" type="number" step="1" value={clientData.service_price} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="." /></div>
+            <div><label className="block text-sm font-medium text-slate-400 mb-1">مصاريف الخدمة</label><input name="service_expenses" type="number" step="1" value={clientData.service_expenses} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="." /></div>
+            <div><label className="block text-sm font-medium text-cyan-300 mb-1">الصافي (سعر الطلب)</label><input type="number" step="1" value={calcNetAmount(clientData.service_price, clientData.service_expenses)} readOnly className="w-full px-4 py-2 rounded-xl bg-slate-800/70 border border-cyan-700/40 text-cyan-200" /></div>
             <div><label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label><input name="amount_paid" type="number" step="1" value={clientData.amount_paid} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="." /></div>
             <div><label className="block text-sm font-medium text-slate-400 mb-1">حالة الطلب</label><input name="order_status" value={clientData.order_status} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
             <div><label className="block text-sm font-medium text-slate-400 mb-1">صفة العميل</label><input name="client_role" value={clientData.client_role} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
             <div><label className="block text-sm font-medium text-slate-400 mb-1">الموعد المقترح لتنفيذ الخدمة</label><input name="proposed_end_date" type="date" value={clientData.proposed_end_date || ''} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
             <div className="flex items-center gap-2"><input name="tasaheel" type="checkbox" checked={clientData.tasaheel} onChange={handleClientChange} className="rounded" /><label className="text-sm text-slate-400">تساهيل</label></div>
           </div>
-          <div><label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label><textarea name="notes" value={clientData.notes} onChange={handleClientChange} rows={2} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
+          <TimestampedNotesBlock
+            label="ملاحظات"
+            entries={clientData.notes_log}
+            draftValue={clientNotesDraft}
+            onDraftChange={setClientNotesDraft}
+            onRemoveNote={handleClientNoteRemove}
+            disabled={loading}
+          />
         </div>
 
         <div className="space-y-4 border-t border-slate-600/50 pt-6">
@@ -793,13 +930,22 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
             <div><label className="block text-sm font-medium text-slate-400 mb-1">الرقم القومي</label><input name="national_id" value={clientData.national_id} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
             <div><label className="block text-sm font-medium text-slate-400 mb-1">تليفون العميل<span className="text-red-500 text-xs mr-0.5">*</span></label><input name="client_phone" value={clientData.client_phone} onChange={handleClientChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
             <div><label className="block text-sm font-medium text-slate-400 mb-1">سعر الخدمة</label><input name="service_price" type="number" step="1" value={clientData.service_price} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="." /></div>
+            <div><label className="block text-sm font-medium text-slate-400 mb-1">مصاريف الخدمة</label><input name="service_expenses" type="number" step="1" value={clientData.service_expenses} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="." /></div>
+            <div><label className="block text-sm font-medium text-cyan-300 mb-1">الصافي (سعر الطلب)</label><input type="number" step="1" value={calcNetAmount(clientData.service_price, clientData.service_expenses)} readOnly className="w-full px-4 py-2 rounded-xl bg-slate-800/70 border border-cyan-700/40 text-cyan-200" /></div>
             <div><label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label><input name="amount_paid" type="number" step="1" value={clientData.amount_paid} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="." /></div>
             <div><label className="block text-sm font-medium text-slate-400 mb-1">حالة الطلب</label><input name="order_status" value={clientData.order_status} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
             <div><label className="block text-sm font-medium text-slate-400 mb-1">صفة العميل</label><input name="client_role" value={clientData.client_role} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
             <div><label className="block text-sm font-medium text-slate-400 mb-1">الموعد المقترح لتنفيذ الخدمة</label><input name="proposed_end_date" type="date" value={clientData.proposed_end_date || ''} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
             <div className="flex items-center gap-2"><input name="tasaheel" type="checkbox" checked={clientData.tasaheel} onChange={handleClientChange} className="rounded" /><label className="text-sm text-slate-400">تساهيل</label></div>
           </div>
-          <div><label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label><textarea name="notes" value={clientData.notes} onChange={handleClientChange} rows={3} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
+          <TimestampedNotesBlock
+            label="ملاحظات"
+            entries={clientData.notes_log}
+            draftValue={clientNotesDraft}
+            onDraftChange={setClientNotesDraft}
+            onRemoveNote={handleClientNoteRemove}
+            disabled={loading}
+          />
         </div>
 
         <div className="space-y-4 border-t border-slate-600/50 pt-6">
@@ -867,13 +1013,22 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
             <div><label className="block text-sm font-medium text-slate-400 mb-1">الرقم القومي</label><input name="national_id" value={clientData.national_id} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
             <div><label className="block text-sm font-medium text-slate-400 mb-1">تليفون العميل<span className="text-red-500 text-xs mr-0.5">*</span></label><input name="client_phone" value={clientData.client_phone} onChange={handleClientChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
             <div><label className="block text-sm font-medium text-slate-400 mb-1">سعر الخدمة</label><input name="service_price" type="number" step="1" value={clientData.service_price} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="." /></div>
+            <div><label className="block text-sm font-medium text-slate-400 mb-1">مصاريف الخدمة</label><input name="service_expenses" type="number" step="1" value={clientData.service_expenses} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="." /></div>
+            <div><label className="block text-sm font-medium text-cyan-300 mb-1">الصافي (سعر الطلب)</label><input type="number" step="1" value={calcNetAmount(clientData.service_price, clientData.service_expenses)} readOnly className="w-full px-4 py-2 rounded-xl bg-slate-800/70 border border-cyan-700/40 text-cyan-200" /></div>
             <div><label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label><input name="amount_paid" type="number" step="1" value={clientData.amount_paid} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="." /></div>
             <div><label className="block text-sm font-medium text-slate-400 mb-1">حالة الطلب</label><input name="order_status" value={clientData.order_status} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
             <div><label className="block text-sm font-medium text-slate-400 mb-1">صفة العميل</label><input name="client_role" value={clientData.client_role} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
             <div><label className="block text-sm font-medium text-slate-400 mb-1">الموعد المقترح لتنفيذ الخدمة</label><input name="proposed_end_date" type="date" value={clientData.proposed_end_date || ''} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
             <div className="flex items-center gap-2"><input name="tasaheel" type="checkbox" checked={clientData.tasaheel} onChange={handleClientChange} className="rounded" /><label className="text-sm text-slate-400">تساهيل</label></div>
           </div>
-          <div><label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label><textarea name="notes" value={clientData.notes} onChange={handleClientChange} rows={3} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
+          <TimestampedNotesBlock
+            label="ملاحظات"
+            entries={clientData.notes_log}
+            draftValue={clientNotesDraft}
+            onDraftChange={setClientNotesDraft}
+            onRemoveNote={handleClientNoteRemove}
+            disabled={loading}
+          />
         </div>
 
         <div className="space-y-4 border-t border-slate-600/50 pt-6">
@@ -963,6 +1118,14 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
               <input name="service_price" type="number" step="1" value={clientData.service_price} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="." />
             </div>
             <div>
+              <label className="block text-sm font-medium text-slate-400 mb-1">مصاريف الخدمة</label>
+              <input name="service_expenses" type="number" step="1" value={clientData.service_expenses} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="." />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-cyan-300 mb-1">الصافي (سعر الطلب)</label>
+              <input type="number" step="1" value={calcNetAmount(clientData.service_price, clientData.service_expenses)} readOnly className="w-full px-4 py-2 rounded-xl bg-slate-800/70 border border-cyan-700/40 text-cyan-200" />
+            </div>
+            <div>
               <label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label>
               <input name="amount_paid" type="number" step="1" value={clientData.amount_paid} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="." />
             </div>
@@ -983,10 +1146,14 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
               <label className="text-sm text-slate-400">تساهيل</label>
             </div>
           </div>
-          <div>
-            <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
-            <textarea name="notes" value={clientData.notes} onChange={handleClientChange} rows={3} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
-          </div>
+          <TimestampedNotesBlock
+            label="ملاحظات"
+            entries={clientData.notes_log}
+            draftValue={clientNotesDraft}
+            onDraftChange={setClientNotesDraft}
+            onRemoveNote={handleClientNoteRemove}
+            disabled={loading}
+          />
         </div>
       </form>
     </div>

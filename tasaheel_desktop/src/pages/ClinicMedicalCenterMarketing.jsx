@@ -5,6 +5,13 @@ import { ensureCustomerExists } from '../utils/ensureCustomerAndEstablishment'
 import AutoCompleteInput from '../components/AutoCompleteInput'
 import LogoImg from '../components/LogoImg'
 import BranchFilter from '../components/BranchFilter'
+import {
+  migrateLegacyNotes,
+  mergeDraftIntoStoredNotes,
+  removeNoteFromObject,
+  getNoteAuthorFromWindow,
+} from '../utils/timestampedNotes'
+import TimestampedNotesBlock from '../components/TimestampedNotesBlock'
 
 const FACILITY_TYPES = ['عيادة', 'مركز طبي']
 
@@ -20,6 +27,7 @@ const initialClientData = {
   client_phone: '',
   client_address: '',
   notes: '',
+  notes_log: [],
   registration_date: '',
   is_done: false,
   offer_category: '',
@@ -70,6 +78,7 @@ export default function ClinicMedicalCenterMarketing() {
   const messageRef = useRef(null)
   const imagesInputRef = useRef(null)
   const videosInputRef = useRef(null)
+  const [clientNotesDraft, setClientNotesDraft] = useState('')
 
   const sortedRecords = useMemo(() => {
     let list = savedRecords
@@ -122,12 +131,18 @@ export default function ClinicMedicalCenterMarketing() {
   useEffect(() => {
     if (selectedRecord) {
       const cd = selectedRecord.client_data || {}
+      const merged = migrateLegacyNotes(
+        { ...initialClientData, ...cd },
+        'notes',
+        'notes_log',
+        selectedRecord.updated_at || selectedRecord.created_at
+      )
       setClientData({
-        ...initialClientData,
-        ...cd,
+        ...merged,
         registration_date: cd.registration_date || (selectedRecord.created_at ? selectedRecord.created_at.toString().split('T')[0] : ''),
         is_done: !!cd.is_done,
       })
+      setClientNotesDraft('')
       setMarketingData({ ...initialMarketingData, ...(selectedRecord.marketing_data || {}) })
       const mj = selectedRecord.media_json || {}
       setMediaImages(Array.isArray(mj.images) ? mj.images : [])
@@ -151,6 +166,7 @@ export default function ClinicMedicalCenterMarketing() {
   const clearForm = () => {
     setSelectedRecord(null)
     setClientData(initialClientData)
+    setClientNotesDraft('')
     setMarketingData(initialMarketingData)
     setMediaImages([])
     setMediaVideos([])
@@ -164,6 +180,28 @@ export default function ClinicMedicalCenterMarketing() {
     setHasSearched(false)
     setRecordsSearch('')
     navigate('/marketing-offers')
+  }
+
+  const handleClientNoteRemove = async (noteId) => {
+    const next = removeNoteFromObject(clientData, 'notes', 'notes_log', noteId)
+    setClientData(next)
+    if (!selectedRecord?.id) return
+    setLoading(true)
+    setError('')
+    setSuccess('')
+    try {
+      const res = await dataApi.updateClinicMedicalCenterMarketing(selectedRecord.id, { client_data: next })
+      if (res?.success !== false) {
+        setSuccess('تم حذف الملاحظة')
+        fetchSavedRecords(recordsSearch)
+      } else {
+        setError(res?.error || 'فشل حفظ حذف الملاحظة')
+      }
+    } catch (err) {
+      setError(err?.message || 'فشل حفظ حذف الملاحظة')
+    } finally {
+      setLoading(false)
+    }
   }
 
   const readFileAsBase64 = (file) =>
@@ -206,12 +244,14 @@ export default function ClinicMedicalCenterMarketing() {
     setSuccess('')
     setLoading(true)
     try {
+      const author = getNoteAuthorFromWindow()
+      const workingClient = mergeDraftIntoStoredNotes(clientData, 'notes', 'notes_log', clientNotesDraft, { by: author })
       const payload = {
         id: selectedRecord?.id,
         client_data: {
-          ...clientData,
-          registration_date: clientData.registration_date || (!selectedRecord?.id ? new Date().toISOString().split('T')[0] : ''),
-          is_done: !!clientData.is_done,
+          ...workingClient,
+          registration_date: workingClient.registration_date || (!selectedRecord?.id ? new Date().toISOString().split('T')[0] : ''),
+          is_done: !!workingClient.is_done,
         },
         marketing_data: marketingData,
         price: 0,
@@ -219,11 +259,11 @@ export default function ClinicMedicalCenterMarketing() {
         media_json: { images: mediaImages, videos: mediaVideos },
       }
       // تسجيل العميل تلقائياً في قائمة العملاء
-      if ((clientData.client_name || '').trim()) {
+      if ((workingClient.client_name || '').trim()) {
         await ensureCustomerExists({
-          name: clientData.client_name,
-          phone: clientData.client_phone,
-          address: clientData.client_address,
+          name: workingClient.client_name,
+          phone: workingClient.client_phone,
+          address: workingClient.client_address,
           nationalId: '',
           email: '',
           job: '',
@@ -236,6 +276,8 @@ export default function ClinicMedicalCenterMarketing() {
         if (res?.success !== false) {
           setError('')
           setSuccess('تم تحديث البيانات بنجاح')
+          setClientData(workingClient)
+          setClientNotesDraft('')
           fetchSavedRecords(recordsSearch)
           messageRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
         } else {
@@ -248,6 +290,8 @@ export default function ClinicMedicalCenterMarketing() {
         if (res?.success !== false && res?.id) {
           setError('')
           setSuccess('تم الحفظ بنجاح — تمت إضافة السجل إلى القائمة')
+          setClientData(workingClient)
+          setClientNotesDraft('')
           setSelectedRecord({ id: res.id })
           fetchSavedRecords(recordsSearch)
           messageRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
@@ -403,8 +447,14 @@ export default function ClinicMedicalCenterMarketing() {
                     </div>
                     <Input label="تاريخ تسجيل الطلب" name="registration_date" type="date" value={clientData.registration_date || (!selectedRecord?.id ? new Date().toISOString().split('T')[0] : '')} onChange={handleClientChange} />
                     <div className="md:col-span-2">
-                      <label className="block text-sm font-medium text-slate-400 mb-1">الملاحظات</label>
-                      <textarea name="notes" value={clientData.notes} onChange={handleClientChange} rows={3} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500" />
+                      <TimestampedNotesBlock
+                        label="ملاحظات"
+                        entries={clientData.notes_log}
+                        draftValue={clientNotesDraft}
+                        onDraftChange={setClientNotesDraft}
+                        onRemoveNote={handleClientNoteRemove}
+                        disabled={loading}
+                      />
                     </div>
                   </div>
                 </div>

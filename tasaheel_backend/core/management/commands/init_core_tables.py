@@ -106,6 +106,14 @@ class Command(BaseCommand):
             )
         ''')
         run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS office_service_types (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name VARCHAR(255) UNIQUE NOT NULL,
+                code VARCHAR(50) UNIQUE,
+                sort_order INTEGER DEFAULT 0
+            )
+        ''')
+        run_sql(cursor, '''
             CREATE TABLE IF NOT EXISTS pharmacy_licenses (
                 id VARCHAR(36) PRIMARY KEY,
                 establishment_id VARCHAR(36),
@@ -118,6 +126,8 @@ class Command(BaseCommand):
                 client_job VARCHAR(255),
                 client_role VARCHAR(255),
                 service_value REAL DEFAULT 0,
+                service_expenses REAL DEFAULT 0,
+                net_amount REAL DEFAULT 0,
                 amount_paid REAL DEFAULT 0,
                 proposed_end_date VARCHAR(50),
                 location_data TEXT,
@@ -226,6 +236,8 @@ class Command(BaseCommand):
                 establishment_data TEXT,
                 order_data TEXT,
                 price REAL DEFAULT 0,
+                service_expenses REAL DEFAULT 0,
+                net_amount REAL DEFAULT 0,
                 paid_amount REAL DEFAULT 0,
                 created_at DATETIME,
                 updated_at DATETIME
@@ -252,6 +264,8 @@ class Command(BaseCommand):
                 establishment_data TEXT,
                 form_data TEXT,
                 price REAL DEFAULT 0,
+                service_expenses REAL DEFAULT 0,
+                net_amount REAL DEFAULT 0,
                 paid_amount REAL DEFAULT 0,
                 created_at DATETIME,
                 updated_at DATETIME
@@ -370,6 +384,7 @@ class Command(BaseCommand):
                 id VARCHAR(36) PRIMARY KEY,
                 transaction_type VARCHAR(20),
                 amount DECIMAL(14,2) DEFAULT 0,
+                section VARCHAR(100),
                 category VARCHAR(255),
                 notes TEXT,
                 transaction_date VARCHAR(20),
@@ -453,17 +468,40 @@ class Command(BaseCommand):
         for table in ['pharmacy_marketing_sale', 'preliminary_inspection_sale', 'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing', 'pharmacist_registration', 'engineering_drawing_request', 'facility_search_request']:
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN price REAL DEFAULT 0')
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN paid_amount REAL DEFAULT 0')
+        run_sql(cursor, 'ALTER TABLE pharmacy_licenses ADD COLUMN service_expenses REAL DEFAULT 0')
+        run_sql(cursor, 'ALTER TABLE pharmacy_licenses ADD COLUMN net_amount REAL DEFAULT 0')
+        run_sql(cursor, 'ALTER TABLE legal_consultations ADD COLUMN service_expenses REAL DEFAULT 0')
+        run_sql(cursor, 'ALTER TABLE legal_consultations ADD COLUMN net_amount REAL DEFAULT 0')
+        for mo_col in ['service_expenses', 'net_amount']:
+            try:
+                run_sql(cursor, f'ALTER TABLE marketing_orders ADD COLUMN {mo_col} REAL DEFAULT 0')
+            except Exception:
+                pass
+        try:
+            run_sql(cursor, '''UPDATE marketing_orders SET net_amount =
+                (CASE WHEN IFNULL(price,0) - IFNULL(service_expenses,0) > 0 THEN IFNULL(price,0) - IFNULL(service_expenses,0) ELSE 0 END)
+                WHERE IFNULL(net_amount,0) = 0''')
+        except Exception:
+            pass
         for col, typ in [('customer_phone', 'VARCHAR(100)'), ('customer_national_id', 'VARCHAR(100)'), ('customer_address', 'VARCHAR(500)')]:
             try:
                 run_sql(cursor, f'ALTER TABLE finance_request_index ADD COLUMN {col} {typ}')
             except Exception:
                 pass
+        try:
+            run_sql(cursor, 'ALTER TABLE finance_request_index ADD COLUMN extra_payload TEXT')
+        except Exception:
+            pass
         for table in ['finance_request_index', 'finance_payment_transactions', 'finance_expense_transactions', 'treasury_transactions']:
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN branch VARCHAR(20)')
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN created_by_user_id VARCHAR(36)')
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN created_by_username VARCHAR(255)')
         try:
             run_sql(cursor, 'ALTER TABLE treasury_transactions ADD COLUMN payment_method VARCHAR(20)')
+        except Exception:
+            pass
+        try:
+            run_sql(cursor, 'ALTER TABLE treasury_transactions ADD COLUMN section VARCHAR(100)')
         except Exception:
             pass
         for col, typ in [('linked_module_key', 'VARCHAR(100)'), ('linked_request_id', 'VARCHAR(36)'), ('expense_item', 'VARCHAR(255)'), ('expense_date', 'VARCHAR(20)'), ('expense_notes', 'TEXT')]:
@@ -489,6 +527,84 @@ class Command(BaseCommand):
                 rejected_by_user_id VARCHAR(36),
                 rejected_by_username VARCHAR(255),
                 rejected_at TIMESTAMP
+            )
+        ''')
+        run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS inventory_products (
+                id VARCHAR(36) PRIMARY KEY,
+                name TEXT NOT NULL,
+                sku VARCHAR(255),
+                unit VARCHAR(50),
+                default_unit_sale_price REAL DEFAULT 0,
+                branch VARCHAR(20),
+                created_at TIMESTAMP,
+                updated_at TIMESTAMP,
+                created_by_user_id VARCHAR(36),
+                created_by_username VARCHAR(255)
+            )
+        ''')
+        try:
+            run_sql(cursor, 'ALTER TABLE inventory_products ADD COLUMN default_unit_sale_price REAL DEFAULT 0')
+        except Exception:
+            pass
+        run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS inventory_lots (
+                id VARCHAR(36) PRIMARY KEY,
+                product_id VARCHAR(36) NOT NULL,
+                qty_initial REAL NOT NULL,
+                qty_remaining REAL NOT NULL,
+                unit_purchase_price REAL NOT NULL,
+                lot_date VARCHAR(20),
+                notes TEXT,
+                branch VARCHAR(20),
+                created_at TIMESTAMP,
+                updated_at TIMESTAMP,
+                created_by_user_id VARCHAR(36),
+                created_by_username VARCHAR(255)
+            )
+        ''')
+        run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS inventory_sales (
+                id VARCHAR(36) PRIMARY KEY,
+                status VARCHAR(20) NOT NULL DEFAULT 'pending',
+                total_sale REAL DEFAULT 0,
+                total_fifo_cost REAL DEFAULT 0,
+                profit REAL DEFAULT 0,
+                payment_method VARCHAR(20),
+                notes TEXT,
+                sale_date VARCHAR(20),
+                branch VARCHAR(20),
+                rejection_reason TEXT,
+                created_at TIMESTAMP,
+                updated_at TIMESTAMP,
+                created_by_user_id VARCHAR(36),
+                created_by_username VARCHAR(255)
+            )
+        ''')
+        run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS inventory_sale_lines (
+                id VARCHAR(36) PRIMARY KEY,
+                sale_id VARCHAR(36) NOT NULL,
+                product_id VARCHAR(36) NOT NULL,
+                qty REAL NOT NULL,
+                unit_sale_price REAL NOT NULL,
+                line_total REAL DEFAULT 0,
+                fifo_cost_total REAL DEFAULT 0,
+                created_at TIMESTAMP
+            )
+        ''')
+        run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS inventory_daily_closings (
+                id VARCHAR(36) PRIMARY KEY,
+                closing_date VARCHAR(20) NOT NULL,
+                branch VARCHAR(20),
+                total_sales REAL DEFAULT 0,
+                total_profit REAL DEFAULT 0,
+                total_cogs REAL DEFAULT 0,
+                sales_count INTEGER DEFAULT 0,
+                notes TEXT,
+                closed_at TIMESTAMP,
+                created_by_username VARCHAR(255)
             )
         ''')
         for table in ['pharmacy_marketing_sale', 'preliminary_inspection_sale', 'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing', 'pharmacist_registration', 'engineering_drawing_request', 'facility_search_request', 'marketing_orders', 'certificates', 'legal_consultations']:
@@ -522,6 +638,10 @@ class Command(BaseCommand):
                 run_sql(cursor, f'ALTER TABLE customers ADD COLUMN {col} VARCHAR(255)')
             except Exception:
                 pass
+        try:
+            run_sql(cursor, 'ALTER TABLE office_service_types ADD COLUMN code VARCHAR(50)')
+        except Exception:
+            pass
         # Migration: rename pharmacy license types
         try:
             run_sql(cursor, "UPDATE pharmacy_license_types SET name='صيدلية عامة' WHERE name='صيدليات عامة'")
@@ -536,6 +656,17 @@ class Command(BaseCommand):
             run_sql(cursor, "UPDATE pharmacy_licenses SET license_type='مركز طبي متخصص' WHERE license_type='مركز طبي'")
         except Exception:
             pass
+        office_defaults = [
+            ('حجز مواعيد', 'OFF-001', 0), ('عمل اكونت', 'OFF-002', 1), ('شهاده خبره', 'OFF-003', 2),
+            ('فواتير توفيق اوضاع', 'OFF-004', 3), ('اعتماد الرسم', 'OFF-005', 4), ('رسم هندسى', 'OFF-006', 5),
+            ('معاينه رسم هندسى', 'OFF-007', 6), ('خدمه قياس 100م', 'OFF-008', 7), ('تصوير', 'OFF-009', 8),
+            ('دفاتر', 'OFF-010', 9), ('ترمومتر', 'OFF-011', 10), ('تجهيز النظام الالكترونى', 'OFF-012', 11),
+        ]
+        for name, code, so in office_defaults:
+            try:
+                run_sql(cursor, "INSERT OR IGNORE INTO office_service_types (name, code, sort_order) VALUES (?, ?, ?)", [name, code, so])
+            except Exception:
+                pass
 
     def _create_postgres(self, cursor):
         run_sql(cursor, '''
@@ -617,6 +748,14 @@ class Command(BaseCommand):
             )
         ''')
         run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS office_service_types (
+                id SERIAL PRIMARY KEY,
+                name VARCHAR(255) UNIQUE NOT NULL,
+                code VARCHAR(50) UNIQUE,
+                sort_order INTEGER DEFAULT 0
+            )
+        ''')
+        run_sql(cursor, '''
             CREATE TABLE IF NOT EXISTS pharmacy_licenses (
                 id VARCHAR(36) PRIMARY KEY,
                 establishment_id VARCHAR(36),
@@ -629,6 +768,8 @@ class Command(BaseCommand):
                 client_job VARCHAR(255),
                 client_role VARCHAR(255),
                 service_value DECIMAL(15,2) DEFAULT 0,
+                service_expenses DECIMAL(15,2) DEFAULT 0,
+                net_amount DECIMAL(15,2) DEFAULT 0,
                 amount_paid DECIMAL(15,2) DEFAULT 0,
                 proposed_end_date VARCHAR(50),
                 location_data TEXT,
@@ -737,6 +878,8 @@ class Command(BaseCommand):
                 establishment_data TEXT,
                 order_data TEXT,
                 price DECIMAL(14,2) DEFAULT 0,
+                service_expenses DECIMAL(14,2) DEFAULT 0,
+                net_amount DECIMAL(14,2) DEFAULT 0,
                 paid_amount DECIMAL(14,2) DEFAULT 0,
                 created_at TIMESTAMP,
                 updated_at TIMESTAMP
@@ -763,6 +906,8 @@ class Command(BaseCommand):
                 establishment_data TEXT,
                 form_data TEXT,
                 price DECIMAL(14,2) DEFAULT 0,
+                service_expenses DECIMAL(14,2) DEFAULT 0,
+                net_amount DECIMAL(14,2) DEFAULT 0,
                 paid_amount DECIMAL(14,2) DEFAULT 0,
                 created_at TIMESTAMP,
                 updated_at TIMESTAMP
@@ -881,6 +1026,7 @@ class Command(BaseCommand):
                 id VARCHAR(36) PRIMARY KEY,
                 transaction_type VARCHAR(20),
                 amount DECIMAL(14,2) DEFAULT 0,
+                section VARCHAR(100),
                 category VARCHAR(255),
                 notes TEXT,
                 transaction_date VARCHAR(20),
@@ -960,16 +1106,106 @@ class Command(BaseCommand):
                 updated_at TIMESTAMP
             )
         ''')
+        run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS inventory_products (
+                id VARCHAR(36) PRIMARY KEY,
+                name VARCHAR(500) NOT NULL,
+                sku VARCHAR(255),
+                unit VARCHAR(50),
+                default_unit_sale_price DECIMAL(18,4) DEFAULT 0,
+                branch VARCHAR(20),
+                created_at TIMESTAMP,
+                updated_at TIMESTAMP,
+                created_by_user_id VARCHAR(36),
+                created_by_username VARCHAR(255)
+            )
+        ''')
+        run_sql(cursor, 'ALTER TABLE inventory_products ADD COLUMN IF NOT EXISTS default_unit_sale_price DECIMAL(18,4) DEFAULT 0')
+        run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS inventory_lots (
+                id VARCHAR(36) PRIMARY KEY,
+                product_id VARCHAR(36) NOT NULL,
+                qty_initial DECIMAL(18,4) NOT NULL,
+                qty_remaining DECIMAL(18,4) NOT NULL,
+                unit_purchase_price DECIMAL(18,4) NOT NULL,
+                lot_date VARCHAR(20),
+                notes TEXT,
+                branch VARCHAR(20),
+                created_at TIMESTAMP,
+                updated_at TIMESTAMP,
+                created_by_user_id VARCHAR(36),
+                created_by_username VARCHAR(255)
+            )
+        ''')
+        run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS inventory_sales (
+                id VARCHAR(36) PRIMARY KEY,
+                status VARCHAR(20) NOT NULL DEFAULT 'pending',
+                total_sale DECIMAL(18,4) DEFAULT 0,
+                total_fifo_cost DECIMAL(18,4) DEFAULT 0,
+                profit DECIMAL(18,4) DEFAULT 0,
+                payment_method VARCHAR(20),
+                notes TEXT,
+                sale_date VARCHAR(20),
+                branch VARCHAR(20),
+                rejection_reason TEXT,
+                created_at TIMESTAMP,
+                updated_at TIMESTAMP,
+                created_by_user_id VARCHAR(36),
+                created_by_username VARCHAR(255)
+            )
+        ''')
+        run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS inventory_sale_lines (
+                id VARCHAR(36) PRIMARY KEY,
+                sale_id VARCHAR(36) NOT NULL,
+                product_id VARCHAR(36) NOT NULL,
+                qty DECIMAL(18,4) NOT NULL,
+                unit_sale_price DECIMAL(18,4) NOT NULL,
+                line_total DECIMAL(18,4) DEFAULT 0,
+                fifo_cost_total DECIMAL(18,4) DEFAULT 0,
+                created_at TIMESTAMP
+            )
+        ''')
+        run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS inventory_daily_closings (
+                id VARCHAR(36) PRIMARY KEY,
+                closing_date VARCHAR(20) NOT NULL,
+                branch VARCHAR(20),
+                total_sales DECIMAL(18,4) DEFAULT 0,
+                total_profit DECIMAL(18,4) DEFAULT 0,
+                total_cogs DECIMAL(18,4) DEFAULT 0,
+                sales_count INTEGER DEFAULT 0,
+                notes TEXT,
+                closed_at TIMESTAMP,
+                created_by_username VARCHAR(255)
+            )
+        ''')
         for table in ['pharmacy_marketing_sale', 'preliminary_inspection_sale', 'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing', 'pharmacist_registration', 'engineering_drawing_request', 'facility_search_request']:
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS price DECIMAL(14,2) DEFAULT 0')
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS paid_amount DECIMAL(14,2) DEFAULT 0')
+        run_sql(cursor, 'ALTER TABLE pharmacy_licenses ADD COLUMN IF NOT EXISTS service_expenses DECIMAL(15,2) DEFAULT 0')
+        run_sql(cursor, 'ALTER TABLE pharmacy_licenses ADD COLUMN IF NOT EXISTS net_amount DECIMAL(15,2) DEFAULT 0')
+        run_sql(cursor, 'ALTER TABLE legal_consultations ADD COLUMN IF NOT EXISTS service_expenses DECIMAL(14,2) DEFAULT 0')
+        run_sql(cursor, 'ALTER TABLE legal_consultations ADD COLUMN IF NOT EXISTS net_amount DECIMAL(14,2) DEFAULT 0')
+        run_sql(cursor, 'ALTER TABLE marketing_orders ADD COLUMN IF NOT EXISTS service_expenses DECIMAL(14,2) DEFAULT 0')
+        run_sql(cursor, 'ALTER TABLE marketing_orders ADD COLUMN IF NOT EXISTS net_amount DECIMAL(14,2) DEFAULT 0')
+        try:
+            run_sql(cursor, '''
+                UPDATE marketing_orders SET net_amount = GREATEST(0::numeric, COALESCE(price,0) - COALESCE(service_expenses,0))
+                WHERE COALESCE(net_amount,0) = 0
+            ''')
+        except Exception:
+            pass
         for col, typ in [('customer_phone', 'VARCHAR(100)'), ('customer_national_id', 'VARCHAR(100)'), ('customer_address', 'VARCHAR(500)')]:
             run_sql(cursor, f'ALTER TABLE finance_request_index ADD COLUMN IF NOT EXISTS {col} {typ}')
+        run_sql(cursor, 'ALTER TABLE finance_request_index ADD COLUMN IF NOT EXISTS extra_payload TEXT')
         for table in ['finance_request_index', 'finance_payment_transactions', 'finance_expense_transactions', 'treasury_transactions']:
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS branch VARCHAR(20)')
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS created_by_user_id VARCHAR(36)')
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS created_by_username VARCHAR(255)')
         run_sql(cursor, 'ALTER TABLE treasury_transactions ADD COLUMN IF NOT EXISTS payment_method VARCHAR(20)')
+        run_sql(cursor, 'ALTER TABLE treasury_transactions ADD COLUMN IF NOT EXISTS section VARCHAR(100)')
         for col, typ in [('linked_module_key', 'VARCHAR(100)'), ('linked_request_id', 'VARCHAR(36)'), ('expense_item', 'VARCHAR(255)'), ('expense_date', 'VARCHAR(20)'), ('expense_notes', 'TEXT')]:
             run_sql(cursor, f'ALTER TABLE pending_treasury_requests ADD COLUMN IF NOT EXISTS {col} {typ}')
         run_sql(cursor, '''
@@ -992,7 +1228,7 @@ class Command(BaseCommand):
                 rejected_at TIMESTAMP
             )
         ''')
-        for table in ['pharmacy_marketing_sale', 'preliminary_inspection_sale', 'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing', 'pharmacist_registration', 'engineering_drawing_request', 'facility_search_request', 'marketing_orders', 'certificates', 'legal_consultations', 'manager_registration_pharmacy']:
+        for table in ['pharmacy_marketing_sale', 'preliminary_inspection_sale', 'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing', 'pharmacist_registration', 'engineering_drawing_request', 'facility_search_request', 'marketing_orders', 'certificates', 'legal_consultations', 'manager_registration_pharmacy', 'inventory_products', 'inventory_lots', 'inventory_sales', 'inventory_daily_closings']:
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS branch VARCHAR(20)')
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS created_by_user_id VARCHAR(36)')
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS created_by_username VARCHAR(255)')
@@ -1004,6 +1240,7 @@ class Command(BaseCommand):
             run_sql(cursor, f'ALTER TABLE customers ADD COLUMN IF NOT EXISTS {col} VARCHAR(255)')
         run_sql(cursor, 'ALTER TABLE employee_accounts_profiles ADD COLUMN IF NOT EXISTS work_start_hour VARCHAR(10)')
         run_sql(cursor, 'ALTER TABLE employee_accounts_profiles ADD COLUMN IF NOT EXISTS work_hours_per_day DECIMAL(5,2) DEFAULT 8')
+        run_sql(cursor, 'ALTER TABLE office_service_types ADD COLUMN IF NOT EXISTS code VARCHAR(50)')
         # Migration: rename pharmacy license types and add new types
         try:
             run_sql(cursor, "UPDATE pharmacy_license_types SET name='صيدلية عامة' WHERE name='صيدليات عامة'")
@@ -1018,3 +1255,15 @@ class Command(BaseCommand):
             run_sql(cursor, "UPDATE pharmacy_licenses SET license_type='مركز طبي متخصص' WHERE license_type='مركز طبي'")
         except Exception:
             pass
+        office_defaults = [
+            ('حجز مواعيد', 'OFF-001', 0), ('عمل اكونت', 'OFF-002', 1), ('شهاده خبره', 'OFF-003', 2),
+            ('فواتير توفيق اوضاع', 'OFF-004', 3), ('اعتماد الرسم', 'OFF-005', 4), ('رسم هندسى', 'OFF-006', 5),
+            ('معاينه رسم هندسى', 'OFF-007', 6), ('خدمه قياس 100م', 'OFF-008', 7), ('تصوير', 'OFF-009', 8),
+            ('دفاتر', 'OFF-010', 9), ('ترمومتر', 'OFF-011', 10), ('تجهيز النظام الالكترونى', 'OFF-012', 11),
+        ]
+        for name, code, so in office_defaults:
+            run_sql(
+                cursor,
+                "INSERT INTO office_service_types (name, code, sort_order) VALUES (%s, %s, %s) ON CONFLICT (name) DO NOTHING",
+                [name, code, so]
+            )

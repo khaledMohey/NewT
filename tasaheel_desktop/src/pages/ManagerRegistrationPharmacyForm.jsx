@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useState, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import LogoImg from '../components/LogoImg'
 import AutoCompleteInput from '../components/AutoCompleteInput'
@@ -7,6 +7,7 @@ import {
   getCustomers,
   getEstablishments,
   createManagerRegistrationPharmacy,
+  updateManagerRegistrationPharmacy,
   syncFinanceRequestRecord,
 } from '../api/dataApi'
 import { useToast } from '../contexts/ToastContext'
@@ -40,6 +41,19 @@ const initialForm = {
   establishment_id: '',
 }
 
+function toDateInputValue(s) {
+  if (s == null || s === '') return ''
+  const str = String(s).replace(/\//g, '-').trim().slice(0, 10)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str
+  try {
+    const d = new Date(s)
+    if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10)
+  } catch {
+    /* ignore */
+  }
+  return ''
+}
+
 export default function ManagerRegistrationPharmacyForm() {
   const navigate = useNavigate()
   const { showToast } = useToast()
@@ -48,6 +62,28 @@ export default function ManagerRegistrationPharmacyForm() {
   const [establishmentSearchOwner, setEstablishmentSearchOwner] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [errors, setErrors] = useState({})
+  const [selectedListRequestId, setSelectedListRequestId] = useState(null)
+
+  const applyRowToForm = useCallback((rec, fd) => {
+    setSelectedListRequestId(rec?.id || null)
+    setForm({
+      owner_name: (fd.owner_name || '').trim(),
+      owner_address: (fd.owner_address || '').trim(),
+      owner_phone: (fd.owner_phone || '').trim(),
+      owner_governorate: (fd.owner_governorate || '').trim(),
+      owner_general_syndicate_number: fd.owner_general_syndicate_number != null ? String(fd.owner_general_syndicate_number).replace(/\D/g, '') : '',
+      owner_professional_license_number: fd.owner_professional_license_number != null ? String(fd.owner_professional_license_number).replace(/\D/g, '') : '',
+      pharmacy_name: (fd.pharmacy_name || '').trim(),
+      pharmacy_address: (fd.pharmacy_address || '').trim(),
+      service_type: (fd.service_type || '').trim(),
+      manager_needed_date: toDateInputValue(rec?.manager_needed_date ?? fd.manager_needed_date),
+      salary: fd.salary != null && fd.salary !== '' ? String(fd.salary) : '',
+      notes: (fd.notes || '').trim(),
+      establishment_id: (fd.establishment_id || '').trim(),
+    })
+    setEstablishmentSearchOwner('')
+    setErrors({})
+  }, [])
 
   const setField = (name, value) => {
     setForm((prev) => ({ ...prev, [name]: value }))
@@ -57,18 +93,13 @@ export default function ManagerRegistrationPharmacyForm() {
   const validate = () => {
     const e = {}
     if (!(form.owner_name || '').trim()) e.owner_name = 'مطلوب'
-    if (!(form.pharmacy_name || '').trim()) e.pharmacy_name = 'مطلوب'
-    if (!(form.pharmacy_address || '').trim()) e.pharmacy_address = 'مطلوب'
-    if (!(form.service_type || '').trim()) e.service_type = 'مطلوب'
-    if (!(form.manager_needed_date || '').trim()) e.manager_needed_date = 'مطلوب'
+    if (!(form.owner_phone || '').trim()) e.owner_phone = 'مطلوب'
     const sal = String(form.salary || '').trim()
-    if (!sal) e.salary = 'مطلوب'
-    else if (Number.isNaN(Number(sal)) || Number(sal) < 0) e.salary = 'أدخل رقماً صحيحاً'
+    if (sal && (Number.isNaN(Number(sal)) || Number(sal) < 0)) e.salary = 'أدخل رقماً صحيحاً'
     const syndicateNo = String(form.owner_general_syndicate_number || '').trim()
     if (syndicateNo && !/^\d+$/.test(syndicateNo)) e.owner_general_syndicate_number = 'أرقام فقط'
     const professionalLicenseNo = String(form.owner_professional_license_number || '').trim()
     if (professionalLicenseNo && !/^\d+$/.test(professionalLicenseNo)) e.owner_professional_license_number = 'أرقام فقط'
-    if (!(form.notes || '').trim()) e.notes = 'مطلوب'
     setErrors(e)
     return Object.keys(e).length === 0
   }
@@ -79,31 +110,59 @@ export default function ManagerRegistrationPharmacyForm() {
     setField('establishment_id', item?.id ?? '')
   }
 
+  const startNewRequest = () => {
+    setForm(initialForm)
+    setSelectedListRequestId(null)
+    setEstablishmentSearchOwner('')
+    setErrors({})
+  }
+
   const handleSubmit = async (e) => {
     e.preventDefault()
     if (!validate()) return
     setSubmitting(true)
+    const formDataPayload = {
+      registration_type: 'pharmacy',
+      owner_name: form.owner_name.trim(),
+      owner_address: (form.owner_address || '').trim(),
+      owner_phone: (form.owner_phone || '').trim(),
+      owner_governorate: (form.owner_governorate || '').trim(),
+      owner_general_syndicate_number: (form.owner_general_syndicate_number || '').trim(),
+      owner_professional_license_number: (form.owner_professional_license_number || '').trim(),
+      pharmacy_name: form.pharmacy_name.trim(),
+      pharmacy_address: form.pharmacy_address.trim(),
+      service_type: form.service_type,
+      manager_needed_date: form.manager_needed_date.trim(),
+      salary: String(form.salary).trim(),
+      notes: form.notes.trim(),
+      establishment_id: form.establishment_id || undefined,
+    }
+    const body = {
+      form_data: formDataPayload,
+      manager_needed_date: form.manager_needed_date.trim(),
+    }
+    const editingId = selectedListRequestId
     try {
-      const res = await createManagerRegistrationPharmacy({
-        form_data: {
-          registration_type: 'pharmacy',
-          owner_name: form.owner_name.trim(),
-          owner_address: (form.owner_address || '').trim(),
-          owner_phone: (form.owner_phone || '').trim(),
-          owner_governorate: (form.owner_governorate || '').trim(),
-          owner_general_syndicate_number: (form.owner_general_syndicate_number || '').trim(),
-          owner_professional_license_number: (form.owner_professional_license_number || '').trim(),
-          pharmacy_name: form.pharmacy_name.trim(),
-          pharmacy_address: form.pharmacy_address.trim(),
-          service_type: form.service_type,
-          manager_needed_date: form.manager_needed_date.trim(),
-          salary: String(form.salary).trim(),
-          notes: form.notes.trim(),
-          establishment_id: form.establishment_id || undefined,
-        },
-        manager_needed_date: form.manager_needed_date.trim(),
-      })
-      const requestId = res?.id || res?.request_id || res?.uuid || res?.data?.id || null
+      let requestId = null
+      if (editingId) {
+        const res = await updateManagerRegistrationPharmacy(editingId, body)
+        if (res?.success === false) {
+          showToast(res?.error || 'فشل حفظ التعديلات', 'error')
+          return
+        }
+        requestId = editingId
+        showToast('تم حفظ التعديلات بنجاح.', 'success')
+      } else {
+        const res = await createManagerRegistrationPharmacy(body)
+        if (res?.success === false) {
+          showToast(res?.error || 'فشل التسجيل', 'error')
+          return
+        }
+        requestId = res?.id || res?.request_id || res?.uuid || res?.data?.id || null
+        showToast('تم تسجيل الطلب بنجاح. سيظهر في التنبيهات من تاريخ التسجيل حتى موعد الحاجة للمدير.', 'success')
+        setForm(initialForm)
+        setSelectedListRequestId(null)
+      }
       if (requestId) {
         await syncFinanceRequestRecord({
           moduleKey: 'manager_registration_pharmacy',
@@ -116,9 +175,7 @@ export default function ManagerRegistrationPharmacyForm() {
           },
         })
       }
-      showToast('تم تسجيل الطلب بنجاح. سيظهر في التنبيهات من تاريخ التسجيل حتى موعد الحاجة للمدير.', 'success')
       notifyManagerRegistrationChanged()
-      setForm(initialForm)
       setErrors({})
     } catch (err) {
       showToast(err?.response?.data?.error || err?.message || 'حدث خطأ', 'error')
@@ -159,7 +216,14 @@ export default function ManagerRegistrationPharmacyForm() {
             <LogoImg className="h-12 w-auto object-contain shrink-0" alt="تساهيل" />
             <div className="flex-1">
               <h1 className="text-xl font-bold text-white">تسجيل مدير للصيدليات</h1>
-              <p className="text-slate-400 text-sm">جميع الحقول إلزامية</p>
+              <p className="text-slate-400 text-sm">
+                إلزامي: اسم الصاحب ورقم هاتف الصاحب فقط — باقي الحقول اختيارية
+                {selectedListRequestId ? (
+                  <span className="block text-amber-300/95 mt-1">
+                    وضع التعديل: يُحفظ على نفس الطلب. «طلب جديد» يفرّغ النموذج لتسجيل طلب آخر.
+                  </span>
+                ) : null}
+              </p>
             </div>
             <BranchFilter value={branchFilter} onChange={setBranchFilter} inline />
           </div>
@@ -215,14 +279,15 @@ export default function ManagerRegistrationPharmacyForm() {
               />
             </div>
             <div>
-              <label className={labelClass}>رقم هاتف الصاحب</label>
+              <label className={labelClass}>رقم هاتف الصاحب <span className="text-red-400">*</span></label>
               <input
                 type="text"
                 value={form.owner_phone}
                 onChange={(e) => setField('owner_phone', e.target.value)}
-                className={inputClass}
+                className={`${inputClass} ${errors.owner_phone ? 'border-red-500' : ''}`}
                 placeholder="رقم الهاتف"
               />
+              {errors.owner_phone && <p className="text-red-400 text-xs mt-1">{errors.owner_phone}</p>}
             </div>
             <div>
               <label className={labelClass}>المحافظة</label>
@@ -263,7 +328,7 @@ export default function ManagerRegistrationPharmacyForm() {
             </div>
 
             <div>
-              <label className={labelClass}>اسم الصيدلية <span className="text-red-400">*</span></label>
+              <label className={labelClass}>اسم الصيدلية</label>
               <AutoCompleteInput
                 value={form.pharmacy_name}
                 onChange={(val) => setField('pharmacy_name', val)}
@@ -272,53 +337,48 @@ export default function ManagerRegistrationPharmacyForm() {
                 displayField="establishment_name"
                 subField="address"
                 placeholder="ابحث من قائمة المنشآت..."
-                className={`${inputClass} ${errors.pharmacy_name ? 'border-red-500' : ''}`}
-                required
+                className={inputClass}
               />
-              {errors.pharmacy_name && <p className="text-red-400 text-xs mt-1">{errors.pharmacy_name}</p>}
             </div>
 
             <div>
-              <label className={labelClass}>عنوان الصيدلية <span className="text-red-400">*</span></label>
+              <label className={labelClass}>عنوان الصيدلية</label>
               <input
                 type="text"
                 value={form.pharmacy_address}
                 onChange={(e) => setField('pharmacy_address', e.target.value)}
-                className={`${inputClass} ${errors.pharmacy_address ? 'border-red-500' : ''}`}
+                className={inputClass}
                 placeholder="العنوان الكامل"
               />
-              {errors.pharmacy_address && <p className="text-red-400 text-xs mt-1">{errors.pharmacy_address}</p>}
             </div>
 
             <div>
-              <label className={labelClass}>نوع الخدمة <span className="text-red-400">*</span></label>
+              <label className={labelClass}>نوع الخدمة</label>
               <select
                 value={form.service_type}
                 onChange={(e) => setField('service_type', e.target.value)}
-                className={`${inputClass} ${errors.service_type ? 'border-red-500' : ''}`}
+                className={inputClass}
               >
-                <option value="">اختر نوع الخدمة</option>
+                <option value="">اختياري</option>
                 {SERVICE_TYPES.map((o) => (
                   <option key={o.value} value={o.value}>{o.label}</option>
                 ))}
               </select>
-              {errors.service_type && <p className="text-red-400 text-xs mt-1">{errors.service_type}</p>}
             </div>
 
             <div>
-              <label className={labelClass}>التاريخ الذي يُحتاج فيه المدير <span className="text-red-400">*</span></label>
+              <label className={labelClass}>التاريخ الذي يُحتاج فيه المدير</label>
               <input
                 type="date"
                 value={form.manager_needed_date}
                 onChange={(e) => setField('manager_needed_date', e.target.value)}
-                className={`${inputClass} ${errors.manager_needed_date ? 'border-red-500' : ''}`}
+                className={inputClass}
               />
               <p className="text-slate-500 text-xs mt-1">يظهر التنبيه من تاريخ التسجيل حتى نهاية هذا اليوم (يمكن حذف التنبيه من قسم التنبيهات)</p>
-              {errors.manager_needed_date && <p className="text-red-400 text-xs mt-1">{errors.manager_needed_date}</p>}
             </div>
 
             <div>
-              <label className={labelClass}>المرتب المعروض <span className="text-red-400">*</span></label>
+              <label className={labelClass}>المرتب المعروض</label>
               <input
                 type="number"
                 min="0"
@@ -326,31 +386,39 @@ export default function ManagerRegistrationPharmacyForm() {
                 value={form.salary}
                 onChange={(e) => setField('salary', e.target.value)}
                 className={`${inputClass} ${errors.salary ? 'border-red-500' : ''}`}
-                placeholder="0"
+                placeholder="اختياري"
               />
               {errors.salary && <p className="text-red-400 text-xs mt-1">{errors.salary}</p>}
             </div>
 
             <div>
-              <label className={labelClass}>ملاحظات <span className="text-red-400">*</span></label>
+              <label className={labelClass}>ملاحظات <span className="text-slate-500 text-xs">(اختياري)</span></label>
               <textarea
                 value={form.notes}
                 onChange={(e) => setField('notes', e.target.value)}
                 rows={3}
-                className={`${inputClass} ${errors.notes ? 'border-red-500' : ''}`}
+                className={inputClass}
                 placeholder="أي ملاحظات إضافية"
               />
-              {errors.notes && <p className="text-red-400 text-xs mt-1">{errors.notes}</p>}
             </div>
           </div>
 
           <div className="mt-8 flex flex-wrap gap-3">
+            {selectedListRequestId ? (
+              <button
+                type="button"
+                onClick={startNewRequest}
+                className="px-6 py-2.5 rounded-xl bg-slate-600/70 hover:bg-slate-500/60 text-white font-medium transition-colors"
+              >
+                طلب جديد
+              </button>
+            ) : null}
             <button
               type="submit"
               disabled={submitting}
               className="px-6 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-medium disabled:opacity-60 transition-colors"
             >
-              {submitting ? 'جاري الحفظ...' : 'تسجيل'}
+              {submitting ? 'جاري الحفظ...' : selectedListRequestId ? 'حفظ التعديلات' : 'تسجيل'}
             </button>
             <button
               type="button"
@@ -362,7 +430,13 @@ export default function ManagerRegistrationPharmacyForm() {
           </div>
         </form>
 
-        <ManagerRegistrationRequestsList branchFilter={branchFilter} variant="dark" />
+        <ManagerRegistrationRequestsList
+          branchFilter={branchFilter}
+          variant="dark"
+          listMode="pharmacy_only"
+          onRowSelect={applyRowToForm}
+          selectedRequestId={selectedListRequestId}
+        />
       </main>
     </div>
   )

@@ -27,6 +27,7 @@ const IconWrench = () => <svg className="w-7 h-7" fill="none" stroke="currentCol
 const IconPayroll = () => <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 14l2 2 4-4M7 4h10a2 2 0 012 2v12a2 2 0 01-2 2H7a2 2 0 01-2-2V6a2 2 0 012-2zm0 5h10" /></svg>
 const IconOffice = () => <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
 const IconManager = () => <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4" /></svg>
+const IconBox = () => <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4" /></svg>
 const IconBell = () => <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M15 17h5l-1.405-1.405A2.032 2.032 0 0118 14.158V11a6.002 6.002 0 00-4-5.659V5a2 2 0 10-4 0v.341C7.67 6.165 6 8.388 6 11v3.159c0 .538-.214 1.055-.595 1.436L4 17h5m6 0v1a3 3 0 11-6 0v-1m6 0H9" /></svg>
 const IconSearch = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg>
 const IconStar = () => <svg className="w-4 h-4" fill="currentColor" viewBox="0 0 20 20"><path d="M9.049 2.927c.3-.921 1.603-.921 1.902 0l1.07 3.292a1 1 0 00.95.69h3.462c.969 0 1.371 1.24.588 1.81l-2.8 2.034a1 1 0 00-.364 1.118l1.07 3.292c.3.921-.755 1.688-1.54 1.118l-2.8-2.034a1 1 0 00-1.175 0l-2.8 2.034c-.784.57-1.838-.197-1.539-1.118l1.07-3.292a1 1 0 00-.364-1.118L2.98 8.72c-.783-.57-.38-1.81.588-1.81h3.461a1 1 0 00.951-.69l1.07-3.292z" /></svg>
@@ -152,11 +153,18 @@ const sections = [
     title: 'الإدارة',
     items: [
       { id: 'employees', title: 'تسجيل الموظفين', Icon: IconUsers, path: '/employees', description: 'إدارة وتسجيل الموظفين', gradient: 'from-cyan-500 to-blue-600' },
+      { id: 'monthly-targets', title: 'التارجت الشهري', Icon: IconTrend, path: '/monthly-targets', description: 'إدارة تارجت الصفحات الشهري', gradient: 'from-fuchsia-500 to-violet-600' },
       { id: 'alerts', title: 'التنبيهات', Icon: IconBell, path: '/alerts', description: 'طلبات قريبة من موعد الإنجاز', gradient: 'from-amber-500 to-orange-600' },
       { id: 'reports', title: 'تقارير', Icon: IconChart, path: '/reports', description: 'عرض التقارير', gradient: 'from-cyan-500 to-blue-600' },
       { id: 'finances', title: 'الماليات', Icon: IconMoney, path: '/finances', description: 'إدارة الماليات', gradient: 'from-green-500 to-emerald-600' },
       { id: 'employee-accounts', title: 'حسابات الموظفين', Icon: IconPayroll, path: '/employee-accounts', description: 'الحضور والرواتب والخصومات', gradient: 'from-amber-500 to-yellow-600' },
       { id: 'activity-data', title: 'بيانات النشاط', Icon: IconTrend, path: '/activity-data', description: 'عرض بيانات النشاط', gradient: 'from-blue-500 to-indigo-600' },
+    ]
+  },
+  {
+    title: 'المخزون والمنتجات',
+    items: [
+      { id: 'product-management', title: 'إدارة المنتجات', Icon: IconBox, path: '/product-management', description: 'مخزن، بيع FIFO، تقفيل يومي', gradient: 'from-emerald-500 to-green-600' },
     ]
   },
 ]
@@ -248,8 +256,9 @@ const Dashboard = () => {
   const visibleSections = useMemo(() => {
     return filteredSections.map((section) => {
       const visibleItems = section.items.filter((page) =>
-        page.id === 'employees' ? user?.role === 'Admin'
+        page.id === 'employees' || page.id === 'monthly-targets' ? user?.role === 'Admin'
         : page.id === 'alerts' ? true
+        : page.id === 'product-management' ? (hasPermission('product-management') || hasPermission('finances'))
         : hasPermission(page.id)
       )
       return { ...section, visibleItems }
@@ -258,7 +267,8 @@ const Dashboard = () => {
 
   const recentFiltered = useMemo(() => {
     return recentItems.filter((r) => {
-      if (r.id === 'employees' && user?.role !== 'Admin') return false
+      if ((r.id === 'employees' || r.id === 'monthly-targets') && user?.role !== 'Admin') return false
+      if (r.id === 'product-management') return hasPermission('product-management') || hasPermission('finances')
       if (r.id !== 'employees' && r.id !== 'alerts' && !hasPermission(r.id)) return false
       return true
     })
@@ -276,7 +286,7 @@ const Dashboard = () => {
 
   const Card = ({ page, badge, showPin = true }) => {
     const isPinned = pinnedIds.includes(page.id)
-    const canShow = page.id === 'employees' ? user?.role === 'Admin' : page.id === 'alerts' ? true : hasPermission(page.id)
+    const canShow = (page.id === 'employees' || page.id === 'monthly-targets') ? user?.role === 'Admin' : page.id === 'alerts' ? true : page.id === 'product-management' ? (hasPermission('product-management') || hasPermission('finances')) : hasPermission(page.id)
     if (!canShow) return null
     return (
       <div
@@ -325,7 +335,11 @@ const Dashboard = () => {
   }
 
   const hasAnyModule = sections.some((s) =>
-    s.items.some((p) => p.id !== 'employees' && hasPermission(p.id))
+    s.items.some((p) => {
+      if (p.id === 'employees') return false
+      if (p.id === 'product-management') return hasPermission('product-management') || hasPermission('finances')
+      return hasPermission(p.id)
+    })
   ) || user?.role === 'Admin'
 
   if (authLoading) {
@@ -412,15 +426,32 @@ const Dashboard = () => {
                   </div>
                 </div>
               )}
-              <div className="flex items-center gap-3 px-4 py-2 rounded-xl bg-cyan-500/10 border border-cyan-500/20">
-                <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center">
-                  <IconUsers />
+              {user?.role === 'Admin' ? (
+                <button
+                  type="button"
+                  onClick={() => navigate('/monthly-targets')}
+                  title={t('dashboard.monthlyTargetsOpen')}
+                  className="flex items-center gap-3 px-4 py-2 rounded-xl bg-cyan-500/10 border border-cyan-500/20 cursor-pointer hover:bg-cyan-500/20 hover:border-cyan-500/40 transition-colors text-right"
+                >
+                  <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center shrink-0">
+                    <IconUsers />
+                  </div>
+                  <div className="text-right">
+                    <p className="text-xs text-slate-400">{t('dashboard.role')}</p>
+                    <p className="text-sm font-semibold text-cyan-300">{t('navbar.admin')}</p>
+                  </div>
+                </button>
+              ) : (
+                <div className="flex items-center gap-3 px-4 py-2 rounded-xl bg-cyan-500/10 border border-cyan-500/20">
+                  <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center">
+                    <IconUsers />
+                  </div>
+                  <div className="text-right">
+                    <p className="text-xs text-slate-400">{t('dashboard.role')}</p>
+                    <p className="text-sm font-semibold text-cyan-300">{t('navbar.employee')}</p>
+                  </div>
                 </div>
-                <div className="text-right">
-                  <p className="text-xs text-slate-400">{t('dashboard.role')}</p>
-                  <p className="text-sm font-semibold text-cyan-300">{user?.role === 'Admin' ? t('navbar.admin') : t('navbar.employee')}</p>
-                </div>
-              </div>
+              )}
             </div>
           </div>
         </div>
@@ -465,7 +496,7 @@ const Dashboard = () => {
               {recentFiltered.map((item) => {
                 const page = allItems.find((p) => p.id === item.id)
                 if (!page || pinnedIds.includes(page.id)) return null
-                const canShow = page.id === 'employees' ? user?.role === 'Admin' : page.id === 'alerts' ? true : (page.id === 'office-services' ? hasPermission('marketing-orders') || hasPermission('office-services') : page.id === 'manager-registration' ? hasPermission('marketing-orders') || hasPermission('manager-registration') : hasPermission(page.id))
+                const canShow = (page.id === 'employees' || page.id === 'monthly-targets') ? user?.role === 'Admin' : page.id === 'alerts' ? true : (page.id === 'office-services' ? hasPermission('marketing-orders') || hasPermission('office-services') : page.id === 'manager-registration' ? hasPermission('marketing-orders') || hasPermission('manager-registration') : page.id === 'product-management' ? (hasPermission('product-management') || hasPermission('finances')) : hasPermission(page.id))
                 if (!canShow) return null
                 return (
                   <button
@@ -484,10 +515,21 @@ const Dashboard = () => {
 
         {/* Sections */}
         {visibleSections.map((section, sectionIndex) => {
-          const firstRowTitles = ['المنشآت', 'العملاء', 'التراخيص والاستشارات القانونية']
-          const isFirstRowTriple = section.title === 'المنشآت' && visibleSections[sectionIndex + 1]?.title === 'العملاء' && visibleSections[sectionIndex + 2]?.title === 'التراخيص والاستشارات القانونية'
-          const isSecondOrThirdOfTriple = (section.title === 'العملاء' || section.title === 'التراخيص والاستشارات القانونية') && sectionIndex > 0 && firstRowTitles.includes(visibleSections[sectionIndex - 1]?.title)
-          if (isSecondOrThirdOfTriple) return null
+          /** دمج الصف الثلاثي فقط عندما تظهر المنشآت + العملاء + التراخيص متتالية؛ وإلا كان قسم العملاء يُخفى خطأً (مثلاً: صلاحية عملاء مع منشآت دون تراخيص). */
+          const firstRowTripleStart = visibleSections.findIndex(
+            (s, i) =>
+              s.title === 'المنشآت' &&
+              visibleSections[i + 1]?.title === 'العملاء' &&
+              visibleSections[i + 2]?.title === 'التراخيص والاستشارات القانونية'
+          )
+          const isFirstRowTriple =
+            firstRowTripleStart !== -1 &&
+            sectionIndex === firstRowTripleStart &&
+            section.title === 'المنشآت'
+          const isMergedIntoFirstRowTriple =
+            firstRowTripleStart !== -1 &&
+            (sectionIndex === firstRowTripleStart + 1 || sectionIndex === firstRowTripleStart + 2)
+          if (isMergedIntoFirstRowTriple) return null
 
           const marketingSec = visibleSections.find((s) => s.title === 'التسويق')
           const efficiencySec = visibleSections.find((s) => s.title === 'رفع كفاءة')

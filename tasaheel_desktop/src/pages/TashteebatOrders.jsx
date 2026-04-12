@@ -8,6 +8,12 @@ import NeighborhoodSelect from '../components/NeighborhoodSelect'
 
 const getTodayDate = () => new Date().toISOString().split('T')[0]
 
+const toMoneyNumber = (v) => {
+  const n = Number(v)
+  return Number.isFinite(n) ? n : 0
+}
+const calcNetAmount = (gross, expenses) => Math.max(0, toMoneyNumber(gross) - Math.max(0, toMoneyNumber(expenses)))
+
 const initialClientData = {
   client_name: '',
   client_job: '',
@@ -16,6 +22,7 @@ const initialClientData = {
   client_email: '',
   client_phone: '',
   service_price: '',
+  service_expenses: '',
   amount_paid: '',
   order_status: '',
   client_role: '',
@@ -107,11 +114,36 @@ const TashteebatOrders = () => {
       setClientData({
         ...initialClientData,
         ...cd,
+        service_expenses:
+          selectedRecord.service_expenses != null && selectedRecord.service_expenses !== ''
+            ? String(selectedRecord.service_expenses)
+            : cd.service_expenses != null
+              ? String(cd.service_expenses)
+              : '',
         registration_date: cd.registration_date || (selectedRecord.created_at ? String(selectedRecord.created_at).split('T')[0] : ''),
       })
       setEstablishmentData({ ...initialEstablishmentData, ...(selectedRecord.establishment_data || {}) })
     }
   }, [selectedRecord])
+
+  useEffect(() => {
+    let cancelled = false
+    const id = selectedRecord?.id
+    if (!id) return undefined
+    ;(async () => {
+      try {
+        const d = await dataApi.getFinanceRequestDetails('marketing_order', id)
+        if (cancelled || !d) return
+        setClientData((p) => ({
+          ...p,
+          amount_paid: d.paid_amount != null ? String(d.paid_amount) : p.amount_paid,
+        }))
+      } catch (_) {}
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [selectedRecord?.id])
 
   const clearForm = () => {
     setSelectedRecord(null)
@@ -147,13 +179,17 @@ const TashteebatOrders = () => {
         ...clientData,
         registration_date: clientData.registration_date || (!selectedRecord?.id ? getTodayDate() : ''),
       }
+      const gross = toMoneyNumber(clientData.service_price)
+      const svcExp = Math.max(0, toMoneyNumber(clientData.service_expenses))
+      const netForFinance = calcNetAmount(gross, svcExp)
       const payload = {
         id: selectedRecord?.id,
         order_type: 'tashteebat',
         client_data: clientWithReg,
         establishment_data: establishmentData,
         order_data: { main_type: 'tashteebat' },
-        price: Number(clientData.service_price || 0),
+        price: gross,
+        service_expenses: svcExp,
         paid_amount: Number(clientData.amount_paid || 0),
       }
       // تسجيل العميل والمنشأة تلقائياً في قوائم العملاء والمنشآت
@@ -185,7 +221,12 @@ const TashteebatOrders = () => {
       if (selectedRecord?.id) {
         const res = await dataApi.updateMarketingOrder(selectedRecord.id, payload)
         if (res?.success) {
-          await dataApi.syncFinanceRequestRecord({ moduleKey: 'marketing_order', requestId: selectedRecord.id, title: syncTitle, payload })
+          await dataApi.syncFinanceRequestRecord({
+            moduleKey: 'marketing_order',
+            requestId: selectedRecord.id,
+            title: syncTitle,
+            payload: { ...payload, price: netForFinance },
+          })
           setSuccess('تم تحديث البيانات بنجاح')
           fetchSavedRecords(recordsSearch)
         } else {
@@ -194,7 +235,12 @@ const TashteebatOrders = () => {
       } else {
         const res = await dataApi.createMarketingOrder(payload)
         if (res?.success) {
-          await dataApi.syncFinanceRequestRecord({ moduleKey: 'marketing_order', requestId: res.id, title: syncTitle, payload })
+          await dataApi.syncFinanceRequestRecord({
+            moduleKey: 'marketing_order',
+            requestId: res.id,
+            title: syncTitle,
+            payload: { ...payload, price: netForFinance },
+          })
           setSuccess('تم الحفظ بنجاح')
           setSelectedRecord({ id: res.id })
           fetchSavedRecords(recordsSearch)
@@ -315,8 +361,16 @@ const TashteebatOrders = () => {
                     </div>
                     <div><label className="block text-sm font-medium text-slate-400 mb-1">ايميل العميل</label><input name="client_email" type="email" value={clientData.client_email} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
                     <div><label className="block text-sm font-medium text-slate-400 mb-1">تليفون العميل<span className="text-red-500 text-xs mr-0.5">*</span></label><input name="client_phone" value={clientData.client_phone} onChange={handleClientChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
-                    <div><label className="block text-sm font-medium text-slate-400 mb-1">سعر الخدمة</label><input name="service_price" type="number" step="1" value={clientData.service_price} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="0.00" /></div>
-                    <div><label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label><input name="amount_paid" type="number" step="1" value={clientData.amount_paid} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="0.00" /></div>
+                    <div><label className="block text-sm font-medium text-slate-400 mb-1">قيمة الخدمة (إجمالي)</label><input name="service_price" type="number" step="0.01" min="0" value={clientData.service_price} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="0.00" /></div>
+                    <div><label className="block text-sm font-medium text-slate-400 mb-1">مصاريف الخدمة</label><input name="service_expenses" type="number" step="0.01" min="0" value={clientData.service_expenses} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="0.00" /></div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">صافي المبلغ في الماليات</label>
+                      <div className="w-full px-4 py-2 rounded-xl bg-slate-900/50 border border-slate-600/40 text-cyan-200 font-medium">
+                        {calcNetAmount(clientData.service_price, clientData.service_expenses).toFixed(2)}
+                      </div>
+                      <p className="text-xs text-slate-500 mt-1">الصافي = قيمة الخدمة − مصاريف الخدمة (لا يقل عن صفر)</p>
+                    </div>
+                    <div><label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label><input name="amount_paid" type="number" step="0.01" min="0" value={clientData.amount_paid} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="0.00" /></div>
                     <div><label className="block text-sm font-medium text-slate-400 mb-1">حالة الطلب</label><input name="order_status" value={clientData.order_status} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
                     <div><label className="block text-sm font-medium text-slate-400 mb-1">صفة العميل</label><input name="client_role" value={clientData.client_role} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
                     <div><label className="block text-sm font-medium text-slate-400 mb-1">تاريخ تسجيل الطلب</label><input name="registration_date" type="date" value={clientData.registration_date || ''} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>

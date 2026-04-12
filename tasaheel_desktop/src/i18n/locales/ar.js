@@ -40,6 +40,7 @@ const ar = {
       last: 'آخر: {{time}}',
     },
     activeAlerts: 'تنبيهات نشطة',
+    monthlyTargetsOpen: 'فتح إعداد التارجت الشهري',
     role: 'دورك',
     searchPlaceholder: 'ابحث عن وحدة...',
     pinned: 'المثبتة',

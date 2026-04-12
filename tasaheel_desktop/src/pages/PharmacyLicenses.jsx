@@ -5,12 +5,21 @@ import AutoCompleteInput from '../components/AutoCompleteInput'
 import LogoImg from '../components/LogoImg'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { useToast } from '../contexts/ToastContext'
+import { useAuth } from '../contexts/AuthContext'
 import CollapsibleSection from '../components/CollapsibleSection'
 import BranchFilter from '../components/BranchFilter'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
 import LegalConsultations from './LegalConsultations'
 import { GOVERNORATES } from '../config/governorates'
 import { triggerPrint } from '../utils/print'
+import {
+  migrateLegacyNotes,
+  mergeDraftIntoStoredNotes,
+  removeNoteFromObject,
+  getNoteAuthorFromWindow,
+} from '../utils/timestampedNotes'
+import TimestampedNotesBlock from '../components/TimestampedNotesBlock'
+import MonthlyTargetProgress from '../components/MonthlyTargetProgress'
 
 const DEFAULT_LICENSE_TYPES = ['صيدلية عامة', 'محل خزن تابع صيدلية', 'صيدلية خاصة بمستشفى', 'مخازن', 'ملحق تابع مخزن ادوية', 'عيادة خاصة', 'عيادة تخصصية', 'مركز طبي متخصص', 'مستشفى']
 
@@ -51,6 +60,8 @@ const LICENSE_ISSUED_DONE_KEY = 'license_issued_done'
 const LICENSE_ISSUED_DONE_AT_KEY = 'license_issued_done_at'
 const FULFILLMENT_ORDER_STORAGE_KEY = 'tasaheel.pharmacyLicenses.fulfillmentOrder.v1'
 
+const isAreasLicenseType = (lt) => (lt || '').startsWith('تعديل رسم هندسي')
+
 const normalizeLocationData = (value) => {
   if (!value) return {}
   if (typeof value === 'object') return value
@@ -58,6 +69,22 @@ const normalizeLocationData = (value) => {
     try { return JSON.parse(value || '{}') } catch { return {} }
   }
   return {}
+}
+
+/** للعرض في القوائم والبطاقات: اسم العميل أولاً، ثم اسم الصاحب من بيانات الموقع، ثم «بدون اسم». */
+const getLicenseRecordDisplayName = (record) => {
+  if (!record) return 'بدون اسم'
+  const client = (record.client_name || '').trim()
+  if (client) return client
+  const ld = normalizeLocationData(record.location_data)
+  const owner =
+    (ld.owner_name || '').trim() ||
+    (ld.pharmacy_owner || '').trim() ||
+    (ld.license_applicant || '').trim()
+  if (owner) return owner
+  const est = (ld.establishment_name || '').trim()
+  if (est) return est
+  return 'بدون اسم'
 }
 
 const toDateOnly = (d) => {
@@ -275,6 +302,11 @@ const getDefaultProposedDate = () => {
 }
 
 const toDateInputValue = (val) => (val ? String(val).replace(/\//g, '-') : getDefaultProposedDate())
+const toMoneyNumber = (v) => {
+  const n = Number(v)
+  return Number.isFinite(n) ? n : 0
+}
+const calcNetAmount = (serviceValue, serviceExpenses) => Math.max(0, toMoneyNumber(serviceValue) - Math.max(0, toMoneyNumber(serviceExpenses)))
 
 const initialFormData = {
   license_type: '',
@@ -286,6 +318,7 @@ const initialFormData = {
   client_job: '',
   client_role: '',
   service_value: '',
+  service_expenses: '',
   amount_paid: '',
   proposed_end_date: getDefaultProposedDate(),
 }
@@ -316,6 +349,7 @@ const initialLocationData = {
   shop_possession: '',
   location_link: '',
   location_notes: '',
+  notes_log: [],
   // بيانات صاحب الرخصة
   owner_name: '',
   owner_address: '',
@@ -555,12 +589,14 @@ const PharmacyLicenses = () => {
   const [selectedLicense, setSelectedLicense] = useState(null)
   const [formData, setFormData] = useState(initialFormData)
   const [locationData, setLocationData] = useState(initialLocationData)
+  const [locationNotesDraft, setLocationNotesDraft] = useState('')
   const [loading, setLoading] = useState(false)
   const [fetching, setFetching] = useState(false)
   const PAGE_SIZE = 40
   const [recordsPage, setRecordsPage] = useState(1)
   const [followUpPage, setFollowUpPage] = useState(1)
   const { showToast } = useToast()
+  const { user } = useAuth()
   const location = useLocation()
   const [activeTab, setActiveTab] = useState('التراخيص')
   const [fulfillmentOrderMap, setFulfillmentOrderMap] = useState(() => {
@@ -619,8 +655,8 @@ const PharmacyLicenses = () => {
 
   const initialTransferData = {
     client_name: '', client_job: '', client_address: '', client_phone: '', national_id: '',
-    tasaheel: false, client_email: '', client_role: '', order_status: '', service_price: '',
-    amount_paid: '', proposed_end_date: getDefaultProposedDate(), notes: '',
+    tasaheel: false, client_email: '', client_role: '', order_status: '', service_price: '', service_expenses: '',
+    amount_paid: '', proposed_end_date: getDefaultProposedDate(), notes: '', notes_log: [],
     establishment_name: '', establishment_address: '', establishment_neighborhood: '',
     establishment_status: '', establishment_type: '', owner_name: '', property_owner: '',
     license_number: '', license_date: '', sub_syndicate: '', shop_possession: '', location_link: '',
@@ -636,12 +672,12 @@ const PharmacyLicenses = () => {
   // نقل ملكية مخزن: نفس بيانات ترخيص مخزن + بيانات المشتري
   const initialTransferWarehouseData = {
     client_name: '', client_address: '', client_national_id: '', client_mobile: '', client_email: '',
-    client_job: '', client_role: '', order_status: '', service_price: '', amount_paid: '',
-    proposed_end_date: getDefaultProposedDate(), notes: '',
+    client_job: '', client_role: '', order_status: '', service_price: '', service_expenses: '', amount_paid: '',
+    proposed_end_date: getDefaultProposedDate(), notes: '', notes_log: [],
     shop_area: '', warehouse_name: '', shop_height: '', shop_address: '', floors_count: '',
     neighborhood: '', shop_condition: '', property_license: '', shop_possession: '',
     has_bathroom: false, has_water_meter: false, has_electricity_meter: false,
-    property_owner: '', request_status: '', location_link: '', location_notes: '', envelope_send_date: '',
+    property_owner: '', request_status: '', location_link: '', location_notes: '', location_notes_log: [], envelope_send_date: '',
     warehouse_fulfillment_possession_document: false,
     warehouse_fulfillment_possession_document_images: [],
     warehouse_fulfillment_electricity: false,
@@ -685,12 +721,12 @@ const PharmacyLicenses = () => {
   // تجديد مدة سريان مخزن: نفس بيانات ترخيص مخازن مع استيفاء مختلف
   const initialRenewalWarehouseData = {
     client_name: '', client_address: '', client_national_id: '', client_mobile: '', client_email: '',
-    client_job: '', client_role: '', service_value: '', amount_paid: '', proposed_end_date: getDefaultProposedDate(), notes: '',
+    client_job: '', client_role: '', service_value: '', service_expenses: '', amount_paid: '', proposed_end_date: getDefaultProposedDate(), notes: '', notes_log: [],
     owner_name: '', owner_address: '', owner_national_id: '', owner_mobile: '', owner_email: '',
     shop_area: '', warehouse_name: '', shop_height: '', shop_address: '', floors_count: '',
     neighborhood: '', shop_condition: '', property_license: '', shop_possession: '',
     has_bathroom: false, has_water_meter: false, has_electricity_meter: false,
-    property_owner: '', request_status: '', location_link: '', location_notes: '', envelope_send_date: '',
+    property_owner: '', request_status: '', location_link: '', location_notes: '', location_notes_log: [], envelope_send_date: '',
     renewal_fulfillment_gsdp: false, renewal_fulfillment_gsdp_images: [],
     renewal_fulfillment_vehicle_license: false, renewal_fulfillment_vehicle_license_images: [],
     renewal_fulfillment_commercial_registry: false, renewal_fulfillment_commercial_registry_images: [],
@@ -706,16 +742,24 @@ const PharmacyLicenses = () => {
 
   const initialAreasData = {
     client_name: '', client_job: '', client_address: '', client_email: '', national_id: '', client_phone: '',
-    service_price: '', amount_paid: '', order_status: '', client_role: '', proposed_end_date: getDefaultProposedDate(),
-    tasaheel: false, notes: '',
+    service_price: '', service_expenses: '', amount_paid: '', order_status: '', client_role: '', proposed_end_date: getDefaultProposedDate(),
+    tasaheel: false, notes: '', notes_log: [],
     establishment_name: '', establishment_address: '', establishment_neighborhood: '', establishment_status: '',
     owner_name: '', license_number: '', current_area: '', property_license: '', added_part_possession: '',
     license_photo: false, engineering_drawing: false, district_reply: false, old_engineering_drawing: false, tawkeel_tasaheel: false, area_to_add: '', area_to_delete: '', pharmacy_height: '', location_link: '',
     license_photo_image: '', engineering_drawing_image: '', district_reply_image: '', old_engineering_drawing_image: '', tawkeel_tasaheel_image: '',
     modify_pharmacy_door: false,
+    daily_withholding: '',
+    daily_withholding_reason: '',
   }
   const [areasMode, setAreasMode] = useState(null)
   const [areasData, setAreasData] = useState(initialAreasData)
+  const [areasNotesDraft, setAreasNotesDraft] = useState('')
+  const [transferNotesDraft, setTransferNotesDraft] = useState('')
+  const [transferWarehouseNotesDraft, setTransferWarehouseNotesDraft] = useState('')
+  const [transferWarehouseLocationNotesDraft, setTransferWarehouseLocationNotesDraft] = useState('')
+  const [renewalNotesDraft, setRenewalNotesDraft] = useState('')
+  const [renewalLocationNotesDraft, setRenewalLocationNotesDraft] = useState('')
 
   const handleAreasChange = (e) => {
     const { name, value, type, checked } = e.target
@@ -724,7 +768,7 @@ const PharmacyLicenses = () => {
 
   const initialExtractReplaceData = {
     client_name: '', client_job: '', national_id: '', client_address: '', client_email: '', client_phone: '',
-    request_type: '', service_price: '', amount_paid: '', order_status: '', client_role: '',
+    request_type: '', service_price: '', service_expenses: '', amount_paid: '', order_status: '', client_role: '',
     proposed_end_date: getDefaultProposedDate(), tasaheel: false, notes: '',
     establishment_name: '', establishment_address: '', establishment_neighborhood: '', establishment_status: '',
     location_link: '', owner_name: '', property_owner: '', license_number: '', shop_possession: '',
@@ -738,11 +782,13 @@ const PharmacyLicenses = () => {
 
   const initialEngineeringData = {
     client_name: '', client_address: '', national_id: '', client_phone: '', client_email: '',
-    service_price: '', amount_paid: '', proposed_end_date: getDefaultProposedDate(),
+    service_price: '', service_expenses: '', amount_paid: '', proposed_end_date: getDefaultProposedDate(),
     add_mezzanine: false, add_bathroom: false, modify_pharmacy_door: false,
     license_photo: false, engineering_drawing: false,
     establishment_name: '', establishment_address: '', establishment_neighborhood: '', establishment_status: '',
     owner_name: '', license_number: '', area: '', pharmacy_height: '', location_link: '',
+    daily_withholding: '',
+    daily_withholding_reason: '',
   }
   const [engineeringData, setEngineeringData] = useState(initialEngineeringData)
 
@@ -753,7 +799,7 @@ const PharmacyLicenses = () => {
 
   const initialCancelLicenseData = {
     client_name: '', client_address: '', national_id: '', client_phone: '', client_email: '',
-    service_price: '', amount_paid: '', proposed_end_date: getDefaultProposedDate(),
+    service_price: '', service_expenses: '', amount_paid: '', proposed_end_date: getDefaultProposedDate(),
     cancel_reason: '', court_termination: false,
     establishment_name: '', establishment_address: '', establishment_neighborhood: '', establishment_status: '',
     owner_name: '', license_number: '', pharmacy_status: '', signboard: '',
@@ -917,6 +963,13 @@ const PharmacyLicenses = () => {
 
   const loadRecordIntoForm = (record) => {
     if (!record) return
+    setLocationNotesDraft('')
+    setAreasNotesDraft('')
+    setTransferNotesDraft('')
+    setTransferWarehouseNotesDraft('')
+    setTransferWarehouseLocationNotesDraft('')
+    setRenewalNotesDraft('')
+    setRenewalLocationNotesDraft('')
     setSelectedLicense(record)
     setSelectedEstablishment(record.establishment_id ? { id: record.establishment_id } : null)
     setFormData({
@@ -929,20 +982,29 @@ const PharmacyLicenses = () => {
       client_job: record.client_job || '',
       client_role: record.client_role || '',
       service_value: record.service_value ?? '',
+      service_expenses: record.service_expenses ?? '',
       amount_paid: record.amount_paid ?? '',
       proposed_end_date: toDateInputValue(record.proposed_end_date),
     })
+    dataApi.getFinanceRequestDetails('pharmacy_license', record.id).then((fd) => {
+      if (!fd) return
+      setFormData((prev) => ({ ...prev, amount_paid: fd.paid_amount ?? prev.amount_paid }))
+    }).catch(() => {})
     try {
       const ld = typeof record.location_data === 'string' ? JSON.parse(record.location_data) : record.location_data
       const lt = record.license_type || ''
+      const recordDateFallback = record?.updated_at || record?.created_at
       if (lt === 'نقل ملكية' && ld) {
         if (ld.transfer_kind === 'مخزن') {
           setTransferKind('مخزن')
-          setTransferWarehouseData({ ...initialTransferWarehouseData, ...ld })
+          let tw = { ...initialTransferWarehouseData, ...ld }
+          tw = migrateLegacyNotes(tw, 'notes', 'notes_log', recordDateFallback)
+          tw = migrateLegacyNotes(tw, 'location_notes', 'location_notes_log', recordDateFallback)
+          setTransferWarehouseData(tw)
           setTransferData(initialTransferData)
-} else {
-        setTransferKind(ld.transfer_kind || 'صيدلية')
-          setTransferData({ ...initialTransferData, ...ld })
+        } else {
+          setTransferKind(ld.transfer_kind || 'صيدلية')
+          setTransferData(migrateLegacyNotes({ ...initialTransferData, ...ld }, 'notes', 'notes_log', recordDateFallback))
           setTransferWarehouseData(initialTransferWarehouseData)
         }
       } else {
@@ -951,13 +1013,17 @@ const PharmacyLicenses = () => {
         setTransferWarehouseData(initialTransferWarehouseData)
       }
       if (lt === 'تجديد مدة سريان مخزن' && ld) {
-        setRenewalWarehouseData({ ...initialRenewalWarehouseData, ...ld })
+        let rw = { ...initialRenewalWarehouseData, ...ld }
+        rw = migrateLegacyNotes(rw, 'notes', 'notes_log', recordDateFallback)
+        rw = migrateLegacyNotes(rw, 'location_notes', 'location_notes_log', recordDateFallback)
+        setRenewalWarehouseData(rw)
       } else {
         setRenewalWarehouseData(initialRenewalWarehouseData)
       }
       if (lt.startsWith('تعديل رسم هندسي') && ld) {
         setAreasMode(lt.includes('حذف') ? 'delete' : (lt.includes('تعديل داخلي') ? 'internal' : 'add'))
-        setAreasData({ ...initialAreasData, ...ld })
+        const mergedAreas = migrateLegacyNotes({ ...initialAreasData, ...ld }, 'notes', 'notes_log', record?.updated_at || record?.created_at)
+        setAreasData(mergedAreas)
       }
       if (ld) {
         if (lt === 'تجديد مدة سريان مخزن') {
@@ -973,7 +1039,7 @@ const PharmacyLicenses = () => {
             if (!merged.fulfillment_electricity_image) merged.fulfillment_electricity_image = ld.fulfillment_electricity_water_image
             if (!merged.fulfillment_water_image) merged.fulfillment_water_image = ld.fulfillment_electricity_water_image
           }
-          setLocationData(merged)
+          setLocationData(migrateLegacyNotes(merged, 'location_notes', 'notes_log', record?.updated_at || record?.created_at))
         }
       } else {
         setLocationData(initialLocationData)
@@ -989,6 +1055,13 @@ const PharmacyLicenses = () => {
     setSelectedLicense(null)
     setSelectedEstablishment(null)
     setFormData({ ...initialFormData, proposed_end_date: getDefaultProposedDate() })
+    setLocationNotesDraft('')
+    setAreasNotesDraft('')
+    setTransferNotesDraft('')
+    setTransferWarehouseNotesDraft('')
+    setTransferWarehouseLocationNotesDraft('')
+    setRenewalNotesDraft('')
+    setRenewalLocationNotesDraft('')
     setLocationData(initialLocationData)
     setTransferData(initialTransferData)
     setTransferKind(null)
@@ -1075,6 +1148,38 @@ const PharmacyLicenses = () => {
     } catch { setFollowUpRecords([]) }
   }
 
+  const handleDeleteLicensePermanent = async (record) => {
+    if (!record?.id) return
+    setConfirmOpen(false)
+    setLoading(true)
+    try {
+      const res = await dataApi.deletePharmacyLicensePermanent(record.id)
+      if (!res?.success) {
+        showToast(res?.error || 'فشل الحذف', 'error')
+        return
+      }
+      showToast('تم الحذف النهائي للطلب؛ خُصمت مدفوعات الخزنة المرتبطة إن وُجدت', 'success')
+      if (selectedRecord?.id === record.id) {
+        setSelectedRecord(null)
+        setSelectedLicense(null)
+        setSelectedEstablishment(null)
+      }
+      if (selectedLicense?.id === record.id) {
+        setSelectedLicense(null)
+      }
+      if (activeTab === 'التراخيص') {
+        await fetchSavedRecords(recordsSearch, recordsFilterLicenseType || undefined, undefined, !recordsFilterLicenseType)
+      } else {
+        await fetchSavedRecords(recordsSearch)
+      }
+      await refreshFollowUpRecords()
+    } catch (e) {
+      showToast(e?.message || 'فشل الحذف', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
   const handleMarkLicenseIssued = async (record, e) => {
     e?.stopPropagation?.()
     if (!record?.id) return
@@ -1129,7 +1234,10 @@ const PharmacyLicenses = () => {
         const paid = isLegal ? (Number(r.paid_amount) || 0) : (Number(r.amount_paid) || 0)
         const tot = (tx && tx.totals) ? tx.totals : {}
         resolvedDetails = {
-          customer_name: req.customer_name || 'بدون اسم',
+          customer_name:
+            req.customer_name ||
+            (!isLegal && r ? getLicenseRecordDisplayName(r) : '') ||
+            'بدون اسم',
           title: req.title || '',
           price,
           paid_amount: paid,
@@ -1363,6 +1471,8 @@ const PharmacyLicenses = () => {
     e.preventDefault()
     setLoading(true)
     try {
+      const author = getNoteAuthorFromWindow()
+      const locFinal = mergeDraftIntoStoredNotes(locationData, 'location_notes', 'notes_log', locationNotesDraft, { by: author })
       const data = {
         id: generateUUID(),
         establishment_id: selectedEstablishment?.id || null,
@@ -1374,10 +1484,12 @@ const PharmacyLicenses = () => {
         client_email: formData.client_email || null,
         client_job: formData.client_job || null,
         client_role: formData.client_role || null,
-        service_value: parseFloat(formData.service_value) || 0,
+        service_value: toMoneyNumber(formData.service_value),
+        service_expenses: Math.max(0, toMoneyNumber(formData.service_expenses)),
+        net_amount: calcNetAmount(formData.service_value, formData.service_expenses),
         amount_paid: parseFloat(formData.amount_paid) || 0,
         proposed_end_date: formData.proposed_end_date || null,
-        location_data: JSON.stringify(locationData),
+        location_data: JSON.stringify(locFinal),
       }
       // حفظ عميل جديد في قوائم العملاء إن لم يكن موجوداً
       await ensureCustomerExists({
@@ -1390,30 +1502,30 @@ const PharmacyLicenses = () => {
         generalSyndicateRegistration: formData.general_syndicate_registration,
         branchSyndicateRegistration: formData.branch_syndicate_registration,
         graduationYear: formData.graduation_year,
-        neighborhood: locationData.pharmacy_neighborhood,
+        neighborhood: locFinal.pharmacy_neighborhood,
         branchFilter,
       })
       // حفظ بيانات صاحب الرخصة كعميل في حال كان مختلفاً عن بيانات العميل الأساسية
-      const licenseOwnerName = locationData.owner_name || locationData.pharmacy_owner || ''
+      const licenseOwnerName = locFinal.owner_name || locFinal.pharmacy_owner || ''
       if ((licenseOwnerName || '').trim()) {
         await ensureCustomerExists({
           name: licenseOwnerName,
-          phone: locationData.owner_mobile,
-          address: locationData.owner_address || locationData.pharmacy_address || locationData.shop_address || data.client_address,
-          nationalId: locationData.owner_national_id,
-          email: locationData.owner_email,
-          professionalLicense: locationData.professional_license,
-          generalSyndicateRegistration: locationData.general_registration_number,
-          branchSyndicateRegistration: locationData.sub_registration_number,
-          graduationYear: locationData.graduation_year,
+          phone: locFinal.owner_mobile,
+          address: locFinal.owner_address || locFinal.pharmacy_address || locFinal.shop_address || data.client_address,
+          nationalId: locFinal.owner_national_id,
+          email: locFinal.owner_email,
+          professionalLicense: locFinal.professional_license,
+          generalSyndicateRegistration: locFinal.general_registration_number,
+          branchSyndicateRegistration: locFinal.sub_registration_number,
+          graduationYear: locFinal.graduation_year,
           branchFilter,
         })
       }
       // حفظ منشأة جديدة في قوائم المنشآت إن لم تكن موجودة، مع أكبر قدر ممكن من البيانات المشتركة
       await ensureEstablishmentExists({
-        name: locationData.establishment_name,
+        name: locFinal.establishment_name,
         licenseType: formData.license_type,
-        locationData,
+        locationData: locFinal,
         branchFilter,
       })
       const result = await dataApi.createPharmacyLicense(data)
@@ -1422,10 +1534,11 @@ const PharmacyLicenses = () => {
           moduleKey: 'pharmacy_license',
           requestId: data.id,
           title: data.license_type || 'ترخيص',
-          payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
+          payload: { price: data.net_amount, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
         })
         showToast('تم التسجيل بنجاح', 'success')
         setFormData(initialFormData)
+        setLocationNotesDraft('')
         setLocationData(initialLocationData)
         setSelectedEstablishment(null)
         setSelectedLicense(null)
@@ -1440,13 +1553,25 @@ const PharmacyLicenses = () => {
     }
   }
 
+  const buildTransferLocationPayloadForSave = () => {
+    const author = getNoteAuthorFromWindow()
+    const isWarehouseTransfer = transferKind === 'مخزن'
+    if (isWarehouseTransfer) {
+      let tw = mergeDraftIntoStoredNotes(transferWarehouseData, 'notes', 'notes_log', transferWarehouseNotesDraft, { by: author })
+      tw = mergeDraftIntoStoredNotes(tw, 'location_notes', 'location_notes_log', transferWarehouseLocationNotesDraft, { by: author })
+      return { locationPayload: { transfer_kind: 'مخزن', ...tw }, mergedWarehouse: tw, mergedPharmacy: null }
+    }
+    const td = mergeDraftIntoStoredNotes(transferData, 'notes', 'notes_log', transferNotesDraft, { by: author })
+    return { locationPayload: { ...td, transfer_kind: 'صيدلية' }, mergedPharmacy: td, mergedWarehouse: null }
+  }
+
   const handleTransferRegister = async (e) => {
     e.preventDefault()
     setLoading(true)
     try {
       const isWarehouseTransfer = transferKind === 'مخزن'
-      const payload = isWarehouseTransfer ? transferWarehouseData : transferData
-      const locationPayload = isWarehouseTransfer ? { transfer_kind: 'مخزن', ...transferWarehouseData } : { ...transferData, transfer_kind: 'صيدلية' }
+      const { locationPayload, mergedPharmacy, mergedWarehouse } = buildTransferLocationPayloadForSave()
+      const payload = isWarehouseTransfer ? mergedWarehouse : mergedPharmacy
       const data = {
         id: generateUUID(),
         establishment_id: selectedEstablishment?.id || null,
@@ -1458,7 +1583,9 @@ const PharmacyLicenses = () => {
         client_email: payload.client_email || null,
         client_job: payload.client_job || null,
         client_role: payload.client_role || null,
-        service_value: parseFloat(payload.service_price ?? payload.service_value) || 0,
+        service_value: toMoneyNumber(payload.service_price ?? payload.service_value),
+        service_expenses: Math.max(0, toMoneyNumber(payload.service_expenses)),
+        net_amount: calcNetAmount(payload.service_price ?? payload.service_value, payload.service_expenses),
         amount_paid: parseFloat(payload.amount_paid) || 0,
         proposed_end_date: payload.proposed_end_date || null,
         location_data: JSON.stringify(locationPayload),
@@ -1541,9 +1668,15 @@ const PharmacyLicenses = () => {
           moduleKey: 'pharmacy_license',
           requestId: data.id,
           title: transferTitle,
-          payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
+          payload: { price: data.net_amount, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
         })
         showToast('تم التسجيل بنجاح', 'success')
+        if (isWarehouseTransfer) {
+          setTransferWarehouseNotesDraft('')
+          setTransferWarehouseLocationNotesDraft('')
+        } else {
+          setTransferNotesDraft('')
+        }
         setTransferData(initialTransferData)
         setTransferWarehouseData(initialTransferWarehouseData)
         setTransferKind(null)
@@ -1560,100 +1693,47 @@ const PharmacyLicenses = () => {
     }
   }
 
-  const handleRenewalWarehouseRegister = async (e) => {
-    e.preventDefault()
-    setLoading(true)
-    try {
-      const data = {
-        id: generateUUID(),
-        establishment_id: null,
-        license_type: 'تجديد مدة سريان مخزن',
-        client_name: renewalWarehouseData.client_name || null,
-        client_address: renewalWarehouseData.client_address || null,
-        client_national_id: renewalWarehouseData.client_national_id || null,
-        client_mobile: renewalWarehouseData.client_mobile || null,
-        client_email: renewalWarehouseData.client_email || null,
-        client_job: renewalWarehouseData.client_job || null,
-        client_role: renewalWarehouseData.client_role || null,
-        service_value: parseFloat(renewalWarehouseData.service_value) || 0,
-        amount_paid: parseFloat(renewalWarehouseData.amount_paid) || 0,
-        proposed_end_date: renewalWarehouseData.proposed_end_date || null,
-        location_data: JSON.stringify(renewalWarehouseData),
-      }
-      // --- تسجيل العملاء والمنشآت تلقائياً (تجديد مدة سريان مخزن) ---
-      await ensureCustomerExists({
-        name: data.client_name,
-        phone: data.client_mobile,
-        address: data.client_address,
-        nationalId: data.client_national_id,
-        email: data.client_email,
-        branchFilter,
-      })
-      if ((renewalWarehouseData.owner_name || '').trim()) {
-        await ensureCustomerExists({
-          name: renewalWarehouseData.owner_name,
-          phone: renewalWarehouseData.owner_mobile,
-          address: renewalWarehouseData.owner_address || renewalWarehouseData.shop_address || data.client_address,
-          nationalId: renewalWarehouseData.owner_national_id,
-          email: renewalWarehouseData.owner_email,
-          branchFilter,
-        })
-      }
-      await ensureEstablishmentExists({
-        name: renewalWarehouseData.warehouse_name,
-        licenseType: 'مخازن',
-        locationData: renewalWarehouseData,
-        branchFilter,
-      })
-      const result = await dataApi.createPharmacyLicense(data)
-      if (result?.success) {
-        await dataApi.syncFinanceRequestRecord({
-          moduleKey: 'pharmacy_license',
-          requestId: data.id,
-          title: 'تجديد مدة سريان مخزن',
-          payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
-        })
-        showToast('تم التسجيل بنجاح', 'success')
-        setRenewalWarehouseData(initialRenewalWarehouseData)
-        setSelectedRecord(null)
-        fetchSavedRecords(recordsSearch, 'تجديد مدة سريان مخزن')
-      } else {
-        showToast(result?.error || 'فشل في التسجيل', 'error')
-      }
-    } catch (err) {
-      showToast('فشل في التسجيل', 'error')
-    } finally {
-      setLoading(false)
-    }
-  }
+  const buildTransferUpdateBody = (locationPayload) => ({
+    establishment_id: selectedEstablishment?.id || selectedLicense?.establishment_id || null,
+    license_type: 'نقل ملكية',
+    client_name: formData.client_name || null,
+    client_address: formData.client_address || null,
+    client_national_id: formData.client_national_id || null,
+    client_mobile: formData.client_mobile || null,
+    client_email: formData.client_email || null,
+    client_job: formData.client_job || null,
+    client_role: formData.client_role || null,
+    service_value: toMoneyNumber(formData.service_value),
+    service_expenses: Math.max(0, toMoneyNumber(formData.service_expenses)),
+    net_amount: calcNetAmount(formData.service_value, formData.service_expenses),
+    amount_paid: parseFloat(formData.amount_paid) || 0,
+    proposed_end_date: formData.proposed_end_date || null,
+    location_data: JSON.stringify(locationPayload),
+  })
 
-  const handleUpdate = async (e) => {
+  const handleTransferUpdate = async (e) => {
     e.preventDefault()
-    if (!selectedLicense) return
+    if (!selectedLicense?.id || selectedLicense.license_type !== 'نقل ملكية') return
     setLoading(true)
     try {
-      const data = {
-        establishment_id: selectedEstablishment?.id || null,
-        license_type: formData.license_type || null,
-        client_name: formData.client_name || null,
-        client_address: formData.client_address || null,
-        client_national_id: formData.client_national_id || null,
-        client_mobile: formData.client_mobile || null,
-        client_email: formData.client_email || null,
-        client_job: formData.client_job || null,
-        client_role: formData.client_role || null,
-        service_value: parseFloat(formData.service_value) || 0,
-        amount_paid: parseFloat(formData.amount_paid) || 0,
-        proposed_end_date: formData.proposed_end_date || null,
-        location_data: JSON.stringify(locationData),
-      }
+      const isWarehouseTransfer = transferKind === 'مخزن'
+      const { locationPayload, mergedPharmacy, mergedWarehouse } = buildTransferLocationPayloadForSave()
+      const data = buildTransferUpdateBody(locationPayload)
       const result = await dataApi.updatePharmacyLicense(selectedLicense.id, data)
       if (result?.success) {
+        if (isWarehouseTransfer) {
+          setTransferWarehouseNotesDraft('')
+          setTransferWarehouseLocationNotesDraft('')
+          setTransferWarehouseData(mergedWarehouse)
+        } else {
+          setTransferNotesDraft('')
+          setTransferData(mergedPharmacy)
+        }
         await dataApi.syncFinanceRequestRecord({
           moduleKey: 'pharmacy_license',
           requestId: selectedLicense.id,
-          title: data.license_type || selectedLicense.license_type || 'تحديث ترخيص',
-          payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
+          title: isWarehouseTransfer ? 'نقل الملكية - مخزن' : 'نقل الملكية - صيدلية',
+          payload: { price: data.net_amount, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
         })
         showToast('تم تحديث البيانات بنجاح', 'success')
         fetchSavedRecords(recordsSearch)
@@ -1668,10 +1748,338 @@ const PharmacyLicenses = () => {
     }
   }
 
+  const handleTransferPharmacyNoteRemove = async (id) => {
+    const next = removeNoteFromObject(transferData, 'notes', 'notes_log', id)
+    setTransferData(next)
+    if (!selectedLicense?.id || selectedLicense.license_type !== 'نقل ملكية' || transferKind !== 'صيدلية') return
+    setLoading(true)
+    try {
+      const locationPayload = { ...next, transfer_kind: 'صيدلية' }
+      const result = await dataApi.updatePharmacyLicense(selectedLicense.id, buildTransferUpdateBody(locationPayload))
+      if (result?.success) {
+        showToast('تم حذف الملاحظة', 'success')
+        fetchSavedRecords(recordsSearch)
+        refreshFollowUpRecords()
+      } else {
+        showToast(result?.error || 'فشل حفظ حذف الملاحظة', 'error')
+      }
+    } catch {
+      showToast('فشل حفظ حذف الملاحظة', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleTransferWarehouseNoteRemove = async (id) => {
+    const next = removeNoteFromObject(transferWarehouseData, 'notes', 'notes_log', id)
+    setTransferWarehouseData(next)
+    if (!selectedLicense?.id || selectedLicense.license_type !== 'نقل ملكية' || transferKind !== 'مخزن') return
+    setLoading(true)
+    try {
+      const locationPayload = { transfer_kind: 'مخزن', ...next }
+      const result = await dataApi.updatePharmacyLicense(selectedLicense.id, buildTransferUpdateBody(locationPayload))
+      if (result?.success) {
+        showToast('تم حذف الملاحظة', 'success')
+        fetchSavedRecords(recordsSearch)
+        refreshFollowUpRecords()
+      } else {
+        showToast(result?.error || 'فشل حفظ حذف الملاحظة', 'error')
+      }
+    } catch {
+      showToast('فشل حفظ حذف الملاحظة', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleTransferWarehouseLocationNoteRemove = async (id) => {
+    const next = removeNoteFromObject(transferWarehouseData, 'location_notes', 'location_notes_log', id)
+    setTransferWarehouseData(next)
+    if (!selectedLicense?.id || selectedLicense.license_type !== 'نقل ملكية' || transferKind !== 'مخزن') return
+    setLoading(true)
+    try {
+      const locationPayload = { transfer_kind: 'مخزن', ...next }
+      const result = await dataApi.updatePharmacyLicense(selectedLicense.id, buildTransferUpdateBody(locationPayload))
+      if (result?.success) {
+        showToast('تم حذف الملاحظة', 'success')
+        fetchSavedRecords(recordsSearch)
+        refreshFollowUpRecords()
+      } else {
+        showToast(result?.error || 'فشل حفظ حذف الملاحظة', 'error')
+      }
+    } catch {
+      showToast('فشل حفظ حذف الملاحظة', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const buildRenewalWarehouseMerged = () => {
+    const author = getNoteAuthorFromWindow()
+    let rw = mergeDraftIntoStoredNotes(renewalWarehouseData, 'notes', 'notes_log', renewalNotesDraft, { by: author })
+    rw = mergeDraftIntoStoredNotes(rw, 'location_notes', 'location_notes_log', renewalLocationNotesDraft, { by: author })
+    return rw
+  }
+
+  const buildRenewalWarehouseUpdateBody = (rw) => ({
+    establishment_id: selectedEstablishment?.id || selectedLicense?.establishment_id || null,
+    license_type: 'تجديد مدة سريان مخزن',
+    client_name: rw.client_name || null,
+    client_address: rw.client_address || null,
+    client_national_id: rw.client_national_id || null,
+    client_mobile: rw.client_mobile || null,
+    client_email: rw.client_email || null,
+    client_job: rw.client_job || null,
+    client_role: rw.client_role || null,
+    service_value: toMoneyNumber(rw.service_value),
+    service_expenses: Math.max(0, toMoneyNumber(rw.service_expenses)),
+    net_amount: calcNetAmount(rw.service_value, rw.service_expenses),
+    amount_paid: parseFloat(rw.amount_paid) || 0,
+    proposed_end_date: rw.proposed_end_date || null,
+    location_data: JSON.stringify(rw),
+  })
+
+  const handleRenewalWarehouseRegister = async (e) => {
+    e.preventDefault()
+    setLoading(true)
+    try {
+      const rw = buildRenewalWarehouseMerged()
+      const data = {
+        id: generateUUID(),
+        establishment_id: null,
+        license_type: 'تجديد مدة سريان مخزن',
+        client_name: rw.client_name || null,
+        client_address: rw.client_address || null,
+        client_national_id: rw.client_national_id || null,
+        client_mobile: rw.client_mobile || null,
+        client_email: rw.client_email || null,
+        client_job: rw.client_job || null,
+        client_role: rw.client_role || null,
+        service_value: toMoneyNumber(rw.service_value),
+        service_expenses: Math.max(0, toMoneyNumber(rw.service_expenses)),
+        net_amount: calcNetAmount(rw.service_value, rw.service_expenses),
+        amount_paid: parseFloat(rw.amount_paid) || 0,
+        proposed_end_date: rw.proposed_end_date || null,
+        location_data: JSON.stringify(rw),
+      }
+      // --- تسجيل العملاء والمنشآت تلقائياً (تجديد مدة سريان مخزن) ---
+      await ensureCustomerExists({
+        name: data.client_name,
+        phone: data.client_mobile,
+        address: data.client_address,
+        nationalId: data.client_national_id,
+        email: data.client_email,
+        branchFilter,
+      })
+      if ((rw.owner_name || '').trim()) {
+        await ensureCustomerExists({
+          name: rw.owner_name,
+          phone: rw.owner_mobile,
+          address: rw.owner_address || rw.shop_address || data.client_address,
+          nationalId: rw.owner_national_id,
+          email: rw.owner_email,
+          branchFilter,
+        })
+      }
+      await ensureEstablishmentExists({
+        name: rw.warehouse_name,
+        licenseType: 'مخازن',
+        locationData: rw,
+        branchFilter,
+      })
+      const result = await dataApi.createPharmacyLicense(data)
+      if (result?.success) {
+        await dataApi.syncFinanceRequestRecord({
+          moduleKey: 'pharmacy_license',
+          requestId: data.id,
+          title: 'تجديد مدة سريان مخزن',
+          payload: { price: data.net_amount, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
+        })
+        showToast('تم التسجيل بنجاح', 'success')
+        setRenewalNotesDraft('')
+        setRenewalLocationNotesDraft('')
+        setRenewalWarehouseData(initialRenewalWarehouseData)
+        setSelectedRecord(null)
+        fetchSavedRecords(recordsSearch, 'تجديد مدة سريان مخزن')
+      } else {
+        showToast(result?.error || 'فشل في التسجيل', 'error')
+      }
+    } catch (err) {
+      showToast('فشل في التسجيل', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleRenewalWarehouseUpdate = async (e) => {
+    e.preventDefault()
+    if (!selectedLicense?.id || selectedLicense.license_type !== 'تجديد مدة سريان مخزن') return
+    setLoading(true)
+    try {
+      const rw = buildRenewalWarehouseMerged()
+      const data = buildRenewalWarehouseUpdateBody(rw)
+      const result = await dataApi.updatePharmacyLicense(selectedLicense.id, data)
+      if (result?.success) {
+        setRenewalNotesDraft('')
+        setRenewalLocationNotesDraft('')
+        setRenewalWarehouseData(rw)
+        await dataApi.syncFinanceRequestRecord({
+          moduleKey: 'pharmacy_license',
+          requestId: selectedLicense.id,
+          title: 'تجديد مدة سريان مخزن',
+          payload: { price: data.net_amount, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
+        })
+        showToast('تم تحديث البيانات بنجاح', 'success')
+        fetchSavedRecords(recordsSearch)
+        refreshFollowUpRecords()
+      } else {
+        showToast(result?.error || 'فشل في التحديث', 'error')
+      }
+    } catch (err) {
+      showToast('فشل في التحديث', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleRenewalWarehouseNoteRemove = async (id) => {
+    const next = removeNoteFromObject(renewalWarehouseData, 'notes', 'notes_log', id)
+    setRenewalWarehouseData(next)
+    if (!selectedLicense?.id || selectedLicense.license_type !== 'تجديد مدة سريان مخزن') return
+    setLoading(true)
+    try {
+      const result = await dataApi.updatePharmacyLicense(selectedLicense.id, buildRenewalWarehouseUpdateBody(next))
+      if (result?.success) {
+        showToast('تم حذف الملاحظة', 'success')
+        fetchSavedRecords(recordsSearch)
+        refreshFollowUpRecords()
+      } else {
+        showToast(result?.error || 'فشل حفظ حذف الملاحظة', 'error')
+      }
+    } catch {
+      showToast('فشل حفظ حذف الملاحظة', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleRenewalWarehouseLocationNoteRemove = async (id) => {
+    const next = removeNoteFromObject(renewalWarehouseData, 'location_notes', 'location_notes_log', id)
+    setRenewalWarehouseData(next)
+    if (!selectedLicense?.id || selectedLicense.license_type !== 'تجديد مدة سريان مخزن') return
+    setLoading(true)
+    try {
+      const result = await dataApi.updatePharmacyLicense(selectedLicense.id, buildRenewalWarehouseUpdateBody(next))
+      if (result?.success) {
+        showToast('تم حذف الملاحظة', 'success')
+        fetchSavedRecords(recordsSearch)
+        refreshFollowUpRecords()
+      } else {
+        showToast(result?.error || 'فشل حفظ حذف الملاحظة', 'error')
+      }
+    } catch {
+      showToast('فشل حفظ حذف الملاحظة', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleUpdate = async (e) => {
+    e.preventDefault()
+    if (!selectedLicense) return
+    setLoading(true)
+    try {
+      const author = getNoteAuthorFromWindow()
+      const locFinal = mergeDraftIntoStoredNotes(locationData, 'location_notes', 'notes_log', locationNotesDraft, { by: author })
+      const data = {
+        establishment_id: selectedEstablishment?.id || null,
+        license_type: formData.license_type || null,
+        client_name: formData.client_name || null,
+        client_address: formData.client_address || null,
+        client_national_id: formData.client_national_id || null,
+        client_mobile: formData.client_mobile || null,
+        client_email: formData.client_email || null,
+        client_job: formData.client_job || null,
+        client_role: formData.client_role || null,
+        service_value: toMoneyNumber(formData.service_value),
+        service_expenses: Math.max(0, toMoneyNumber(formData.service_expenses)),
+        net_amount: calcNetAmount(formData.service_value, formData.service_expenses),
+        amount_paid: parseFloat(formData.amount_paid) || 0,
+        proposed_end_date: formData.proposed_end_date || null,
+        location_data: JSON.stringify(locFinal),
+      }
+      const result = await dataApi.updatePharmacyLicense(selectedLicense.id, data)
+      if (result?.success) {
+        setLocationNotesDraft('')
+        setLocationData(locFinal)
+        await dataApi.syncFinanceRequestRecord({
+          moduleKey: 'pharmacy_license',
+          requestId: selectedLicense.id,
+          title: data.license_type || selectedLicense.license_type || 'تحديث ترخيص',
+          payload: { price: data.net_amount, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
+        })
+        showToast('تم تحديث البيانات بنجاح', 'success')
+        fetchSavedRecords(recordsSearch)
+        refreshFollowUpRecords()
+      } else {
+        showToast(result?.error || 'فشل في التحديث', 'error')
+      }
+    } catch (err) {
+      showToast('فشل في التحديث', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const persistLocationDataUpdate = async (locFinal) => {
+    if (!selectedLicense?.id) return { success: false }
+    const data = {
+      establishment_id: selectedEstablishment?.id || null,
+      license_type: formData.license_type || null,
+      client_name: formData.client_name || null,
+      client_address: formData.client_address || null,
+      client_national_id: formData.client_national_id || null,
+      client_mobile: formData.client_mobile || null,
+      client_email: formData.client_email || null,
+      client_job: formData.client_job || null,
+      client_role: formData.client_role || null,
+      service_value: toMoneyNumber(formData.service_value),
+      service_expenses: Math.max(0, toMoneyNumber(formData.service_expenses)),
+      net_amount: calcNetAmount(formData.service_value, formData.service_expenses),
+      amount_paid: parseFloat(formData.amount_paid) || 0,
+      proposed_end_date: formData.proposed_end_date || null,
+      location_data: JSON.stringify(locFinal),
+    }
+    return dataApi.updatePharmacyLicense(selectedLicense.id, data)
+  }
+
+  const handleLocationNoteRemove = async (id) => {
+    const next = removeNoteFromObject(locationData, 'location_notes', 'notes_log', id)
+    setLocationData(next)
+    if (!selectedLicense?.id) return
+    setLoading(true)
+    try {
+      const result = await persistLocationDataUpdate(next)
+      if (result?.success) {
+        showToast('تم حذف الملاحظة', 'success')
+        fetchSavedRecords(recordsSearch)
+        refreshFollowUpRecords()
+      } else {
+        showToast(result?.error || 'فشل حفظ حذف الملاحظة', 'error')
+      }
+    } catch {
+      showToast('فشل حفظ حذف الملاحظة', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
   const handleAreasRegister = async (e) => {
     e.preventDefault()
     setLoading(true)
     try {
+      const author = getNoteAuthorFromWindow()
+      const areasFinal = mergeDraftIntoStoredNotes(areasData, 'notes', 'notes_log', areasNotesDraft, { by: author })
       const data = {
         id: generateUUID(),
         establishment_id: null,
@@ -1680,17 +2088,19 @@ const PharmacyLicenses = () => {
           : areasMode === 'internal'
             ? 'تعديل رسم هندسي - تعديل داخلي'
             : 'تعديل رسم هندسي - إضافة',
-        client_name: areasData.client_name || null,
-        client_address: areasData.client_address || null,
-        client_national_id: areasData.national_id || null,
-        client_mobile: areasData.client_phone || null,
-        client_email: areasData.client_email || null,
-        client_job: areasData.client_job || null,
-        client_role: areasData.client_role || null,
-        service_value: parseFloat(areasData.service_price) || 0,
-        amount_paid: parseFloat(areasData.amount_paid) || 0,
-        proposed_end_date: areasData.proposed_end_date || null,
-        location_data: JSON.stringify(areasData),
+        client_name: areasFinal.client_name || null,
+        client_address: areasFinal.client_address || null,
+        client_national_id: areasFinal.national_id || null,
+        client_mobile: areasFinal.client_phone || null,
+        client_email: areasFinal.client_email || null,
+        client_job: areasFinal.client_job || null,
+        client_role: areasFinal.client_role || null,
+        service_value: toMoneyNumber(areasFinal.service_price),
+        service_expenses: Math.max(0, toMoneyNumber(areasFinal.service_expenses)),
+        net_amount: calcNetAmount(areasFinal.service_price, areasFinal.service_expenses),
+        amount_paid: parseFloat(areasFinal.amount_paid) || 0,
+        proposed_end_date: areasFinal.proposed_end_date || null,
+        location_data: JSON.stringify(areasFinal),
       }
       // --- تسجيل العملاء والمنشآت تلقائياً (تعديل رسم هندسي) ---
       await ensureCustomerExists({
@@ -1701,26 +2111,38 @@ const PharmacyLicenses = () => {
         email: data.client_email,
         branchFilter,
       })
-      if ((areasData.owner_name || '').trim()) {
+      if ((areasFinal.owner_name || '').trim()) {
         await ensureCustomerExists({
-          name: areasData.owner_name,
+          name: areasFinal.owner_name,
           phone: '',
-          address: areasData.establishment_address || data.client_address,
+          address: areasFinal.establishment_address || data.client_address,
           nationalId: '',
           email: '',
           branchFilter,
         })
       }
       await ensureEstablishmentExists({
-        name: areasData.establishment_name,
+        name: areasFinal.establishment_name,
         licenseType: 'صيدلية عامة',
-        locationData: areasData,
+        locationData: areasFinal,
         branchFilter,
       })
       const result = await dataApi.createPharmacyLicense(data)
       if (result?.success) {
-        await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: data.id, title: data.license_type, payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
+        await dataApi.syncFinanceRequestRecord({
+          moduleKey: 'pharmacy_license',
+          requestId: data.id,
+          title: data.license_type,
+          payload: {
+            price: data.net_amount,
+            paid_amount: data.amount_paid,
+            client_data: { client_name: data.client_name },
+            daily_withholding: areasFinal.daily_withholding,
+            daily_withholding_reason: areasFinal.daily_withholding_reason,
+          },
+        })
         showToast('تم التسجيل بنجاح', 'success')
+        setAreasNotesDraft('')
         setAreasData(initialAreasData)
         fetchSavedRecords(recordsSearch)
       } else {
@@ -1728,6 +2150,83 @@ const PharmacyLicenses = () => {
       }
     } catch (err) {
       showToast('فشل في التسجيل', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const buildAreasLicenseUpdatePayload = (areasFinal) => ({
+    establishment_id: selectedEstablishment?.id || selectedLicense?.establishment_id || null,
+    license_type: selectedLicense?.license_type || null,
+    client_name: areasFinal.client_name || null,
+    client_address: areasFinal.client_address || null,
+    client_national_id: areasFinal.national_id || null,
+    client_mobile: areasFinal.client_phone || null,
+    client_email: areasFinal.client_email || null,
+    client_job: areasFinal.client_job || null,
+    client_role: areasFinal.client_role || null,
+    service_value: toMoneyNumber(areasFinal.service_price),
+    service_expenses: Math.max(0, toMoneyNumber(areasFinal.service_expenses)),
+    net_amount: calcNetAmount(areasFinal.service_price, areasFinal.service_expenses),
+    amount_paid: parseFloat(areasFinal.amount_paid) || 0,
+    proposed_end_date: areasFinal.proposed_end_date || null,
+    location_data: JSON.stringify(areasFinal),
+  })
+
+  const handleAreasUpdate = async (e) => {
+    e.preventDefault()
+    if (!selectedLicense?.id || !isAreasLicenseType(selectedLicense.license_type)) return
+    setLoading(true)
+    try {
+      const author = getNoteAuthorFromWindow()
+      const areasFinal = mergeDraftIntoStoredNotes(areasData, 'notes', 'notes_log', areasNotesDraft, { by: author })
+      const data = buildAreasLicenseUpdatePayload(areasFinal)
+      const result = await dataApi.updatePharmacyLicense(selectedLicense.id, data)
+      if (result?.success) {
+        setAreasNotesDraft('')
+        setAreasData(areasFinal)
+        await dataApi.syncFinanceRequestRecord({
+          moduleKey: 'pharmacy_license',
+          requestId: selectedLicense.id,
+          title: data.license_type || selectedLicense.license_type || 'تحديث ترخيص',
+          payload: {
+            price: data.net_amount,
+            paid_amount: data.amount_paid,
+            client_data: { client_name: data.client_name },
+            daily_withholding: areasFinal.daily_withholding,
+            daily_withholding_reason: areasFinal.daily_withholding_reason,
+          },
+        })
+        showToast('تم تحديث البيانات بنجاح', 'success')
+        fetchSavedRecords(recordsSearch)
+        refreshFollowUpRecords()
+      } else {
+        showToast(result?.error || 'فشل في التحديث', 'error')
+      }
+    } catch (err) {
+      showToast('فشل في التحديث', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleAreasNoteRemove = async (id) => {
+    const next = removeNoteFromObject(areasData, 'notes', 'notes_log', id)
+    setAreasData(next)
+    if (!selectedLicense?.id || !isAreasLicenseType(selectedLicense.license_type)) return
+    setLoading(true)
+    try {
+      const data = buildAreasLicenseUpdatePayload(next)
+      const result = await dataApi.updatePharmacyLicense(selectedLicense.id, data)
+      if (result?.success) {
+        showToast('تم حذف الملاحظة', 'success')
+        fetchSavedRecords(recordsSearch)
+        refreshFollowUpRecords()
+      } else {
+        showToast(result?.error || 'فشل حفظ حذف الملاحظة', 'error')
+      }
+    } catch {
+      showToast('فشل حفظ حذف الملاحظة', 'error')
     } finally {
       setLoading(false)
     }
@@ -1748,14 +2247,16 @@ const PharmacyLicenses = () => {
         client_email: extractReplaceData.client_email || null,
         client_job: extractReplaceData.client_job || null,
         client_role: extractReplaceData.client_role || null,
-        service_value: parseFloat(extractReplaceData.service_price) || 0,
+        service_value: toMoneyNumber(extractReplaceData.service_price),
+        service_expenses: Math.max(0, toMoneyNumber(extractReplaceData.service_expenses)),
+        net_amount: calcNetAmount(extractReplaceData.service_price, extractReplaceData.service_expenses),
         amount_paid: parseFloat(extractReplaceData.amount_paid) || 0,
         proposed_end_date: extractReplaceData.proposed_end_date || null,
         location_data: JSON.stringify(extractReplaceData),
       }
       const result = await dataApi.createPharmacyLicense(data)
       if (result?.success) {
-        await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: data.id, title: 'استخراج بدل فاقد', payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
+        await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: data.id, title: 'استخراج بدل فاقد', payload: { price: data.net_amount, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
         showToast('تم التسجيل بنجاح', 'success')
         setExtractReplaceData(initialExtractReplaceData)
         fetchSavedRecords(recordsSearch)
@@ -1784,7 +2285,9 @@ const PharmacyLicenses = () => {
         client_email: engineeringData.client_email || null,
         client_job: '',
         client_role: '',
-        service_value: parseFloat(engineeringData.service_price) || 0,
+        service_value: toMoneyNumber(engineeringData.service_price),
+        service_expenses: Math.max(0, toMoneyNumber(engineeringData.service_expenses)),
+        net_amount: calcNetAmount(engineeringData.service_price, engineeringData.service_expenses),
         amount_paid: parseFloat(engineeringData.amount_paid) || 0,
         proposed_end_date: engineeringData.proposed_end_date || null,
         location_data: JSON.stringify(engineeringData),
@@ -1795,7 +2298,13 @@ const PharmacyLicenses = () => {
           moduleKey: 'pharmacy_license',
           requestId: data.id,
           title: 'تعديل رسم هندسي',
-          payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
+          payload: {
+            price: data.net_amount,
+            paid_amount: data.amount_paid,
+            client_data: { client_name: data.client_name },
+            daily_withholding: engineeringData.daily_withholding,
+            daily_withholding_reason: engineeringData.daily_withholding_reason,
+          },
         })
         showToast('تم التسجيل بنجاح', 'success')
         setEngineeringData(initialEngineeringData)
@@ -1825,14 +2334,16 @@ const PharmacyLicenses = () => {
         client_email: cancelLicenseData.client_email || null,
         client_job: '',
         client_role: '',
-        service_value: parseFloat(cancelLicenseData.service_price) || 0,
+        service_value: toMoneyNumber(cancelLicenseData.service_price),
+        service_expenses: Math.max(0, toMoneyNumber(cancelLicenseData.service_expenses)),
+        net_amount: calcNetAmount(cancelLicenseData.service_price, cancelLicenseData.service_expenses),
         amount_paid: parseFloat(cancelLicenseData.amount_paid) || 0,
         proposed_end_date: null,
         location_data: JSON.stringify(cancelLicenseData),
       }
       const result = await dataApi.createPharmacyLicense(data)
       if (result?.success) {
-        await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: data.id, title: 'إلغاء ترخيص', payload: { price: data.service_value, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
+        await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: data.id, title: 'إلغاء ترخيص', payload: { price: data.net_amount, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
         showToast('تم التسجيل بنجاح', 'success')
         setCancelLicenseData(initialCancelLicenseData)
         fetchSavedRecords(recordsSearch)
@@ -2000,6 +2511,7 @@ const PharmacyLicenses = () => {
       </div>
 
       <div className="max-w-7xl mx-auto p-6">
+        <MonthlyTargetProgress sectionKey="licenses_legal" />
         {canPrintCurrentView ? (
           <div className="print-hide mb-4 flex justify-end">
             <button
@@ -2080,18 +2592,34 @@ const PharmacyLicenses = () => {
                   paginatedRecords.map((r) => (
                     <div
                       key={r.id}
-                      onClick={() => setSelectedRecord(r)}
-                      className={`p-2 rounded-lg cursor-pointer text-sm transition-all ${
+                      className={`flex items-center gap-1 p-2 rounded-lg text-sm transition-all ${
                         selectedRecord?.id === r.id ? 'bg-cyan-500/20 border border-cyan-500/40' : 'bg-slate-700/30 hover:bg-slate-700/50 border border-transparent'
                       }`}
                     >
-                      {(() => {
-                        try {
-                          const ld = typeof r.location_data === 'string' ? JSON.parse(r.location_data || '{}') : r.location_data || {}
-                          return ld.owner_name || r.client_name || ld.pharmacy_owner || ld.license_applicant || ''
-                        } catch { return r.client_name || '' }
-                      })() || 'بدون اسم'}
-                      <span className="text-slate-500 text-xs mr-1">({r.license_type || 'بدون نوع'})</span>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedRecord(r)}
+                        className="flex-1 min-w-0 text-right cursor-pointer"
+                      >
+                        {getLicenseRecordDisplayName(r)}
+                        <span className="text-slate-500 text-xs mr-1">({r.license_type || 'بدون نوع'})</span>
+                      </button>
+                      {user?.role === 'Admin' && activeTab === 'التراخيص' && (
+                        <button
+                          type="button"
+                          title="حذف نهائي (الماليات والخزنة)"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            showConfirm(
+                              `حذف نهائي للطلب «${getLicenseRecordDisplayName(r)}»؟\nسيتم حذف السجل والماليات المرتبطة، وسيُخصم من الخزنة أي مبالغ كانت مسجّلة كسداد لهذا الطلب.`,
+                              () => handleDeleteLicensePermanent(r)
+                            )
+                          }}
+                          className="shrink-0 px-2 py-1 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-white text-xs font-medium"
+                        >
+                          حذف
+                        </button>
+                      )}
                     </div>
                   ))
                 )}
@@ -2361,6 +2889,31 @@ const PharmacyLicenses = () => {
                     </div>
                     <div>
                       <label className="block text-sm font-medium text-slate-400 mb-1">
+                        مصاريف الخدمة
+                      </label>
+                      <input
+                        name="service_expenses"
+                        type="number"
+                        step="1"
+                        value={formData.service_expenses}
+                        onChange={handleChange}
+                        className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-cyan-300 mb-1">
+                        الصافي (سعر الطلب)
+                      </label>
+                      <input
+                        type="number"
+                        step="1"
+                        value={calcNetAmount(formData.service_value, formData.service_expenses)}
+                        readOnly
+                        className="w-full px-4 py-2 rounded-xl bg-slate-800/70 border border-cyan-700/40 text-cyan-200"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">
                         المبلغ المدفوع
                       </label>
                       <input
@@ -2457,8 +3010,14 @@ const PharmacyLicenses = () => {
                           <input name="location_link" value={locationData.location_link} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                         </div>
                         <div className="mt-4">
-                          <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
-                          <textarea name="location_notes" value={locationData.location_notes} onChange={handleLocationChange} rows={3} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          <TimestampedNotesBlock
+                            label="ملاحظات"
+                            entries={locationData.notes_log}
+                            draftValue={locationNotesDraft}
+                            onDraftChange={setLocationNotesDraft}
+                            onRemoveNote={handleLocationNoteRemove}
+                            disabled={loading}
+                          />
                         </div>
                       </div>
 
@@ -2779,8 +3338,14 @@ const PharmacyLicenses = () => {
                         </div>
                       </div>
                       <div className="mt-4">
-                        <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
-                        <textarea name="location_notes" value={locationData.location_notes} onChange={handleLocationChange} rows={3} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        <TimestampedNotesBlock
+                          label="ملاحظات"
+                          entries={locationData.notes_log}
+                          draftValue={locationNotesDraft}
+                          onDraftChange={setLocationNotesDraft}
+                          onRemoveNote={handleLocationNoteRemove}
+                          disabled={loading}
+                        />
                       </div>
 
                       {/* استيفاء صيدلية خاصة بمستشفى: 7 بنود، صورة واحدة لكل بند */}
@@ -3579,7 +4144,7 @@ const PharmacyLicenses = () => {
                           const alerts = getAlertsForRecord(r)
                           const issueAlert = getLicenseIssueAlertForRecord(r)
                           const ld = normalizeLocationData(r.location_data)
-                          const name = ld.pharmacy_owner || r.client_name || ld.establishment_name || 'بدون اسم'
+                          const name = getLicenseRecordDisplayName(r)
                           return (
                             <div
                               key={r.id}
@@ -3662,8 +4227,9 @@ const PharmacyLicenses = () => {
                         ) : (
                           paginatedFollowUpRecords.map((r) => {
                             const isLegal = r._followUpSource === 'legal_consultation'
-                            const ld = typeof r.location_data === 'object' ? r.location_data : {}
-                            const name = isLegal ? (r.client_name || r.client_data?.client_name || 'بدون اسم') : (ld.pharmacy_owner || r.client_name || ld.establishment_name || 'بدون اسم')
+                            const name = isLegal
+                              ? ((r.client_name || r.client_data?.client_name || '').trim() || 'بدون اسم')
+                              : getLicenseRecordDisplayName(r)
                             const typeLabel = r.license_type || 'استشارات قانونية'
                             const financeReq = { module_key: isLegal ? 'legal_consultation' : 'pharmacy_license', request_id: r.id, customer_name: name, title: typeLabel, _sourceRecord: r }
                             const goToRequestInTab = (e) => {
@@ -3747,7 +4313,14 @@ const PharmacyLicenses = () => {
                           ← رجوع للقائمة
                         </button>
                         <div className="rounded-xl bg-slate-800/50 border border-white/10 p-4">
-                          <h4 className="font-bold text-white mb-2">{selectedFinanceDetails?.customer_name || selectedFinanceRequest.customer_name || 'بدون اسم'}</h4>
+                          <h4 className="font-bold text-white mb-2">
+                            {selectedFinanceDetails?.customer_name ||
+                              selectedFinanceRequest.customer_name ||
+                              (selectedFinanceRequest._sourceRecord && selectedFinanceRequest.module_key !== 'legal_consultation'
+                                ? getLicenseRecordDisplayName(selectedFinanceRequest._sourceRecord)
+                                : '') ||
+                              'بدون اسم'}
+                          </h4>
                           <p className="text-slate-400 text-sm">{selectedFinanceDetails?.title || selectedFinanceRequest.title || '-'}</p>
                           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3 text-sm">
                             <span className="text-slate-400">السعر:</span>
@@ -3851,7 +4424,7 @@ const PharmacyLicenses = () => {
                     </div>
                   ) : transferKind === 'صيدلية' ? (
                 <form
-                  onSubmit={handleTransferRegister}
+                  onSubmit={selectedLicense?.license_type === 'نقل ملكية' ? handleTransferUpdate : handleTransferRegister}
                   className="space-y-6"
                 >
                   <div className="flex justify-end">
@@ -3911,6 +4484,14 @@ const PharmacyLicenses = () => {
                           <input name="service_price" type="number" step="1" value={transferData.service_price} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                         </div>
                         <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">مصاريف الخدمة</label>
+                          <input name="service_expenses" type="number" step="1" value={transferData.service_expenses} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-cyan-300 mb-1">الصافي (سعر الطلب)</label>
+                          <input type="number" step="1" value={calcNetAmount(transferData.service_price, transferData.service_expenses)} readOnly className="w-full px-4 py-2 rounded-xl bg-slate-800/70 border border-cyan-700/40 text-cyan-200" />
+                        </div>
+                        <div>
                           <label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label>
                           <input name="amount_paid" type="number" step="1" value={transferData.amount_paid} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                         </div>
@@ -3920,8 +4501,14 @@ const PharmacyLicenses = () => {
                         <input name="proposed_end_date" type="date" value={transferData.proposed_end_date || ''} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                       </div>
                       <div>
-                        <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
-                        <textarea name="notes" value={transferData.notes} onChange={handleTransferChange} rows={3} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        <TimestampedNotesBlock
+                          label="ملاحظات"
+                          entries={transferData.notes_log}
+                          draftValue={transferNotesDraft}
+                          onDraftChange={setTransferNotesDraft}
+                          onRemoveNote={handleTransferPharmacyNoteRemove}
+                          disabled={loading}
+                        />
                       </div>
                   </div>
                   </CollapsibleSection>
@@ -4254,12 +4841,12 @@ const PharmacyLicenses = () => {
                       disabled={loading}
                       className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50"
                     >
-                      {loading ? 'جاري الحفظ...' : 'التسجيل'}
+                      {loading ? 'جاري الحفظ...' : (selectedLicense?.license_type === 'نقل ملكية' ? 'حفظ التعديلات' : 'التسجيل')}
                     </button>
                   </div>
                 </form>
                   ) : (
-                <form onSubmit={handleTransferRegister} className="space-y-6">
+                <form onSubmit={selectedLicense?.license_type === 'نقل ملكية' ? handleTransferUpdate : handleTransferRegister} className="space-y-6">
                   <div className="flex justify-end">
                     <button type="button" onClick={() => setTransferKind(null)} className="text-sm text-slate-400 hover:text-cyan-300">تغيير النوع (صيدلية / مخزن)</button>
                   </div>
@@ -4290,6 +4877,14 @@ const PharmacyLicenses = () => {
                           <label className="block text-sm font-medium text-slate-400 mb-1">سعر الخدمة</label>
                           <input name="service_price" type="number" value={transferWarehouseData.service_price} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                         </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">مصاريف الخدمة</label>
+                          <input name="service_expenses" type="number" value={transferWarehouseData.service_expenses} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-cyan-300 mb-1">الصافي (سعر الطلب)</label>
+                          <input type="number" value={calcNetAmount(transferWarehouseData.service_price, transferWarehouseData.service_expenses)} readOnly className="w-full px-4 py-2 rounded-xl bg-slate-800/70 border border-cyan-700/40 text-cyan-200" />
+                        </div>
                       </div>
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div>
@@ -4302,8 +4897,14 @@ const PharmacyLicenses = () => {
                         </div>
                       </div>
                       <div>
-                        <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
-                        <textarea name="notes" value={transferWarehouseData.notes} onChange={handleTransferWarehouseChange} rows={2} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        <TimestampedNotesBlock
+                          label="ملاحظات"
+                          entries={transferWarehouseData.notes_log}
+                          draftValue={transferWarehouseNotesDraft}
+                          onDraftChange={setTransferWarehouseNotesDraft}
+                          onRemoveNote={handleTransferWarehouseNoteRemove}
+                          disabled={loading}
+                        />
                       </div>
                     </div>
                   </CollapsibleSection>
@@ -4353,8 +4954,14 @@ const PharmacyLicenses = () => {
                         <input name="location_link" value={transferWarehouseData.location_link} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                       </div>
                       <div>
-                        <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
-                        <textarea name="location_notes" value={transferWarehouseData.location_notes} onChange={handleTransferWarehouseChange} rows={2} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        <TimestampedNotesBlock
+                          label="ملاحظات إضافية (الموقع)"
+                          entries={transferWarehouseData.location_notes_log}
+                          draftValue={transferWarehouseLocationNotesDraft}
+                          onDraftChange={setTransferWarehouseLocationNotesDraft}
+                          onRemoveNote={handleTransferWarehouseLocationNoteRemove}
+                          disabled={loading}
+                        />
                       </div>
                     </div>
                   </CollapsibleSection>
@@ -4516,7 +5123,7 @@ const PharmacyLicenses = () => {
                   </CollapsibleSection>
                   <div className="pt-6 border-t border-slate-600/50">
                     <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
-                      {loading ? 'جاري الحفظ...' : 'التسجيل'}
+                      {loading ? 'جاري الحفظ...' : (selectedLicense?.license_type === 'نقل ملكية' ? 'حفظ التعديلات' : 'التسجيل')}
                     </button>
                   </div>
                 </form>
@@ -4525,7 +5132,7 @@ const PharmacyLicenses = () => {
               )}
 
               {activeTab === 'تجديد مدة سريان مخزن' && (
-                <form onSubmit={handleRenewalWarehouseRegister} className="space-y-6">
+                <form onSubmit={selectedLicense?.license_type === 'تجديد مدة سريان مخزن' ? handleRenewalWarehouseUpdate : handleRenewalWarehouseRegister} className="space-y-6">
                   <CollapsibleSection title="بيانات العميل" defaultOpen>
                     <div className="space-y-4">
                       <div>
@@ -4558,6 +5165,14 @@ const PharmacyLicenses = () => {
                           <label className="block text-sm font-medium text-slate-400 mb-1">سعر الخدمة</label>
                           <input name="service_value" type="number" value={renewalWarehouseData.service_value} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                         </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">مصاريف الخدمة</label>
+                          <input name="service_expenses" type="number" value={renewalWarehouseData.service_expenses} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-cyan-300 mb-1">الصافي (سعر الطلب)</label>
+                          <input type="number" value={calcNetAmount(renewalWarehouseData.service_value, renewalWarehouseData.service_expenses)} readOnly className="w-full px-4 py-2 rounded-xl bg-slate-800/70 border border-cyan-700/40 text-cyan-200" />
+                        </div>
                       </div>
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div>
@@ -4570,8 +5185,14 @@ const PharmacyLicenses = () => {
                         </div>
                       </div>
                       <div>
-                        <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
-                        <textarea name="notes" value={renewalWarehouseData.notes} onChange={handleRenewalWarehouseChange} rows={2} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        <TimestampedNotesBlock
+                          label="ملاحظات"
+                          entries={renewalWarehouseData.notes_log}
+                          draftValue={renewalNotesDraft}
+                          onDraftChange={setRenewalNotesDraft}
+                          onRemoveNote={handleRenewalWarehouseNoteRemove}
+                          disabled={loading}
+                        />
                       </div>
                     </div>
                   </CollapsibleSection>
@@ -4678,8 +5299,14 @@ const PharmacyLicenses = () => {
                         <input name="location_link" value={renewalWarehouseData.location_link} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                       </div>
                       <div>
-                        <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
-                        <textarea name="location_notes" value={renewalWarehouseData.location_notes} onChange={handleRenewalWarehouseChange} rows={2} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        <TimestampedNotesBlock
+                          label="ملاحظات إضافية (الموقع)"
+                          entries={renewalWarehouseData.location_notes_log}
+                          draftValue={renewalLocationNotesDraft}
+                          onDraftChange={setRenewalLocationNotesDraft}
+                          onRemoveNote={handleRenewalWarehouseLocationNoteRemove}
+                          disabled={loading}
+                        />
                       </div>
                     </div>
                   </CollapsibleSection>
@@ -4773,7 +5400,7 @@ const PharmacyLicenses = () => {
                   </CollapsibleSection>
                   <div className="pt-6 border-t border-slate-600/50">
                     <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
-                      {loading ? 'جاري الحفظ...' : 'التسجيل'}
+                      {loading ? 'جاري الحفظ...' : (selectedLicense?.license_type === 'تجديد مدة سريان مخزن' ? 'حفظ التعديلات' : 'التسجيل')}
                     </button>
                   </div>
                 </form>
@@ -4812,7 +5439,7 @@ const PharmacyLicenses = () => {
                   </div>
 
                   {(areasMode === 'add' || areasMode === 'internal') && (
-                    <form className="space-y-6" onSubmit={handleAreasRegister}>
+                    <form className="space-y-6" onSubmit={selectedLicense && isAreasLicenseType(selectedLicense.license_type) ? handleAreasUpdate : handleAreasRegister}>
                       <div className="space-y-4">
                         <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">بيانات العميل</h3>
                         <div>
@@ -4855,6 +5482,14 @@ const PharmacyLicenses = () => {
                             <input name="service_price" type="number" step="1" value={areasData.service_price} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                           </div>
                           <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">مصاريف الخدمة</label>
+                            <input name="service_expenses" type="number" step="1" value={areasData.service_expenses} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-cyan-300 mb-1">الصافي (سعر الطلب)</label>
+                            <input type="number" step="1" value={calcNetAmount(areasData.service_price, areasData.service_expenses)} readOnly className="w-full px-4 py-2 rounded-xl bg-slate-800/70 border border-cyan-700/40 text-cyan-200" />
+                          </div>
+                          <div>
                             <label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label>
                             <input name="amount_paid" type="number" step="1" value={areasData.amount_paid} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                           </div>
@@ -4876,8 +5511,14 @@ const PharmacyLicenses = () => {
                           <label className="text-sm text-slate-400">تساهيل</label>
                         </div>
                         <div>
-                          <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
-                          <textarea name="notes" value={areasData.notes} onChange={handleAreasChange} rows={3} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          <TimestampedNotesBlock
+                            label="ملاحظات"
+                            entries={areasData.notes_log}
+                            draftValue={areasNotesDraft}
+                            onDraftChange={setAreasNotesDraft}
+                            onRemoveNote={handleAreasNoteRemove}
+                            disabled={loading}
+                          />
                         </div>
                       </div>
 
@@ -5012,18 +5653,43 @@ const PharmacyLicenses = () => {
                           <input name="modify_pharmacy_door" type="checkbox" checked={areasData.modify_pharmacy_door} onChange={handleAreasChange} className="rounded" />
                           <label className="text-sm text-slate-400">تعديل باب الصيدلية</label>
                         </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">مستقطعات يومية (مبلغ)</label>
+                          <input
+                            name="daily_withholding"
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={areasData.daily_withholding}
+                            onChange={handleAreasChange}
+                            className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                            placeholder="0"
+                          />
+                          <p className="text-xs text-slate-500 mt-1">يُسجَّل في الماليات ولا يُحسب كإيداع خزنة</p>
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">سبب المستقطعات</label>
+                          <textarea
+                            name="daily_withholding_reason"
+                            value={areasData.daily_withholding_reason}
+                            onChange={handleAreasChange}
+                            rows={2}
+                            className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                            placeholder="سبب الخصم..."
+                          />
+                        </div>
                       </div>
 
                       <div className="pt-6 border-t border-slate-600/50">
                         <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
-                          {loading ? 'جاري الحفظ...' : 'التسجيل'}
+                          {loading ? 'جاري الحفظ...' : (selectedLicense && isAreasLicenseType(selectedLicense.license_type) ? 'حفظ التعديلات' : 'التسجيل')}
                         </button>
                       </div>
                     </form>
                   )}
 
                   {areasMode === 'delete' && (
-                    <form className="space-y-6" onSubmit={handleAreasRegister}>
+                    <form className="space-y-6" onSubmit={selectedLicense && isAreasLicenseType(selectedLicense.license_type) ? handleAreasUpdate : handleAreasRegister}>
                       <div className="space-y-4">
                         <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">بيانات العميل</h3>
                         <div>
@@ -5066,6 +5732,14 @@ const PharmacyLicenses = () => {
                             <input name="service_price" type="number" step="1" value={areasData.service_price} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                           </div>
                           <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">مصاريف الخدمة</label>
+                            <input name="service_expenses" type="number" step="1" value={areasData.service_expenses} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
+                          <div>
+                            <label className="block text-sm font-medium text-cyan-300 mb-1">الصافي (سعر الطلب)</label>
+                            <input type="number" step="1" value={calcNetAmount(areasData.service_price, areasData.service_expenses)} readOnly className="w-full px-4 py-2 rounded-xl bg-slate-800/70 border border-cyan-700/40 text-cyan-200" />
+                          </div>
+                          <div>
                             <label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label>
                             <input name="amount_paid" type="number" step="1" value={areasData.amount_paid} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                           </div>
@@ -5087,8 +5761,14 @@ const PharmacyLicenses = () => {
                           <label className="text-sm text-slate-400">تساهيل</label>
                         </div>
                         <div>
-                          <label className="block text-sm font-medium text-slate-400 mb-1">ملاحظات</label>
-                          <textarea name="notes" value={areasData.notes} onChange={handleAreasChange} rows={3} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          <TimestampedNotesBlock
+                            label="ملاحظات"
+                            entries={areasData.notes_log}
+                            draftValue={areasNotesDraft}
+                            onDraftChange={setAreasNotesDraft}
+                            onRemoveNote={handleAreasNoteRemove}
+                            disabled={loading}
+                          />
                         </div>
                       </div>
 
@@ -5222,11 +5902,36 @@ const PharmacyLicenses = () => {
                           <input name="modify_pharmacy_door" type="checkbox" checked={areasData.modify_pharmacy_door} onChange={handleAreasChange} className="rounded" />
                           <label className="text-sm text-slate-400">تعديل باب الصيدلية</label>
                         </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">مستقطعات يومية (مبلغ)</label>
+                          <input
+                            name="daily_withholding"
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={areasData.daily_withholding}
+                            onChange={handleAreasChange}
+                            className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                            placeholder="0"
+                          />
+                          <p className="text-xs text-slate-500 mt-1">يُسجَّل في الماليات ولا يُحسب كإيداع خزنة</p>
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">سبب المستقطعات</label>
+                          <textarea
+                            name="daily_withholding_reason"
+                            value={areasData.daily_withholding_reason}
+                            onChange={handleAreasChange}
+                            rows={2}
+                            className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                            placeholder="سبب الخصم..."
+                          />
+                        </div>
                       </div>
 
                       <div className="pt-6 border-t border-slate-600/50">
                         <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
-                          {loading ? 'جاري الحفظ...' : 'التسجيل'}
+                          {loading ? 'جاري الحفظ...' : (selectedLicense && isAreasLicenseType(selectedLicense.license_type) ? 'حفظ التعديلات' : 'التسجيل')}
                         </button>
                       </div>
                     </form>

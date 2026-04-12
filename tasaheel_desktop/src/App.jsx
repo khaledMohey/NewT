@@ -41,6 +41,7 @@ import Invoices from './pages/Invoices'
 import LegalConsultations from './pages/LegalConsultations'
 import Reports from './pages/Reports'
 import Finances from './pages/Finances'
+import ProductManagement from './pages/ProductManagement'
 import ActivityData from './pages/ActivityData'
 import Alerts from './pages/Alerts'
 import EmployeeAccountsHome from './pages/employeeAccounts/EmployeeAccountsHome'
@@ -49,6 +50,7 @@ import AttendanceEntries from './pages/employeeAccounts/AttendanceEntries'
 import PayrollRun from './pages/employeeAccounts/PayrollRun'
 import EmployeeLedger from './pages/employeeAccounts/EmployeeLedger'
 import Dashboard from './pages/Dashboard'
+import MonthlyTargetsAdmin from './pages/MonthlyTargetsAdmin'
 import LogoImg from './components/LogoImg'
 import i18n from './i18n'
 
@@ -110,6 +112,7 @@ function App() {
           <Routes>
             <Route path="/login" element={<Login />} />
             <Route path="/employees" element={<ProtectedRoute adminOnly><EmployeeRegistration /></ProtectedRoute>} />
+            <Route path="/monthly-targets" element={<ProtectedRoute adminOnly><MonthlyTargetsAdmin /></ProtectedRoute>} />
             <Route path="/customers" element={<ProtectedRoute permission="customers"><CustomersList /></ProtectedRoute>} />
             <Route path="/establishments" element={<ProtectedRoute permission="establishments"><EstablishmentsList /></ProtectedRoute>} />
             <Route path="/pharmacy-licenses" element={<ProtectedRoute permission="pharmacy-licenses"><PharmacyLicenses /></ProtectedRoute>} />
@@ -117,12 +120,12 @@ function App() {
             <Route path="/marketing-orders" element={<ProtectedRoute permission="marketing-orders"><MarketingOrders /></ProtectedRoute>} />
             <Route path="/tashteebat-orders" element={<ProtectedRoute permission="marketing-orders"><TashteebatOrders /></ProtectedRoute>} />
             <Route path="/efficiency-improvement" element={<ProtectedRoute permission="marketing-orders"><EfficiencyImprovement /></ProtectedRoute>} />
-            <Route path="/office-services" element={<ProtectedRoute permission="marketing-orders"><OfficeServices /></ProtectedRoute>} />
-            <Route path="/manager-registration" element={<ProtectedRoute permission="marketing-orders"><ManagerRegistration /></ProtectedRoute>} />
-            <Route path="/manager-registration/pharmacies" element={<ProtectedRoute permission="marketing-orders"><ManagerRegistrationPharmacyForm /></ProtectedRoute>} />
-            <Route path="/manager-registration/owner" element={<ProtectedRoute permission="marketing-orders"><ManagerRegistrationOwnerForm /></ProtectedRoute>} />
-            <Route path="/manager-registration/pharmacists" element={<ProtectedRoute permission="marketing-orders"><ManagerRegistrationPharmacistForm /></ProtectedRoute>} />
-            <Route path="/manager-registration/alerts" element={<ProtectedRoute permission="marketing-orders"><ManagerRegistrationAlertsPage /></ProtectedRoute>} />
+            <Route path="/office-services" element={<ProtectedRoute permissionAny={['office-services', 'marketing-orders']}><OfficeServices /></ProtectedRoute>} />
+            <Route path="/manager-registration" element={<ProtectedRoute permissionAny={['manager-registration', 'marketing-orders']}><ManagerRegistration /></ProtectedRoute>} />
+            <Route path="/manager-registration/pharmacies" element={<ProtectedRoute permissionAny={['manager-registration', 'marketing-orders']}><ManagerRegistrationPharmacyForm /></ProtectedRoute>} />
+            <Route path="/manager-registration/owner" element={<ProtectedRoute permissionAny={['manager-registration', 'marketing-orders']}><ManagerRegistrationOwnerForm /></ProtectedRoute>} />
+            <Route path="/manager-registration/pharmacists" element={<ProtectedRoute permissionAny={['manager-registration', 'marketing-orders']}><ManagerRegistrationPharmacistForm /></ProtectedRoute>} />
+            <Route path="/manager-registration/alerts" element={<ProtectedRoute permissionAny={['manager-registration', 'marketing-orders']}><ManagerRegistrationAlertsPage /></ProtectedRoute>} />
             <Route path="/marketing-offers" element={<ProtectedRoute permission="marketing-offers"><MarketingOffers /></ProtectedRoute>} />
             <Route path="/marketing-offers/pharmacy-sale" element={<ProtectedRoute permission="marketing-offers"><PharmacyMarketingSale /></ProtectedRoute>} />
             <Route path="/marketing-offers/preliminary-inspection" element={<ProtectedRoute permission="marketing-offers"><PreliminaryInspectionSale /></ProtectedRoute>} />
@@ -141,6 +144,7 @@ function App() {
             <Route path="/legal-consultations" element={<Navigate to="/pharmacy-licenses" replace state={{ openTab: 'استشارات قانونية' }} />} />
             <Route path="/reports" element={<ProtectedRoute permission="reports"><Reports /></ProtectedRoute>} />
             <Route path="/finances" element={<ProtectedRoute permission="finances"><Finances /></ProtectedRoute>} />
+            <Route path="/product-management" element={<ProtectedRoute permissionAny={['product-management', 'finances']}><ProductManagement /></ProtectedRoute>} />
             <Route path="/employee-accounts" element={<ProtectedRoute permission="employee-accounts"><EmployeeAccountsHome /></ProtectedRoute>} />
             <Route path="/employee-accounts/punch-upload" element={<ProtectedRoute permission="employee-accounts"><PunchTimeUpload /></ProtectedRoute>} />
             <Route path="/employee-accounts/attendance" element={<ProtectedRoute permission="employee-accounts"><AttendanceEntries /></ProtectedRoute>} />

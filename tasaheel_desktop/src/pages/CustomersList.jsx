@@ -78,33 +78,14 @@ const OFFICE_SERVICES = [
   { value: 'دفاتر', label: 'دفاتر' },
   { value: 'ترمومتر', label: 'ترمومتر' },
   { value: 'تجهيز النظام الالكترونى', label: 'تجهيز النظام الالكترونى' },
-  { value: '__add_new__', label: '+ إضافة خدمة جديدة' },
 ]
 
-const OFFICE_SERVICES_CUSTOM_KEY = 'tasaheel.officeServices.custom'
-
-const loadCustomOfficeServices = () => {
-  try {
-    const raw = localStorage.getItem(OFFICE_SERVICES_CUSTOM_KEY)
-    const list = raw ? JSON.parse(raw) : []
-    return Array.isArray(list) ? list.filter((x) => typeof x === 'string' && x.trim()) : []
-  } catch {
-    return []
-  }
-}
-
-const saveCustomOfficeServices = (services) => {
-  try {
-    localStorage.setItem(OFFICE_SERVICES_CUSTOM_KEY, JSON.stringify(services))
-  } catch {
-    // ignore
-  }
-}
-
 const SERVICES_NEEDING_PHARMACY_FIELDS = ['خدمه قياس 100م', 'معاينه رسم هندسى', 'تجهيز النظام الالكترونى']
+/** خدمة مكتبية: يُسجّل «خصم مستقطعات يومية» في فهرس الماليات */
+const OFFICE_SERVICE_DAILY_WITHHOLDING = 'فواتير توفيق اوضاع'
 
 const CustomersList = ({ officeServicesMode = false }) => {
-  const { logout } = useAuth()
+  const { logout, user } = useAuth()
   const [customers, setCustomers] = useState([])
   const [formData, setFormData] = useState(initialFormData)
   const [selectedCustomer, setSelectedCustomer] = useState(null)
@@ -136,40 +117,35 @@ const CustomersList = ({ officeServicesMode = false }) => {
   const [totalCount, setTotalCount] = useState(0)
   const [selectedService, setSelectedService] = useState('')
   const [serviceCost, setServiceCost] = useState('')
+  const [serviceOfficeExpenses, setServiceOfficeExpenses] = useState('')
   const [servicePaidAmount, setServicePaidAmount] = useState('')
   const [paymentMethod, setPaymentMethod] = useState('كاش')
+  const [officeDailyWithholding, setOfficeDailyWithholding] = useState('')
+  const [officeWithholdingReason, setOfficeWithholdingReason] = useState('')
   const [isNewCustomer, setIsNewCustomer] = useState(false)
-  const [customOfficeServices, setCustomOfficeServices] = useState(() => loadCustomOfficeServices())
+  const [officeServiceTypes, setOfficeServiceTypes] = useState([])
   const [newOfficeServiceName, setNewOfficeServiceName] = useState('')
-  const [showAddOfficeService, setShowAddOfficeService] = useState(false)
+  const [addingOfficeService, setAddingOfficeService] = useState(false)
+  const [selectedServiceCode, setSelectedServiceCode] = useState('')
+  const isAdminUser = (user?.role || '') === 'Admin'
   const officeServicesOptions = useMemo(() => {
-    const base = OFFICE_SERVICES.filter((x) => x.value !== '__add_new__')
-    const custom = (customOfficeServices || []).map((name) => ({ value: name, label: name }))
-    return [...base, ...custom, { value: '__add_new__', label: '+ إضافة خدمة جديدة' }]
-  }, [customOfficeServices])
-
-  const addNewOfficeService = () => {
-    const name = (newOfficeServiceName || '').trim()
-    if (!name) {
-      setError('اكتب اسم الخدمة الجديدة')
-      return
+    const apiOptions = (officeServiceTypes || [])
+      .filter((x) => (x?.name || '').trim())
+      .map((x) => ({
+        value: x.name,
+        label: x.code ? `${x.name} (${x.code})` : x.name,
+        code: x.code || '',
+      }))
+    const merged = []
+    const seen = new Set()
+    for (const item of [...OFFICE_SERVICES, ...apiOptions]) {
+      const key = String(item.value || '').trim()
+      if (!key || seen.has(key)) continue
+      seen.add(key)
+      merged.push(item)
     }
-    const existingValues = new Set([
-      ...OFFICE_SERVICES.map((x) => (x.value || '').trim()).filter(Boolean),
-      ...(customOfficeServices || []).map((x) => (x || '').trim()).filter(Boolean),
-    ])
-    if (existingValues.has(name)) {
-      setError('الخدمة موجودة بالفعل')
-      return
-    }
-    const next = [...(customOfficeServices || []), name]
-    setCustomOfficeServices(next)
-    saveCustomOfficeServices(next)
-    setSelectedService(name)
-    setNewOfficeServiceName('')
-    setShowAddOfficeService(false)
-    setError('')
-  }
+    return merged
+  }, [officeServiceTypes])
   const PAGE_SIZE = officeServicesMode ? 30 : 100
   const TOTAL_MODAL_PAGE_SIZE = 30
 
@@ -243,6 +219,73 @@ const CustomersList = ({ officeServicesMode = false }) => {
     }
   }
 
+  const loadOfficeServiceTypes = async () => {
+    try {
+      const rows = await dataApi.getOfficeServiceTypes()
+      setOfficeServiceTypes(Array.isArray(rows) ? rows : [])
+    } catch {
+      setOfficeServiceTypes([])
+    }
+  }
+
+  const handleAddOfficeServiceType = async () => {
+    const name = (newOfficeServiceName || '').trim()
+    if (!name) return
+    setAddingOfficeService(true)
+    setError('')
+    try {
+      const res = await dataApi.addOfficeServiceType({ name })
+      if (res?.success === false) {
+        setError(res?.error || 'فشل إضافة الخدمة')
+      } else {
+        const item = res?.item
+        if (item?.name) {
+          setOfficeServiceTypes((prev) => {
+            const arr = Array.isArray(prev) ? [...prev] : []
+            if (!arr.some((x) => (x?.name || '').trim() === item.name)) arr.push(item)
+            return arr
+          })
+          setSelectedService(item.name)
+          setSelectedServiceCode(item.code || '')
+          setNewOfficeServiceName('')
+          setSuccess(`تمت إضافة الخدمة ${item.code ? `(${item.code}) ` : ''}بنجاح`)
+        } else {
+          await loadOfficeServiceTypes()
+          setSuccess('تمت إضافة الخدمة بنجاح')
+        }
+      }
+    } catch (err) {
+      setError(err?.message || 'فشل إضافة الخدمة')
+    } finally {
+      setAddingOfficeService(false)
+    }
+  }
+
+  const handleDeleteSelectedOfficeServiceType = async () => {
+    const name = (selectedService || '').trim()
+    if (!name) {
+      setError('اختر خدمة أولاً')
+      return
+    }
+    setError('')
+    setLoading(true)
+    try {
+      const res = await dataApi.deleteOfficeServiceType(name)
+      if (res?.success === false) {
+        setError(res?.error || 'فشل حذف الخدمة')
+      } else {
+        setOfficeServiceTypes((prev) => (prev || []).filter((x) => (x?.name || '').trim() !== name))
+        setSelectedService('')
+        setSelectedServiceCode('')
+        setSuccess('تم حذف الخدمة بنجاح')
+      }
+    } catch (err) {
+      setError(err?.message || 'فشل حذف الخدمة')
+    } finally {
+      setLoading(false)
+    }
+  }
+
   const openOfficeOrdersModal = async () => {
     setSelectedOfficeOrder(null)
     setOfficeOrderDetails(null)
@@ -277,6 +320,7 @@ const CustomersList = ({ officeServicesMode = false }) => {
 
   useEffect(() => {
     if (officeServicesMode) {
+      loadOfficeServiceTypes()
       fetchCustomers({ searchQuery: '', searchByName: false, page: 0 })
     }
   }, [officeServicesMode, branchFilter])
@@ -315,6 +359,19 @@ const CustomersList = ({ officeServicesMode = false }) => {
       if (searchDebounceRef.current) clearTimeout(searchDebounceRef.current)
     }
   }, [searchQuery, officeServicesMode])
+
+  useEffect(() => {
+    if (officeServicesMode && selectedService !== OFFICE_SERVICE_DAILY_WITHHOLDING) {
+      setOfficeDailyWithholding('')
+      setOfficeWithholdingReason('')
+    }
+  }, [officeServicesMode, selectedService])
+
+  useEffect(() => {
+    if (!officeServicesMode) return
+    const found = officeServicesOptions.find((x) => x.value === selectedService)
+    setSelectedServiceCode(found?.code || '')
+  }, [officeServicesMode, selectedService, officeServicesOptions])
 
   useEffect(() => {
     if (selectedCustomer) {
@@ -393,6 +450,11 @@ const CustomersList = ({ officeServicesMode = false }) => {
       setError('يرجى إدخال تكلفة الخدمة (أرقام فقط)')
       return
     }
+    const officeExp = Math.max(0, parseFloat(String(serviceOfficeExpenses || '0').replace(/,/g, '')) || 0)
+    if (officeExp > cost) {
+      setError('مصاريف الخدمة لا يمكن أن تتجاوز تكلفة الخدمة')
+      return
+    }
     const paid = parseFloat(String(servicePaidAmount || '0').replace(/,/g, ''))
     if (Number.isNaN(paid) || paid < 0) {
       setError('يرجى إدخال مبلغ مدفوع صحيح')
@@ -401,6 +463,13 @@ const CustomersList = ({ officeServicesMode = false }) => {
     if (paid > cost) {
       setError('المبلغ المدفوع لا يمكن أن يكون أكبر من تكلفة الخدمة')
       return
+    }
+    if (selectedService === OFFICE_SERVICE_DAILY_WITHHOLDING) {
+      const wh = parseFloat(String(officeDailyWithholding || '0').replace(/,/g, ''))
+      if (!Number.isNaN(wh) && wh > paid) {
+        setError('مستقطعات يومية لا يمكن أن تتجاوز المبلغ المدفوع')
+        return
+      }
     }
     setLoading(true)
     try {
@@ -452,27 +521,42 @@ const CustomersList = ({ officeServicesMode = false }) => {
         clientData.pharmacy_location_link = (formData.pharmacy_location_link || '').trim()
       }
       const payload = {
-        price: cost,
-        paid_amount: paid || 0,
+        service_gross: cost,
+        service_expenses: officeExp,
+        // لا نسجّل أي إيداع خزنة عند إنشاء طلب خدمات مكتبية.
+        // حركة الخزنة تُسجَّل لاحقاً مرة واحدة فقط عند اعتماد الماليات.
+        paid_amount: 0,
         client_data: clientData,
+        submitted_paid_amount: paid || 0,
+      }
+      if (selectedService === OFFICE_SERVICE_DAILY_WITHHOLDING) {
+        payload.daily_withholding = officeDailyWithholding
+        payload.daily_withholding_reason = officeWithholdingReason
       }
       await dataApi.syncFinanceRequestRecord({
         moduleKey: 'office_service',
         requestId: orderId,
-        title: selectedService,
+        title: selectedServiceCode ? `${selectedService} (${selectedServiceCode})` : selectedService,
         payload,
       })
-      if (paid > 0) {
+      const withholdingAmt =
+        selectedService === OFFICE_SERVICE_DAILY_WITHHOLDING
+          ? Math.max(0, parseFloat(String(officeDailyWithholding || '0').replace(/,/g, '')) || 0)
+          : 0
+      const treasuryDeposit = Math.max(0, Math.round((paid - withholdingAmt) * 100) / 100)
+      if (treasuryDeposit > 0) {
         const pm = paymentMethod === 'انستاباى' ? 'bank' : 'cash'
+        const baseNote = `${(formData.client_name || '').trim()} - ${selectedService}`
+        const whNote = withholdingAmt > 0 ? ` | صافٍ خزنة بعد خصم مستقطعات يومية (${withholdingAmt.toFixed(2)})` : ''
         await dataApi.createPendingTreasuryRequest({
           type: 'deposit',
-          amount: paid,
+          amount: treasuryDeposit,
           payment_method: pm,
           from_page: 'خدمات مكتبية',
           linked_module_key: 'office_service',
           linked_request_id: orderId,
-          category: selectedService,
-          notes: `${(formData.client_name || '').trim()} - ${selectedService}`,
+          category: selectedServiceCode ? `${selectedService} (${selectedServiceCode})` : selectedService,
+          notes: baseNote + whNote,
           transaction_date: new Date().toISOString().slice(0, 10),
         })
       }
@@ -480,7 +564,10 @@ const CustomersList = ({ officeServicesMode = false }) => {
         ? 'تم التسجيل بنجاح — تم حفظ بيانات العميل في قوائم العملاء والطلب مسجل في معاينة كل الطلبات المالية (خدمات مكتبية)'
         : 'تم التسجيل بنجاح — الطلب مسجل في معاينة كل الطلبات المالية (خدمات مكتبية) بكل التفاصيل')
       setServiceCost('')
+      setServiceOfficeExpenses('')
       setServicePaidAmount('')
+      setOfficeDailyWithholding('')
+      setOfficeWithholdingReason('')
       setIsNewCustomer(false)
     } catch (err) {
       setError(err?.response?.data?.error || err?.message || 'فشل في حفظ الطلب')
@@ -944,52 +1031,61 @@ const CustomersList = ({ officeServicesMode = false }) => {
         {officeServicesMode && (
           <div className="print-hide mb-6 rounded-2xl bg-slate-800/50 border border-white/10 p-4">
             <label className="block text-sm font-bold text-slate-300 mb-2">اختار خدمه</label>
-            <select
-              value={selectedService}
-              onChange={(e) => {
-                const v = e.target.value
-                if (v === '__add_new__') {
-                  setShowAddOfficeService(true)
-                  return
-                }
-                setSelectedService(v)
-              }}
-              className="w-full px-4 py-3 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white focus:outline-none focus:border-cyan-500"
-            >
-              {officeServicesOptions.map((opt) => (
-                <option key={opt.value || 'empty'} value={opt.value}>{opt.label}</option>
-              ))}
-            </select>
-            {showAddOfficeService && (
-              <div className="mt-3 p-3 rounded-xl bg-slate-700/30 border border-slate-600/50">
-                <div className="flex gap-2 flex-wrap items-end">
-                  <div className="flex-1 min-w-[180px]">
-                    <label className="block text-xs text-slate-400 mb-1">اسم الخدمة الجديدة</label>
-                    <input
-                      type="text"
-                      value={newOfficeServiceName}
-                      onChange={(e) => setNewOfficeServiceName(e.target.value)}
-                      className="w-full px-3 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white text-sm"
-                      placeholder="اكتب اسم الخدمة..."
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={addNewOfficeService}
-                    className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium"
-                  >
-                    حفظ
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setShowAddOfficeService(false); setNewOfficeServiceName('') }}
-                    className="px-4 py-2 rounded-xl bg-slate-600 hover:bg-slate-500 text-white text-sm font-medium"
-                  >
-                    إلغاء
-                  </button>
-                </div>
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="md:col-span-2">
+                <select
+                  value={selectedService}
+                  onChange={(e) => setSelectedService(e.target.value)}
+                  className="w-full px-4 py-3 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white focus:outline-none focus:border-cyan-500"
+                >
+                  {officeServicesOptions.map((opt) => (
+                    <option key={opt.value || 'empty'} value={opt.value}>{opt.label}</option>
+                  ))}
+                </select>
+                {selectedServiceCode ? (
+                  <p className="text-xs text-cyan-300 mt-1">كود الخدمة: {selectedServiceCode}</p>
+                ) : null}
               </div>
-            )}
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={newOfficeServiceName}
+                  onChange={(e) => setNewOfficeServiceName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault()
+                      handleAddOfficeServiceType()
+                    }
+                  }}
+                  placeholder="إضافة خدمة جديدة..."
+                  className="flex-1 px-3 py-3 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white placeholder-slate-400"
+                />
+                <button
+                  type="button"
+                  disabled={addingOfficeService || !(newOfficeServiceName || '').trim()}
+                  onClick={handleAddOfficeServiceType}
+                  className="px-3 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm disabled:opacity-50"
+                >
+                  {addingOfficeService ? '...' : 'إضافة'}
+                </button>
+                {isAdminUser ? (
+                  <button
+                    type="button"
+                    disabled={loading || !(selectedService || '').trim()}
+                    onClick={() =>
+                      showConfirm(
+                        `هل تريد حذف الخدمة "${selectedService}"؟`,
+                        handleDeleteSelectedOfficeServiceType
+                      )
+                    }
+                    className="px-3 py-3 rounded-xl bg-rose-700 hover:bg-rose-600 text-white text-sm disabled:opacity-50"
+                    title="متاح للأدمن فقط"
+                  >
+                    حذف
+                  </button>
+                ) : null}
+              </div>
+            </div>
           </div>
         )}
         <div className="print-main grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -1331,7 +1427,7 @@ const CustomersList = ({ officeServicesMode = false }) => {
                 {officeServicesMode && (
                   <>
                     <div>
-                      <label className="block text-sm font-medium text-slate-400 mb-1">تكلفة الخدمة (أرقام فقط)<span className="text-red-500 text-xs mr-0.5">*</span></label>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">تكلفة الخدمة — إجمالي (أرقام فقط)<span className="text-red-500 text-xs mr-0.5">*</span></label>
                       <input
                         type="number"
                         min="0"
@@ -1342,6 +1438,29 @@ const CustomersList = ({ officeServicesMode = false }) => {
                         placeholder="0"
                         required
                       />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">مصاريف الخدمة</label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={serviceOfficeExpenses}
+                        onChange={(e) => setServiceOfficeExpenses(e.target.value.replace(/[^0-9.]/g, ''))}
+                        className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                        placeholder="0"
+                      />
+                    </div>
+                    <div className="md:col-span-2">
+                      <label className="block text-sm font-medium text-slate-400 mb-1">صافي المبلغ في الماليات</label>
+                      <div className="w-full px-4 py-2 rounded-xl bg-slate-900/50 border border-slate-600/40 text-cyan-200 font-medium">
+                        {(() => {
+                          const g = parseFloat(String(serviceCost || '0').replace(/,/g, '')) || 0
+                          const x = Math.max(0, parseFloat(String(serviceOfficeExpenses || '0').replace(/,/g, '')) || 0)
+                          return Math.max(0, Math.round((g - x) * 100) / 100).toFixed(2)
+                        })()}
+                      </div>
+                      <p className="text-xs text-slate-500 mt-1">الصافي = تكلفة الخدمة − مصاريف الخدمة؛ يُسجَّل في الماليات كسعر الطلب.</p>
                     </div>
                     <div>
                       <label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label>
@@ -1367,6 +1486,33 @@ const CustomersList = ({ officeServicesMode = false }) => {
                         <option value="انستاباى">انستاباى</option>
                       </select>
                     </div>
+                    {selectedService === OFFICE_SERVICE_DAILY_WITHHOLDING && (
+                      <>
+                        <div className="md:col-span-2">
+                          <label className="block text-sm font-medium text-slate-400 mb-1">مستقطعات يومية (مبلغ)</label>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={officeDailyWithholding}
+                            onChange={(e) => setOfficeDailyWithholding(e.target.value.replace(/[^0-9.]/g, ''))}
+                            className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                            placeholder="0"
+                          />
+                          <p className="text-xs text-slate-500 mt-1">يُسجَّل في الماليات ولا يُحسب كإيداع خزنة</p>
+                        </div>
+                        <div className="md:col-span-2">
+                          <label className="block text-sm font-medium text-slate-400 mb-1">سبب المستقطعات</label>
+                          <textarea
+                            value={officeWithholdingReason}
+                            onChange={(e) => setOfficeWithholdingReason(e.target.value)}
+                            rows={2}
+                            className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                            placeholder="اكتب سبب الخصم..."
+                          />
+                        </div>
+                      </>
+                    )}
                   </>
                 )}
                 <div className="md:col-span-2">

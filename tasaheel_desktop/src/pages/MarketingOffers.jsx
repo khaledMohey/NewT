@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import LogoImg from '../components/LogoImg'
+import MonthlyTargetProgress from '../components/MonthlyTargetProgress'
 
 
 const OFFER_BUTTONS = [
@@ -61,6 +62,7 @@ const MarketingOffers = () => {
       </div>
 
       <div className="max-w-7xl mx-auto p-6">
+        <MonthlyTargetProgress sectionKey="offers" />
         {/* بحث */}
         <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-4 mb-6">
           <div className="flex gap-2">

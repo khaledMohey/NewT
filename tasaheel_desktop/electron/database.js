@@ -1,4 +1,4 @@
-﻿const { Pool } = require('pg')
+const { Pool } = require('pg')
 const initSqlJs = require('sql.js')
 const fs = require('fs')
 const { v4: uuidv4 } = require('uuid')
@@ -158,6 +158,20 @@ class Database {
     }
   }
 
+  /** مثل Django: عند اختيار فرع يظهر الطلب إن كان فرعه يطابق أو فرع غير محدد (NULL/فارغ). */
+  _addFinanceBranchFilter(conditions, params, branchFilter, isPg, tablePrefix = '') {
+    if (!branchFilter) return
+    const col = tablePrefix ? `${tablePrefix}.branch` : 'branch'
+    if (isPg) {
+      const i = params.length + 1
+      conditions.push(`(${col} IS NULL OR ${col} = '' OR ${col} = $${i})`)
+      params.push(branchFilter)
+    } else {
+      conditions.push(`(${col} IS NULL OR ${col} = '' OR ${col} = ?)`)
+      params.push(branchFilter)
+    }
+  }
+
   _ensureSqliteTables() {
     if (!this.sqlite) return
     const db = this.sqlite
@@ -175,7 +189,9 @@ class Database {
     db.run(`CREATE TABLE IF NOT EXISTS establishment_types (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL, sort_order INTEGER DEFAULT 0)`)
     db.run(`CREATE TABLE IF NOT EXISTS establishments (id TEXT PRIMARY KEY, establishment_name TEXT, address TEXT, location TEXT, establishment_type TEXT, establishment_status TEXT, status_date TEXT, license_date TEXT, license_number TEXT, neighborhood TEXT, property_owner TEXT, shop_possession TEXT, license_holder TEXT, establishment_manager TEXT, management_registration_date TEXT, notes TEXT, clients_count INTEGER DEFAULT 0, tasaheel_client INTEGER DEFAULT 0, created_at TEXT, updated_at TEXT)`)
     db.run(`CREATE TABLE IF NOT EXISTS pharmacy_license_types (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE NOT NULL, sort_order INTEGER DEFAULT 0)`)
-    db.run(`CREATE TABLE IF NOT EXISTS pharmacy_licenses (id TEXT PRIMARY KEY, establishment_id TEXT, license_type TEXT, client_name TEXT, client_address TEXT, client_national_id TEXT, client_mobile TEXT, client_email TEXT, client_job TEXT, client_role TEXT, service_value REAL DEFAULT 0, amount_paid REAL DEFAULT 0, proposed_end_date TEXT, location_data TEXT, created_at TEXT, updated_at TEXT)`)
+    db.run(`CREATE TABLE IF NOT EXISTS pharmacy_licenses (id TEXT PRIMARY KEY, establishment_id TEXT, license_type TEXT, client_name TEXT, client_address TEXT, client_national_id TEXT, client_mobile TEXT, client_email TEXT, client_job TEXT, client_role TEXT, service_value REAL DEFAULT 0, service_expenses REAL DEFAULT 0, net_amount REAL DEFAULT 0, amount_paid REAL DEFAULT 0, proposed_end_date TEXT, location_data TEXT, created_at TEXT, updated_at TEXT)`)
+    try { this._sqlRun('ALTER TABLE pharmacy_licenses ADD COLUMN service_expenses REAL DEFAULT 0') } catch {}
+    try { this._sqlRun('ALTER TABLE pharmacy_licenses ADD COLUMN net_amount REAL DEFAULT 0') } catch {}
     db.run(`CREATE TABLE IF NOT EXISTS pharmacy_marketing_sale (id TEXT PRIMARY KEY, customer_id TEXT, establishment_id TEXT, client_data TEXT, establishment_data TEXT, marketing_data TEXT, media_json TEXT, price REAL DEFAULT 0, paid_amount REAL DEFAULT 0, created_at TEXT, updated_at TEXT)`)
     db.run(`CREATE TABLE IF NOT EXISTS preliminary_inspection_sale (id TEXT PRIMARY KEY, client_data TEXT, pharmacist_data TEXT, marketing_data TEXT, media_json TEXT, price REAL DEFAULT 0, paid_amount REAL DEFAULT 0, created_at TEXT, updated_at TEXT)`)
     db.run(`CREATE TABLE IF NOT EXISTS licensed_warehouse_marketing (id TEXT PRIMARY KEY, customer_id TEXT, establishment_id TEXT, client_data TEXT, establishment_data TEXT, marketing_data TEXT, media_json TEXT, price REAL DEFAULT 0, paid_amount REAL DEFAULT 0, created_at TEXT, updated_at TEXT)`)
@@ -187,7 +203,7 @@ class Database {
     db.run(`CREATE TABLE IF NOT EXISTS employee_accounts_profiles (id TEXT PRIMARY KEY, employee_id TEXT, employee_name TEXT, hourly_rate REAL DEFAULT 0, monthly_hours INTEGER DEFAULT 176, grace_minutes INTEGER DEFAULT 15, overtime_normal_multiplier REAL DEFAULT 1.25, overtime_holiday_multiplier REAL DEFAULT 1.5, is_active INTEGER DEFAULT 1, work_start_hour TEXT DEFAULT '09:00', work_hours_per_day REAL DEFAULT 8, created_at TEXT, updated_at TEXT)`)
     try { this._sqlRun('ALTER TABLE employee_accounts_profiles ADD COLUMN work_start_hour TEXT DEFAULT \'09:00\'') } catch {}
     try { this._sqlRun('ALTER TABLE employee_accounts_profiles ADD COLUMN work_hours_per_day REAL DEFAULT 8') } catch {}
-    const branchColTables = ['customers', 'customer_payments', 'establishments', 'pharmacy_licenses', 'pharmacy_marketing_sale', 'preliminary_inspection_sale', 'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing', 'pharmacist_registration', 'engineering_drawing_request', 'facility_search_request', 'marketing_orders', 'certificates', 'legal_consultations', 'finance_request_index', 'finance_payment_transactions', 'finance_expense_transactions', 'treasury_transactions', 'employee_accounts_profiles', 'employee_attendance_logs', 'employee_compensations']
+    const branchColTables = ['customers', 'customer_payments', 'establishments', 'pharmacy_licenses', 'pharmacy_marketing_sale', 'preliminary_inspection_sale', 'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing', 'pharmacist_registration', 'engineering_drawing_request', 'facility_search_request', 'marketing_orders', 'certificates', 'legal_consultations', 'finance_request_index', 'finance_payment_transactions', 'finance_expense_transactions', 'treasury_transactions', 'employee_accounts_profiles', 'employee_attendance_logs', 'employee_compensations', 'inventory_products', 'inventory_lots', 'inventory_sales', 'inventory_daily_closings']
     for (const t of branchColTables) {
       try { this._sqlRun(`ALTER TABLE ${t} ADD COLUMN created_by_user_id TEXT`) } catch {}
       try { this._sqlRun(`ALTER TABLE ${t} ADD COLUMN created_by_username TEXT`) } catch {}
@@ -201,18 +217,95 @@ class Database {
     db.run(`CREATE TABLE IF NOT EXISTS employee_holidays (id TEXT PRIMARY KEY, holiday_date TEXT, name TEXT, is_weekly_off INTEGER DEFAULT 0, weekday INTEGER, created_at TEXT, updated_at TEXT)`)
     db.run(`CREATE TABLE IF NOT EXISTS employee_payroll_cycles (id TEXT PRIMARY KEY, cycle_month TEXT, period_start TEXT, period_end TEXT, is_finalized INTEGER DEFAULT 0, total_net REAL DEFAULT 0, computed_at TEXT, created_at TEXT, updated_at TEXT)`)
     db.run(`CREATE TABLE IF NOT EXISTS employee_payroll_lines (id TEXT PRIMARY KEY, payroll_cycle_id TEXT, employee_profile_id TEXT, employee_id TEXT, employee_name TEXT, base_salary REAL DEFAULT 0, overtime_normal REAL DEFAULT 0, overtime_holiday REAL DEFAULT 0, late_deduction REAL DEFAULT 0, absence_deduction REAL DEFAULT 0, manual_additions REAL DEFAULT 0, manual_deductions REAL DEFAULT 0, advances REAL DEFAULT 0, net_salary REAL DEFAULT 0, summary_json TEXT, created_at TEXT, updated_at TEXT)`)
-    db.run(`CREATE TABLE IF NOT EXISTS treasury_transactions (id TEXT PRIMARY KEY, transaction_type TEXT, amount REAL DEFAULT 0, category TEXT, notes TEXT, transaction_date TEXT, balance_after REAL DEFAULT 0, payment_method TEXT, created_at TEXT, updated_at TEXT)`)
+    db.run(`CREATE TABLE IF NOT EXISTS treasury_transactions (id TEXT PRIMARY KEY, transaction_type TEXT, amount REAL DEFAULT 0, section TEXT, category TEXT, notes TEXT, transaction_date TEXT, balance_after REAL DEFAULT 0, payment_method TEXT, created_at TEXT, updated_at TEXT)`)
     try { this._sqlRun('ALTER TABLE treasury_transactions ADD COLUMN payment_method TEXT') } catch {}
+    try { this._sqlRun('ALTER TABLE treasury_transactions ADD COLUMN section TEXT') } catch {}
     db.run(`CREATE TABLE IF NOT EXISTS finance_request_index (id TEXT PRIMARY KEY, module_key TEXT, request_id TEXT, title TEXT, customer_name TEXT, customer_phone TEXT, customer_national_id TEXT, customer_address TEXT, price REAL DEFAULT 0, paid_amount REAL DEFAULT 0, remaining_amount REAL DEFAULT 0, status TEXT, created_at TEXT, updated_at TEXT)`)
     try { this._sqlRun('ALTER TABLE finance_request_index ADD COLUMN customer_phone TEXT') } catch {}
     try { this._sqlRun('ALTER TABLE finance_request_index ADD COLUMN customer_national_id TEXT') } catch {}
     try { this._sqlRun('ALTER TABLE finance_request_index ADD COLUMN customer_address TEXT') } catch {}
+    try { this._sqlRun('ALTER TABLE finance_request_index ADD COLUMN extra_payload TEXT') } catch {}
     db.run(`CREATE TABLE IF NOT EXISTS finance_payment_transactions (id TEXT PRIMARY KEY, module_key TEXT, request_id TEXT, amount REAL DEFAULT 0, payment_date TEXT, method TEXT, notes TEXT, created_at TEXT)`)
     db.run(`CREATE TABLE IF NOT EXISTS finance_expense_transactions (id TEXT PRIMARY KEY, module_key TEXT, request_id TEXT, amount REAL DEFAULT 0, expense_item TEXT, notes TEXT, expense_date TEXT, created_at TEXT)`)
-    db.run(`CREATE TABLE IF NOT EXISTS marketing_orders (id TEXT PRIMARY KEY, order_type TEXT, client_data TEXT, establishment_data TEXT, order_data TEXT, price REAL DEFAULT 0, paid_amount REAL DEFAULT 0, created_at TEXT, updated_at TEXT)`)
+    db.run(`CREATE TABLE IF NOT EXISTS marketing_orders (id TEXT PRIMARY KEY, order_type TEXT, client_data TEXT, establishment_data TEXT, order_data TEXT, price REAL DEFAULT 0, service_expenses REAL DEFAULT 0, net_amount REAL DEFAULT 0, paid_amount REAL DEFAULT 0, created_at TEXT, updated_at TEXT)`)
+    try { this._sqlRun('ALTER TABLE marketing_orders ADD COLUMN service_expenses REAL DEFAULT 0') } catch {}
+    try { this._sqlRun('ALTER TABLE marketing_orders ADD COLUMN net_amount REAL DEFAULT 0') } catch {}
+    try {
+      this._sqlRun(`UPDATE marketing_orders SET net_amount =
+        (CASE WHEN IFNULL(price,0) - IFNULL(service_expenses,0) > 0 THEN IFNULL(price,0) - IFNULL(service_expenses,0) ELSE 0 END)
+        WHERE IFNULL(net_amount,0) = 0`)
+    } catch {}
     db.run(`CREATE TABLE IF NOT EXISTS certificates (id TEXT PRIMARY KEY, certificate_type TEXT, client_data TEXT, establishment_data TEXT, form_data TEXT, price REAL DEFAULT 0, paid_amount REAL DEFAULT 0, created_at TEXT, updated_at TEXT)`)
-    db.run(`CREATE TABLE IF NOT EXISTS legal_consultations (id TEXT PRIMARY KEY, consultation_type TEXT, client_data TEXT, establishment_data TEXT, form_data TEXT, price REAL DEFAULT 0, paid_amount REAL DEFAULT 0, created_at TEXT, updated_at TEXT)`)
+    db.run(`CREATE TABLE IF NOT EXISTS legal_consultations (id TEXT PRIMARY KEY, consultation_type TEXT, client_data TEXT, establishment_data TEXT, form_data TEXT, price REAL DEFAULT 0, service_expenses REAL DEFAULT 0, net_amount REAL DEFAULT 0, paid_amount REAL DEFAULT 0, created_at TEXT, updated_at TEXT)`)
+    try { this._sqlRun('ALTER TABLE legal_consultations ADD COLUMN service_expenses REAL DEFAULT 0') } catch {}
+    try { this._sqlRun('ALTER TABLE legal_consultations ADD COLUMN net_amount REAL DEFAULT 0') } catch {}
     db.run(`CREATE TABLE IF NOT EXISTS sync_queue (id INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL, op TEXT NOT NULL, record_id TEXT, payload TEXT, created_at TEXT)`)
+
+    db.run(`CREATE TABLE IF NOT EXISTS inventory_products (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      sku TEXT,
+      unit TEXT,
+      default_unit_sale_price REAL DEFAULT 0,
+      branch TEXT,
+      created_at TEXT,
+      updated_at TEXT,
+      created_by_user_id TEXT,
+      created_by_username TEXT
+    )`)
+    try { this._sqlRun('ALTER TABLE inventory_products ADD COLUMN default_unit_sale_price REAL DEFAULT 0') } catch {}
+    db.run(`CREATE TABLE IF NOT EXISTS inventory_lots (
+      id TEXT PRIMARY KEY,
+      product_id TEXT NOT NULL,
+      qty_initial REAL NOT NULL,
+      qty_remaining REAL NOT NULL,
+      unit_purchase_price REAL NOT NULL,
+      lot_date TEXT,
+      notes TEXT,
+      branch TEXT,
+      created_at TEXT,
+      updated_at TEXT,
+      created_by_user_id TEXT,
+      created_by_username TEXT
+    )`)
+    db.run(`CREATE TABLE IF NOT EXISTS inventory_sales (
+      id TEXT PRIMARY KEY,
+      status TEXT NOT NULL DEFAULT 'pending',
+      total_sale REAL DEFAULT 0,
+      total_fifo_cost REAL DEFAULT 0,
+      profit REAL DEFAULT 0,
+      payment_method TEXT,
+      notes TEXT,
+      sale_date TEXT,
+      branch TEXT,
+      rejection_reason TEXT,
+      created_at TEXT,
+      updated_at TEXT,
+      created_by_user_id TEXT,
+      created_by_username TEXT
+    )`)
+    db.run(`CREATE TABLE IF NOT EXISTS inventory_sale_lines (
+      id TEXT PRIMARY KEY,
+      sale_id TEXT NOT NULL,
+      product_id TEXT NOT NULL,
+      qty REAL NOT NULL,
+      unit_sale_price REAL NOT NULL,
+      line_total REAL DEFAULT 0,
+      fifo_cost_total REAL DEFAULT 0,
+      created_at TEXT
+    )`)
+    db.run(`CREATE TABLE IF NOT EXISTS inventory_daily_closings (
+      id TEXT PRIMARY KEY,
+      closing_date TEXT NOT NULL,
+      branch TEXT,
+      total_sales REAL DEFAULT 0,
+      total_profit REAL DEFAULT 0,
+      total_cogs REAL DEFAULT 0,
+      sales_count INTEGER DEFAULT 0,
+      notes TEXT,
+      closed_at TEXT,
+      created_by_username TEXT
+    )`)
 
     const etCount = this._sqlGet('SELECT COUNT(*) as c FROM establishment_types')
     if (etCount && etCount.c === 0) {
@@ -289,8 +382,8 @@ class Database {
             const v = [r.id, r.establishment_name, r.address, r.location, r.establishment_type, r.establishment_status, r.status_date, r.license_date, r.license_number, r.neighborhood, r.property_owner, r.shop_possession, r.license_holder, r.establishment_manager, r.management_registration_date, r.notes, r.clients_count || 0, r.tasaheel_client ? 1 : 0, toVal(r.created_at), toVal(r.updated_at)]
             this._sqlRun(`INSERT OR REPLACE INTO establishments (id,establishment_name,address,location,establishment_type,establishment_status,status_date,license_date,license_number,neighborhood,property_owner,shop_possession,license_holder,establishment_manager,management_registration_date,notes,clients_count,tasaheel_client,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, v, false)
           } else if (tbl === 'pharmacy_licenses') {
-            const v = [r.id, r.establishment_id, r.license_type, r.client_name, r.client_address, r.client_national_id, r.client_mobile, r.client_email, r.client_job, r.client_role, parseFloat(r.service_value) || 0, parseFloat(r.amount_paid) || 0, r.proposed_end_date, r.location_data, toVal(r.created_at), toVal(r.updated_at)]
-            this._sqlRun(`INSERT OR REPLACE INTO pharmacy_licenses (id,establishment_id,license_type,client_name,client_address,client_national_id,client_mobile,client_email,client_job,client_role,service_value,amount_paid,proposed_end_date,location_data,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, v, false)
+            const v = [r.id, r.establishment_id, r.license_type, r.client_name, r.client_address, r.client_national_id, r.client_mobile, r.client_email, r.client_job, r.client_role, parseFloat(r.service_value) || 0, parseFloat(r.service_expenses) || 0, parseFloat(r.net_amount) || 0, parseFloat(r.amount_paid) || 0, r.proposed_end_date, r.location_data, toVal(r.created_at), toVal(r.updated_at)]
+            this._sqlRun(`INSERT OR REPLACE INTO pharmacy_licenses (id,establishment_id,license_type,client_name,client_address,client_national_id,client_mobile,client_email,client_job,client_role,service_value,service_expenses,net_amount,amount_paid,proposed_end_date,location_data,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, v, false)
           }
         }
       }
@@ -393,14 +486,14 @@ class Database {
           const d = payload
           const now = new Date().toISOString()
           await this._pgQuery(
-            `INSERT INTO pharmacy_licenses (id,establishment_id,license_type,client_name,client_address,client_national_id,client_mobile,client_email,client_job,client_role,service_value,amount_paid,proposed_end_date,location_data,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$15) ON CONFLICT (id) DO NOTHING`,
-            [d.id, d.establishment_id||null, d.license_type||null, d.client_name||null, d.client_address||null, d.client_national_id||null, d.client_mobile||null, d.client_email||null, d.client_job||null, d.client_role||null, parseFloat(d.service_value)||0, parseFloat(d.amount_paid)||0, d.proposed_end_date||null, d.location_data||null, now]
+            `INSERT INTO pharmacy_licenses (id,establishment_id,license_type,client_name,client_address,client_national_id,client_mobile,client_email,client_job,client_role,service_value,service_expenses,net_amount,amount_paid,proposed_end_date,location_data,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$17) ON CONFLICT (id) DO NOTHING`,
+            [d.id, d.establishment_id||null, d.license_type||null, d.client_name||null, d.client_address||null, d.client_national_id||null, d.client_mobile||null, d.client_email||null, d.client_job||null, d.client_role||null, parseFloat(d.service_value)||0, parseFloat(d.service_expenses)||0, parseFloat(d.net_amount)||0, parseFloat(d.amount_paid)||0, d.proposed_end_date||null, d.location_data||null, now]
           )
         } else if (row.tbl === 'pharmacy_licenses' && row.op === 'update') {
           const d = payload
-          const f = ['establishment_id','license_type','client_name','client_address','client_national_id','client_mobile','client_email','client_job','client_role','service_value','amount_paid','proposed_end_date','location_data']
+          const f = ['establishment_id','license_type','client_name','client_address','client_national_id','client_mobile','client_email','client_job','client_role','service_value','service_expenses','net_amount','amount_paid','proposed_end_date','location_data']
           const sets = f.filter(k => d[k] !== undefined).map((k, i) => `${k}=$${i+2}`).join(',')
-          const vals = f.filter(k => d[k] !== undefined).map(k => ['service_value','amount_paid'].includes(k) ? parseFloat(d[k])||0 : d[k])
+          const vals = f.filter(k => d[k] !== undefined).map(k => ['service_value','service_expenses','net_amount','amount_paid'].includes(k) ? parseFloat(d[k])||0 : d[k])
           if (vals.length) await this._pgQuery(`UPDATE pharmacy_licenses SET ${sets}, updated_at=NOW() WHERE id=$1`, [row.record_id, ...vals])
         } else if (row.tbl === 'pharmacy_licenses' && row.op === 'delete') {
           await this._pgQuery('DELETE FROM pharmacy_licenses WHERE id=$1', [row.record_id])
@@ -449,7 +542,7 @@ class Database {
       `CREATE TABLE IF NOT EXISTS establishment_types (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL, sort_order INTEGER DEFAULT 0)`,
       `CREATE TABLE IF NOT EXISTS establishments (id VARCHAR(36) PRIMARY KEY, establishment_name VARCHAR(255), address VARCHAR(500), location VARCHAR(500), establishment_type VARCHAR(255), establishment_status VARCHAR(255), status_date VARCHAR(50), license_date VARCHAR(50), license_number VARCHAR(255), neighborhood VARCHAR(255), property_owner VARCHAR(255), shop_possession VARCHAR(255), license_holder VARCHAR(255), establishment_manager VARCHAR(255), management_registration_date VARCHAR(50), notes TEXT, clients_count INTEGER DEFAULT 0, tasaheel_client BOOLEAN DEFAULT FALSE, created_at TIMESTAMP, updated_at TIMESTAMP)`,
       `CREATE TABLE IF NOT EXISTS pharmacy_license_types (id SERIAL PRIMARY KEY, name VARCHAR(255) UNIQUE NOT NULL, sort_order INTEGER DEFAULT 0)`,
-      `CREATE TABLE IF NOT EXISTS pharmacy_licenses (id VARCHAR(36) PRIMARY KEY, establishment_id VARCHAR(36), license_type VARCHAR(255), client_name VARCHAR(255), client_address VARCHAR(500), client_national_id VARCHAR(50), client_mobile VARCHAR(50), client_email VARCHAR(255), client_job VARCHAR(255), client_role VARCHAR(255), service_value DECIMAL(15,2) DEFAULT 0, amount_paid DECIMAL(15,2) DEFAULT 0, proposed_end_date VARCHAR(50), location_data TEXT, created_at TIMESTAMP, updated_at TIMESTAMP)`,
+      `CREATE TABLE IF NOT EXISTS pharmacy_licenses (id VARCHAR(36) PRIMARY KEY, establishment_id VARCHAR(36), license_type VARCHAR(255), client_name VARCHAR(255), client_address VARCHAR(500), client_national_id VARCHAR(50), client_mobile VARCHAR(50), client_email VARCHAR(255), client_job VARCHAR(255), client_role VARCHAR(255), service_value DECIMAL(15,2) DEFAULT 0, service_expenses DECIMAL(15,2) DEFAULT 0, net_amount DECIMAL(15,2) DEFAULT 0, amount_paid DECIMAL(15,2) DEFAULT 0, proposed_end_date VARCHAR(50), location_data TEXT, created_at TIMESTAMP, updated_at TIMESTAMP)`,
       `CREATE TABLE IF NOT EXISTS pharmacy_marketing_sale (id VARCHAR(36) PRIMARY KEY, customer_id VARCHAR(36), establishment_id VARCHAR(36), client_data TEXT, establishment_data TEXT, marketing_data TEXT, media_json TEXT, price DECIMAL(14,2) DEFAULT 0, paid_amount DECIMAL(14,2) DEFAULT 0, created_at TIMESTAMP, updated_at TIMESTAMP)`,
       `CREATE TABLE IF NOT EXISTS preliminary_inspection_sale (id VARCHAR(36) PRIMARY KEY, client_data TEXT, pharmacist_data TEXT, marketing_data TEXT, media_json TEXT, price DECIMAL(14,2) DEFAULT 0, paid_amount DECIMAL(14,2) DEFAULT 0, created_at TIMESTAMP, updated_at TIMESTAMP)`,
       `CREATE TABLE IF NOT EXISTS licensed_warehouse_marketing (id VARCHAR(36) PRIMARY KEY, customer_id VARCHAR(36), establishment_id VARCHAR(36), client_data TEXT, establishment_data TEXT, marketing_data TEXT, media_json TEXT, price DECIMAL(14,2) DEFAULT 0, paid_amount DECIMAL(14,2) DEFAULT 0, created_at TIMESTAMP, updated_at TIMESTAMP)`,
@@ -464,13 +557,18 @@ class Database {
       `CREATE TABLE IF NOT EXISTS employee_holidays (id VARCHAR(36) PRIMARY KEY, holiday_date VARCHAR(20), name VARCHAR(255), is_weekly_off BOOLEAN DEFAULT FALSE, weekday INTEGER, created_at TIMESTAMP, updated_at TIMESTAMP)`,
       `CREATE TABLE IF NOT EXISTS employee_payroll_cycles (id VARCHAR(36) PRIMARY KEY, cycle_month VARCHAR(20), period_start VARCHAR(20), period_end VARCHAR(20), is_finalized BOOLEAN DEFAULT FALSE, total_net DECIMAL(14,2) DEFAULT 0, computed_at TIMESTAMP, created_at TIMESTAMP, updated_at TIMESTAMP)`,
       `CREATE TABLE IF NOT EXISTS employee_payroll_lines (id VARCHAR(36) PRIMARY KEY, payroll_cycle_id VARCHAR(36), employee_profile_id VARCHAR(36), employee_id VARCHAR(50), employee_name VARCHAR(255), base_salary DECIMAL(14,2) DEFAULT 0, overtime_normal DECIMAL(14,2) DEFAULT 0, overtime_holiday DECIMAL(14,2) DEFAULT 0, late_deduction DECIMAL(14,2) DEFAULT 0, absence_deduction DECIMAL(14,2) DEFAULT 0, manual_additions DECIMAL(14,2) DEFAULT 0, manual_deductions DECIMAL(14,2) DEFAULT 0, advances DECIMAL(14,2) DEFAULT 0, net_salary DECIMAL(14,2) DEFAULT 0, summary_json TEXT, created_at TIMESTAMP, updated_at TIMESTAMP)`,
-      `CREATE TABLE IF NOT EXISTS treasury_transactions (id VARCHAR(36) PRIMARY KEY, transaction_type VARCHAR(20), amount DECIMAL(14,2) DEFAULT 0, category TEXT, notes TEXT, transaction_date VARCHAR(20), balance_after DECIMAL(14,2) DEFAULT 0, created_at TIMESTAMP, updated_at TIMESTAMP)`,
+      `CREATE TABLE IF NOT EXISTS treasury_transactions (id VARCHAR(36) PRIMARY KEY, transaction_type VARCHAR(20), amount DECIMAL(14,2) DEFAULT 0, section VARCHAR(100), category TEXT, notes TEXT, transaction_date VARCHAR(20), balance_after DECIMAL(14,2) DEFAULT 0, created_at TIMESTAMP, updated_at TIMESTAMP)`,
       `CREATE TABLE IF NOT EXISTS finance_request_index (id VARCHAR(36) PRIMARY KEY, module_key VARCHAR(100), request_id VARCHAR(36), title VARCHAR(255), customer_name VARCHAR(255), price DECIMAL(14,2) DEFAULT 0, paid_amount DECIMAL(14,2) DEFAULT 0, remaining_amount DECIMAL(14,2) DEFAULT 0, status VARCHAR(50), created_at TIMESTAMP, updated_at TIMESTAMP)`,
       `CREATE TABLE IF NOT EXISTS finance_payment_transactions (id VARCHAR(36) PRIMARY KEY, module_key VARCHAR(100), request_id VARCHAR(36), amount DECIMAL(14,2) DEFAULT 0, payment_date VARCHAR(20), method VARCHAR(100), notes TEXT, created_at TIMESTAMP)`,
       `CREATE TABLE IF NOT EXISTS finance_expense_transactions (id VARCHAR(36) PRIMARY KEY, module_key VARCHAR(100), request_id VARCHAR(36), amount DECIMAL(14,2) DEFAULT 0, expense_item VARCHAR(255), notes TEXT, expense_date VARCHAR(20), created_at TIMESTAMP)`,
-      `CREATE TABLE IF NOT EXISTS marketing_orders (id VARCHAR(36) PRIMARY KEY, order_type VARCHAR(50), client_data TEXT, establishment_data TEXT, order_data TEXT, price DECIMAL(14,2) DEFAULT 0, paid_amount DECIMAL(14,2) DEFAULT 0, created_at TIMESTAMP, updated_at TIMESTAMP)`,
+      `CREATE TABLE IF NOT EXISTS marketing_orders (id VARCHAR(36) PRIMARY KEY, order_type VARCHAR(50), client_data TEXT, establishment_data TEXT, order_data TEXT, price DECIMAL(14,2) DEFAULT 0, service_expenses DECIMAL(14,2) DEFAULT 0, net_amount DECIMAL(14,2) DEFAULT 0, paid_amount DECIMAL(14,2) DEFAULT 0, created_at TIMESTAMP, updated_at TIMESTAMP)`,
       `CREATE TABLE IF NOT EXISTS certificates (id VARCHAR(36) PRIMARY KEY, certificate_type VARCHAR(50), client_data TEXT, establishment_data TEXT, form_data TEXT, price DECIMAL(14,2) DEFAULT 0, paid_amount DECIMAL(14,2) DEFAULT 0, created_at TIMESTAMP, updated_at TIMESTAMP)`,
-      `CREATE TABLE IF NOT EXISTS legal_consultations (id VARCHAR(36) PRIMARY KEY, consultation_type VARCHAR(50), client_data TEXT, establishment_data TEXT, form_data TEXT, price DECIMAL(14,2) DEFAULT 0, paid_amount DECIMAL(14,2) DEFAULT 0, created_at TIMESTAMP, updated_at TIMESTAMP)`
+      `CREATE TABLE IF NOT EXISTS legal_consultations (id VARCHAR(36) PRIMARY KEY, consultation_type VARCHAR(50), client_data TEXT, establishment_data TEXT, form_data TEXT, price DECIMAL(14,2) DEFAULT 0, service_expenses DECIMAL(14,2) DEFAULT 0, net_amount DECIMAL(14,2) DEFAULT 0, paid_amount DECIMAL(14,2) DEFAULT 0, created_at TIMESTAMP, updated_at TIMESTAMP)`,
+      `CREATE TABLE IF NOT EXISTS inventory_products (id VARCHAR(36) PRIMARY KEY, name VARCHAR(500) NOT NULL, sku VARCHAR(255), unit VARCHAR(50), default_unit_sale_price DECIMAL(18,4) DEFAULT 0, branch VARCHAR(20), created_at TIMESTAMP, updated_at TIMESTAMP, created_by_user_id VARCHAR(36), created_by_username VARCHAR(255))`,
+      `CREATE TABLE IF NOT EXISTS inventory_lots (id VARCHAR(36) PRIMARY KEY, product_id VARCHAR(36) NOT NULL, qty_initial DECIMAL(18,4) NOT NULL, qty_remaining DECIMAL(18,4) NOT NULL, unit_purchase_price DECIMAL(18,4) NOT NULL, lot_date VARCHAR(20), notes TEXT, branch VARCHAR(20), created_at TIMESTAMP, updated_at TIMESTAMP, created_by_user_id VARCHAR(36), created_by_username VARCHAR(255))`,
+      `CREATE TABLE IF NOT EXISTS inventory_sales (id VARCHAR(36) PRIMARY KEY, status VARCHAR(20) NOT NULL DEFAULT 'pending', total_sale DECIMAL(18,4) DEFAULT 0, total_fifo_cost DECIMAL(18,4) DEFAULT 0, profit DECIMAL(18,4) DEFAULT 0, payment_method VARCHAR(20), notes TEXT, sale_date VARCHAR(20), branch VARCHAR(20), rejection_reason TEXT, created_at TIMESTAMP, updated_at TIMESTAMP, created_by_user_id VARCHAR(36), created_by_username VARCHAR(255))`,
+      `CREATE TABLE IF NOT EXISTS inventory_sale_lines (id VARCHAR(36) PRIMARY KEY, sale_id VARCHAR(36) NOT NULL, product_id VARCHAR(36) NOT NULL, qty DECIMAL(18,4) NOT NULL, unit_sale_price DECIMAL(18,4) NOT NULL, line_total DECIMAL(18,4) DEFAULT 0, fifo_cost_total DECIMAL(18,4) DEFAULT 0, created_at TIMESTAMP)`,
+      `CREATE TABLE IF NOT EXISTS inventory_daily_closings (id VARCHAR(36) PRIMARY KEY, closing_date VARCHAR(20) NOT NULL, branch VARCHAR(20), total_sales DECIMAL(18,4) DEFAULT 0, total_profit DECIMAL(18,4) DEFAULT 0, total_cogs DECIMAL(18,4) DEFAULT 0, sales_count INTEGER DEFAULT 0, notes TEXT, closed_at TIMESTAMP, created_by_username VARCHAR(255))`
     ]
     for (const q of queries) await client.query(q)
     const { rows: et } = await client.query('SELECT COUNT(*) as c FROM establishment_types')
@@ -489,13 +587,24 @@ class Database {
     } catch (e) {}
     try { await client.query(`ALTER TABLE employee_accounts_profiles ADD COLUMN IF NOT EXISTS work_start_hour VARCHAR(10) DEFAULT '09:00'`) } catch {}
     try { await client.query(`ALTER TABLE employee_accounts_profiles ADD COLUMN IF NOT EXISTS work_hours_per_day DECIMAL(4,1) DEFAULT 8`) } catch {}
-    const branchColTables = ['customers', 'customer_payments', 'establishments', 'pharmacy_licenses', 'pharmacy_marketing_sale', 'preliminary_inspection_sale', 'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing', 'pharmacist_registration', 'engineering_drawing_request', 'facility_search_request', 'marketing_orders', 'certificates', 'legal_consultations', 'finance_request_index', 'finance_payment_transactions', 'finance_expense_transactions', 'treasury_transactions', 'employee_accounts_profiles', 'employee_attendance_logs', 'employee_compensations']
+    try { await client.query(`ALTER TABLE pharmacy_licenses ADD COLUMN IF NOT EXISTS service_expenses DECIMAL(15,2) DEFAULT 0`) } catch {}
+    try { await client.query(`ALTER TABLE pharmacy_licenses ADD COLUMN IF NOT EXISTS net_amount DECIMAL(15,2) DEFAULT 0`) } catch {}
+    try { await client.query(`ALTER TABLE legal_consultations ADD COLUMN IF NOT EXISTS service_expenses DECIMAL(14,2) DEFAULT 0`) } catch {}
+    try { await client.query(`ALTER TABLE legal_consultations ADD COLUMN IF NOT EXISTS net_amount DECIMAL(14,2) DEFAULT 0`) } catch {}
+    try { await client.query(`ALTER TABLE marketing_orders ADD COLUMN IF NOT EXISTS service_expenses DECIMAL(14,2) DEFAULT 0`) } catch {}
+    try { await client.query(`ALTER TABLE marketing_orders ADD COLUMN IF NOT EXISTS net_amount DECIMAL(14,2) DEFAULT 0`) } catch {}
+    try {
+      await client.query(`UPDATE marketing_orders SET net_amount = GREATEST(0::numeric, COALESCE(price,0) - COALESCE(service_expenses,0)) WHERE COALESCE(net_amount,0) = 0`)
+    } catch {}
+    const branchColTables = ['customers', 'customer_payments', 'establishments', 'pharmacy_licenses', 'pharmacy_marketing_sale', 'preliminary_inspection_sale', 'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing', 'pharmacist_registration', 'engineering_drawing_request', 'facility_search_request', 'marketing_orders', 'certificates', 'legal_consultations', 'finance_request_index', 'finance_payment_transactions', 'finance_expense_transactions', 'treasury_transactions', 'employee_accounts_profiles', 'employee_attendance_logs', 'employee_compensations', 'inventory_products', 'inventory_lots', 'inventory_sales', 'inventory_daily_closings']
     for (const t of branchColTables) {
       try { await client.query(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS created_by_user_id VARCHAR(36)`) } catch {}
       try { await client.query(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS created_by_username VARCHAR(150)`) } catch {}
       try { await client.query(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS branch VARCHAR(20)`) } catch {}
     }
     try { await client.query(`ALTER TABLE treasury_transactions ADD COLUMN IF NOT EXISTS payment_method VARCHAR(20)`) } catch {}
+    try { await client.query(`ALTER TABLE treasury_transactions ADD COLUMN IF NOT EXISTS section VARCHAR(100)`) } catch {}
+    try { await client.query(`ALTER TABLE inventory_products ADD COLUMN IF NOT EXISTS default_unit_sale_price DECIMAL(18,4) DEFAULT 0`) } catch {}
   }
 
   _query(text, params = []) {
@@ -1025,38 +1134,54 @@ class Database {
     const id = data.id || uuidv4()
     const now = new Date().toISOString()
     const uc = this._userContext(data)
+    const serviceValue = parseFloat(data.service_value) || 0
+    const serviceExpenses = Math.max(0, parseFloat(data.service_expenses) || 0)
+    const netAmount = data.net_amount !== undefined
+      ? Math.max(0, parseFloat(data.net_amount) || 0)
+      : Math.max(0, serviceValue - serviceExpenses)
     const rec = {
       id, establishment_id: data.establishment_id || null, license_type: data.license_type || null, client_name: data.client_name || null,
       client_address: data.client_address || null, client_national_id: data.client_national_id || null, client_mobile: data.client_mobile || null,
       client_email: data.client_email || null, client_job: data.client_job || null, client_role: data.client_role || null,
-      service_value: parseFloat(data.service_value) || 0, amount_paid: parseFloat(data.amount_paid) || 0, proposed_end_date: data.proposed_end_date || null, location_data: data.location_data || null,
+      service_value: serviceValue, service_expenses: serviceExpenses, net_amount: netAmount, amount_paid: parseFloat(data.amount_paid) || 0, proposed_end_date: data.proposed_end_date || null, location_data: data.location_data || null,
       ...uc
     }
     if (this.isOnline && this.pool) {
       await this._pgQuery(
-        `INSERT INTO pharmacy_licenses (id, establishment_id, license_type, client_name, client_address, client_national_id, client_mobile, client_email, client_job, client_role, service_value, amount_paid, proposed_end_date, location_data, created_by_user_id, created_by_username, branch, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$18)`,
-        [id, rec.establishment_id, rec.license_type, rec.client_name, rec.client_address, rec.client_national_id, rec.client_mobile, rec.client_email, rec.client_job, rec.client_role, rec.service_value, rec.amount_paid, rec.proposed_end_date, rec.location_data, rec.created_by_user_id, rec.created_by_username, rec.branch, now]
+        `INSERT INTO pharmacy_licenses (id, establishment_id, license_type, client_name, client_address, client_national_id, client_mobile, client_email, client_job, client_role, service_value, service_expenses, net_amount, amount_paid, proposed_end_date, location_data, created_by_user_id, created_by_username, branch, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$20)`,
+        [id, rec.establishment_id, rec.license_type, rec.client_name, rec.client_address, rec.client_national_id, rec.client_mobile, rec.client_email, rec.client_job, rec.client_role, rec.service_value, rec.service_expenses, rec.net_amount, rec.amount_paid, rec.proposed_end_date, rec.location_data, rec.created_by_user_id, rec.created_by_username, rec.branch, now]
       )
-      if (this.sqlite) this._sqlRun(`INSERT OR REPLACE INTO pharmacy_licenses (id,establishment_id,license_type,client_name,client_address,client_national_id,client_mobile,client_email,client_job,client_role,service_value,amount_paid,proposed_end_date,location_data,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [id, rec.establishment_id, rec.license_type, rec.client_name, rec.client_address, rec.client_national_id, rec.client_mobile, rec.client_email, rec.client_job, rec.client_role, rec.service_value, rec.amount_paid, rec.proposed_end_date, rec.location_data, rec.created_by_user_id, rec.created_by_username, rec.branch, now, now])
+      if (this.sqlite) this._sqlRun(`INSERT OR REPLACE INTO pharmacy_licenses (id,establishment_id,license_type,client_name,client_address,client_national_id,client_mobile,client_email,client_job,client_role,service_value,service_expenses,net_amount,amount_paid,proposed_end_date,location_data,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [id, rec.establishment_id, rec.license_type, rec.client_name, rec.client_address, rec.client_national_id, rec.client_mobile, rec.client_email, rec.client_job, rec.client_role, rec.service_value, rec.service_expenses, rec.net_amount, rec.amount_paid, rec.proposed_end_date, rec.location_data, rec.created_by_user_id, rec.created_by_username, rec.branch, now, now])
     } else if (this.sqlite) {
-      this._sqlRun(`INSERT OR REPLACE INTO pharmacy_licenses (id,establishment_id,license_type,client_name,client_address,client_national_id,client_mobile,client_email,client_job,client_role,service_value,amount_paid,proposed_end_date,location_data,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [id, rec.establishment_id, rec.license_type, rec.client_name, rec.client_address, rec.client_national_id, rec.client_mobile, rec.client_email, rec.client_job, rec.client_role, rec.service_value, rec.amount_paid, rec.proposed_end_date, rec.location_data, rec.created_by_user_id, rec.created_by_username, rec.branch, now, now])
+      this._sqlRun(`INSERT OR REPLACE INTO pharmacy_licenses (id,establishment_id,license_type,client_name,client_address,client_national_id,client_mobile,client_email,client_job,client_role,service_value,service_expenses,net_amount,amount_paid,proposed_end_date,location_data,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, [id, rec.establishment_id, rec.license_type, rec.client_name, rec.client_address, rec.client_national_id, rec.client_mobile, rec.client_email, rec.client_job, rec.client_role, rec.service_value, rec.service_expenses, rec.net_amount, rec.amount_paid, rec.proposed_end_date, rec.location_data, rec.created_by_user_id, rec.created_by_username, rec.branch, now, now])
       this._addToSyncQueue('pharmacy_licenses', 'insert', id, { ...rec, created_at: now, updated_at: now })
     }
     return { success: true, id }
   }
 
   async updatePharmacyLicense(id, data) {
-    const fields = ['establishment_id','license_type','client_name','client_address','client_national_id','client_mobile','client_email','client_job','client_role','service_value','amount_paid','proposed_end_date','location_data']
+    const fields = ['establishment_id','license_type','client_name','client_address','client_national_id','client_mobile','client_email','client_job','client_role','service_value','service_expenses','net_amount','amount_paid','proposed_end_date','location_data']
     const payload = {}
-    for (const f of fields) if (data[f] !== undefined) payload[f] = ['service_value','amount_paid'].includes(f) ? parseFloat(data[f]) || 0 : data[f]
+    for (const f of fields) if (data[f] !== undefined) payload[f] = ['service_value','service_expenses','net_amount','amount_paid'].includes(f) ? parseFloat(data[f]) || 0 : data[f]
+    if (payload.service_expenses !== undefined) payload.service_expenses = Math.max(0, payload.service_expenses || 0)
+    if (payload.service_value !== undefined) payload.service_value = payload.service_value || 0
+    if (payload.net_amount !== undefined) payload.net_amount = Math.max(0, payload.net_amount || 0)
+    if (payload.net_amount === undefined && (payload.service_value !== undefined || payload.service_expenses !== undefined)) {
+      const current = await this.getPharmacyLicenseById(id)
+      const curService = parseFloat(current?.service_value || 0)
+      const curExpenses = parseFloat(current?.service_expenses || 0)
+      const sv = payload.service_value !== undefined ? parseFloat(payload.service_value || 0) : curService
+      const se = payload.service_expenses !== undefined ? parseFloat(payload.service_expenses || 0) : curExpenses
+      payload.net_amount = Math.max(0, sv - se)
+    }
 
     if (this.isOnline && this.pool) {
       const updates = [], params = []
       let i = 1
       for (const f of fields) {
         if (data[f] !== undefined) {
-          if (['service_value','amount_paid'].includes(f)) { updates.push(`${f} = $${i++}`); params.push(parseFloat(data[f]) || 0) }
-          else { updates.push(`${f} = $${i++}`); params.push(data[f]) }
+          if (['service_value','service_expenses','net_amount','amount_paid'].includes(f)) { updates.push(`${f} = $${i++}`); params.push(payload[f] ?? 0) }
+          else { updates.push(`${f} = $${i++}`); params.push(payload[f]) }
         }
       }
       if (updates.length) {
@@ -2038,6 +2163,65 @@ class Database {
     return []
   }
 
+  async getMarketingOrderById(id) {
+    if (!id) return null
+    if (this.isOnline && this.pool) {
+      const { rows } = await this._pgQuery('SELECT * FROM marketing_orders WHERE id=$1 LIMIT 1', [id])
+      return rows[0] ? this._parseGenericRecord(rows[0], ['client_data', 'establishment_data', 'order_data']) : null
+    }
+    if (this.sqlite) {
+      const r = this._sqlGet('SELECT * FROM marketing_orders WHERE id=?', [id])
+      return r ? this._parseGenericRecord(r, ['client_data', 'establishment_data', 'order_data']) : null
+    }
+    return null
+  }
+
+  /** اعتماد عمولة طلب تسويق من طلب خزنة معلق (بدون تكرار حركة خزنة — تُضاف لاحقاً من مسار الموافقة). */
+  async approveMarketingCommissionPending(requestId, amount, opts = {}) {
+    const amt = Math.round(parseFloat(amount || 0) * 100) / 100
+    if (!(amt > 0)) return { success: false, error: 'المبلغ غير صالح' }
+    const row = await this.getMarketingOrderById(requestId)
+    if (!row) return { success: false, error: 'طلب التسويق غير موجود' }
+    let cd = row.client_data && typeof row.client_data === 'object' ? { ...row.client_data } : {}
+    cd.commission = String(amt)
+    delete cd.commission_pending
+    cd.commission_approved_at = new Date().toISOString()
+    delete cd.commission_rejected_reason
+    await this.updateMarketingOrder(requestId, { client_data: cd, price: amt, service_expenses: 0, paid_amount: amt })
+    const title = `طلبات — ${cd.client_name || ''}`.trim() || 'طلبات'
+    await this.upsertFinanceRequest({
+      module_key: 'marketing_order',
+      request_id: requestId,
+      title,
+      customer_name: cd.client_name || '',
+      customer_phone: cd.client_phone || '',
+      customer_national_id: cd.national_id || '',
+      customer_address: cd.client_address || '',
+      price: amt,
+      paid_amount: amt,
+    })
+    const txId = uuidv4()
+    const payDate = (opts.transaction_date || new Date().toISOString().slice(0, 10)).toString().slice(0, 10)
+    const methodDisplay = 'كاش'
+    const now = new Date().toISOString()
+    const notes = opts.notes || 'موافقة عمولة طلب تسويق'
+    const branch = opts.branch ?? null
+    if (this.isOnline && this.pool) {
+      await this._pgQuery(
+        `INSERT INTO finance_payment_transactions (id,module_key,request_id,amount,payment_date,method,notes,branch,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+        [txId, 'marketing_order', requestId, amt, payDate, methodDisplay, notes, branch, now]
+      )
+    }
+    if (this.sqlite) {
+      this._sqlRun(
+        `INSERT OR REPLACE INTO finance_payment_transactions (id,module_key,request_id,amount,payment_date,method,notes,branch,created_at) VALUES (?,?,?,?,?,?,?,?,?)`,
+        [txId, 'marketing_order', requestId, amt, payDate, methodDisplay, notes, branch, now]
+      )
+      this._saveSqlite()
+    }
+    return { success: true }
+  }
+
   async createMarketingOrder(data) {
     const id = data.id || uuidv4()
     const now = new Date().toISOString()
@@ -2045,12 +2229,25 @@ class Database {
     const ed = JSON.stringify(data.establishment_data || {})
     const od = JSON.stringify(data.order_data || {})
     const price = Number(data.price || 0)
+    const serviceExp = Math.max(0, Number(data.service_expenses || 0))
+    const netAmt = Math.max(0, Math.round((price - serviceExp) * 100) / 100)
     const paid = Number(data.paid_amount || 0)
     if (this.isOnline && this.pool) {
-      await this._pgQuery('INSERT INTO marketing_orders (id,order_type,client_data,establishment_data,order_data,price,paid_amount,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8)', [id, data.order_type || '', cd, ed, od, price, paid, now])
-      if (this.sqlite) this._sqlRun('INSERT OR REPLACE INTO marketing_orders (id,order_type,client_data,establishment_data,order_data,price,paid_amount,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)', [id, data.order_type || '', cd, ed, od, price, paid, now, now])
+      await this._pgQuery(
+        'INSERT INTO marketing_orders (id,order_type,client_data,establishment_data,order_data,price,service_expenses,net_amount,paid_amount,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
+        [id, data.order_type || '', cd, ed, od, price, serviceExp, netAmt, paid, now, now]
+      )
+      if (this.sqlite) {
+        this._sqlRun(
+          'INSERT OR REPLACE INTO marketing_orders (id,order_type,client_data,establishment_data,order_data,price,service_expenses,net_amount,paid_amount,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+          [id, data.order_type || '', cd, ed, od, price, serviceExp, netAmt, paid, now, now]
+        )
+      }
     } else if (this.sqlite) {
-      this._sqlRun('INSERT OR REPLACE INTO marketing_orders (id,order_type,client_data,establishment_data,order_data,price,paid_amount,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)', [id, data.order_type || '', cd, ed, od, price, paid, now, now])
+      this._sqlRun(
+        'INSERT OR REPLACE INTO marketing_orders (id,order_type,client_data,establishment_data,order_data,price,service_expenses,net_amount,paid_amount,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+        [id, data.order_type || '', cd, ed, od, price, serviceExp, netAmt, paid, now, now]
+      )
     }
     return { success: true, id }
   }
@@ -2067,13 +2264,48 @@ class Database {
       if (ed) { u.push(`establishment_data=$${i++}`); p.push(ed) }
       if (od) { u.push(`order_data=$${i++}`); p.push(od) }
       if (data.price !== undefined) { u.push(`price=$${i++}`); p.push(data.price) }
+      if (data.service_expenses !== undefined) { u.push(`service_expenses=$${i++}`); p.push(Math.max(0, Number(data.service_expenses || 0))) }
       if (data.paid_amount !== undefined) { u.push(`paid_amount=$${i++}`); p.push(data.paid_amount) }
+      if (data.price !== undefined || data.service_expenses !== undefined) {
+        const cur = (await this._pgQuery('SELECT price, service_expenses FROM marketing_orders WHERE id=$1 LIMIT 1', [id])).rows?.[0]
+        const gross = data.price !== undefined ? Number(data.price) : Number(cur?.price || 0)
+        const exp = data.service_expenses !== undefined ? Math.max(0, Number(data.service_expenses || 0)) : Math.max(0, Number(cur?.service_expenses || 0))
+        const netAmt = Math.max(0, Math.round((gross - exp) * 100) / 100)
+        u.push(`net_amount=$${i++}`)
+        p.push(netAmt)
+      }
       if (u.length) { u.push(`updated_at=$${i++}`); p.push(now, id); await this._pgQuery(`UPDATE marketing_orders SET ${u.join(',')} WHERE id=$${i}`, p) }
     }
     if (this.sqlite) {
       const ex = this._sqlGet('SELECT * FROM marketing_orders WHERE id=?', [id])
-      if (ex) this._sqlRun('UPDATE marketing_orders SET order_type=?,client_data=?,establishment_data=?,order_data=?,price=?,paid_amount=?,updated_at=? WHERE id=?', [data.order_type !== undefined ? data.order_type : ex.order_type, cd || ex.client_data, ed || ex.establishment_data, od || ex.order_data, data.price !== undefined ? data.price : ex.price, data.paid_amount !== undefined ? data.paid_amount : ex.paid_amount, now, id])
-      else this._sqlRun('INSERT OR REPLACE INTO marketing_orders (id,order_type,client_data,establishment_data,order_data,price,paid_amount,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)', [id, data.order_type || '', cd || '{}', ed || '{}', od || '{}', data.price || 0, data.paid_amount || 0, now, now])
+      if (ex) {
+        const gross = data.price !== undefined ? Number(data.price) : Number(ex.price || 0)
+        const exp = data.service_expenses !== undefined ? Math.max(0, Number(data.service_expenses || 0)) : Math.max(0, Number(ex.service_expenses || 0))
+        const netAmt = Math.max(0, Math.round((gross - exp) * 100) / 100)
+        this._sqlRun(
+          'UPDATE marketing_orders SET order_type=?,client_data=?,establishment_data=?,order_data=?,price=?,service_expenses=?,net_amount=?,paid_amount=?,updated_at=? WHERE id=?',
+          [
+            data.order_type !== undefined ? data.order_type : ex.order_type,
+            cd || ex.client_data,
+            ed || ex.establishment_data,
+            od || ex.order_data,
+            data.price !== undefined ? data.price : ex.price,
+            data.service_expenses !== undefined ? Math.max(0, Number(data.service_expenses || 0)) : Math.max(0, Number(ex.service_expenses || 0)),
+            netAmt,
+            data.paid_amount !== undefined ? data.paid_amount : ex.paid_amount,
+            now,
+            id,
+          ]
+        )
+      } else {
+        const gross = Number(data.price || 0)
+        const exp = Math.max(0, Number(data.service_expenses || 0))
+        const netAmt = Math.max(0, Math.round((gross - exp) * 100) / 100)
+        this._sqlRun(
+          'INSERT OR REPLACE INTO marketing_orders (id,order_type,client_data,establishment_data,order_data,price,service_expenses,net_amount,paid_amount,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+          [id, data.order_type || '', cd || '{}', ed || '{}', od || '{}', gross, exp, netAmt, data.paid_amount || 0, now, now]
+        )
+      }
     }
     return { success: true }
   }
@@ -2185,12 +2417,16 @@ class Database {
     const ed = JSON.stringify(data.establishment_data || {})
     const fd = JSON.stringify(data.form_data || {})
     const price = Number(data.price || 0)
+    const serviceExpenses = Math.max(0, Number(data.service_expenses || 0))
+    const netAmount = data.net_amount !== undefined
+      ? Math.max(0, Number(data.net_amount || 0))
+      : Math.max(0, price - serviceExpenses)
     const paid = Number(data.paid_amount || 0)
     if (this.isOnline && this.pool) {
-      await this._pgQuery('INSERT INTO legal_consultations (id,consultation_type,client_data,establishment_data,form_data,price,paid_amount,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$8)', [id, data.consultation_type || '', cd, ed, fd, price, paid, now])
-      if (this.sqlite) this._sqlRun('INSERT OR REPLACE INTO legal_consultations (id,consultation_type,client_data,establishment_data,form_data,price,paid_amount,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)', [id, data.consultation_type || '', cd, ed, fd, price, paid, now, now])
+      await this._pgQuery('INSERT INTO legal_consultations (id,consultation_type,client_data,establishment_data,form_data,price,service_expenses,net_amount,paid_amount,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10)', [id, data.consultation_type || '', cd, ed, fd, price, serviceExpenses, netAmount, paid, now])
+      if (this.sqlite) this._sqlRun('INSERT OR REPLACE INTO legal_consultations (id,consultation_type,client_data,establishment_data,form_data,price,service_expenses,net_amount,paid_amount,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)', [id, data.consultation_type || '', cd, ed, fd, price, serviceExpenses, netAmount, paid, now, now])
     } else if (this.sqlite) {
-      this._sqlRun('INSERT OR REPLACE INTO legal_consultations (id,consultation_type,client_data,establishment_data,form_data,price,paid_amount,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)', [id, data.consultation_type || '', cd, ed, fd, price, paid, now, now])
+      this._sqlRun('INSERT OR REPLACE INTO legal_consultations (id,consultation_type,client_data,establishment_data,form_data,price,service_expenses,net_amount,paid_amount,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)', [id, data.consultation_type || '', cd, ed, fd, price, serviceExpenses, netAmount, paid, now, now])
     }
     return { success: true, id }
   }
@@ -2207,13 +2443,31 @@ class Database {
       if (ed) { u.push(`establishment_data=$${i++}`); p.push(ed) }
       if (fd) { u.push(`form_data=$${i++}`); p.push(fd) }
       if (data.price !== undefined) { u.push(`price=$${i++}`); p.push(data.price) }
+      if (data.service_expenses !== undefined) { u.push(`service_expenses=$${i++}`); p.push(Math.max(0, Number(data.service_expenses || 0))) }
+      if (data.net_amount !== undefined) { u.push(`net_amount=$${i++}`); p.push(Math.max(0, Number(data.net_amount || 0))) }
       if (data.paid_amount !== undefined) { u.push(`paid_amount=$${i++}`); p.push(data.paid_amount) }
+      if (data.net_amount === undefined && (data.price !== undefined || data.service_expenses !== undefined)) {
+        const exNow = await this.getLegalConsultationById(id)
+        const pNow = data.price !== undefined ? Number(data.price || 0) : Number(exNow?.price || 0)
+        const sNow = data.service_expenses !== undefined ? Math.max(0, Number(data.service_expenses || 0)) : Math.max(0, Number(exNow?.service_expenses || 0))
+        u.push(`net_amount=$${i++}`)
+        p.push(Math.max(0, pNow - sNow))
+      }
       if (u.length) { u.push(`updated_at=$${i++}`); p.push(now, id); await this._pgQuery(`UPDATE legal_consultations SET ${u.join(',')} WHERE id=$${i}`, p) }
     }
     if (this.sqlite) {
       const ex = this._sqlGet('SELECT * FROM legal_consultations WHERE id=?', [id])
-      if (ex) this._sqlRun('UPDATE legal_consultations SET consultation_type=?,client_data=?,establishment_data=?,form_data=?,price=?,paid_amount=?,updated_at=? WHERE id=?', [data.consultation_type !== undefined ? data.consultation_type : ex.consultation_type, cd || ex.client_data, ed || ex.establishment_data, fd || ex.form_data, data.price !== undefined ? data.price : ex.price, data.paid_amount !== undefined ? data.paid_amount : ex.paid_amount, now, id])
-      else this._sqlRun('INSERT OR REPLACE INTO legal_consultations (id,consultation_type,client_data,establishment_data,form_data,price,paid_amount,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?)', [id, data.consultation_type || '', cd || '{}', ed || '{}', fd || '{}', data.price || 0, data.paid_amount || 0, now, now])
+      if (ex) {
+        const pNow = data.price !== undefined ? Number(data.price || 0) : Number(ex.price || 0)
+        const sNow = data.service_expenses !== undefined ? Math.max(0, Number(data.service_expenses || 0)) : Math.max(0, Number(ex.service_expenses || 0))
+        const nNow = data.net_amount !== undefined ? Math.max(0, Number(data.net_amount || 0)) : Math.max(0, pNow - sNow)
+        this._sqlRun('UPDATE legal_consultations SET consultation_type=?,client_data=?,establishment_data=?,form_data=?,price=?,service_expenses=?,net_amount=?,paid_amount=?,updated_at=? WHERE id=?', [data.consultation_type !== undefined ? data.consultation_type : ex.consultation_type, cd || ex.client_data, ed || ex.establishment_data, fd || ex.form_data, pNow, sNow, nNow, data.paid_amount !== undefined ? data.paid_amount : ex.paid_amount, now, id])
+      } else {
+        const pNow = Number(data.price || 0)
+        const sNow = Math.max(0, Number(data.service_expenses || 0))
+        const nNow = data.net_amount !== undefined ? Math.max(0, Number(data.net_amount || 0)) : Math.max(0, pNow - sNow)
+        this._sqlRun('INSERT OR REPLACE INTO legal_consultations (id,consultation_type,client_data,establishment_data,form_data,price,service_expenses,net_amount,paid_amount,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)', [id, data.consultation_type || '', cd || '{}', ed || '{}', fd || '{}', pNow, sNow, nNow, data.paid_amount || 0, now, now])
+      }
     }
     return { success: true }
   }
@@ -2866,8 +3120,8 @@ class Database {
       const params = []
       if (search && search.trim()) {
         const p = `%${search.trim()}%`
-        conditions.push('(transaction_type LIKE ? OR category LIKE ? OR notes LIKE ? OR transaction_date LIKE ? OR CAST(amount AS TEXT) LIKE ?)')
-        params.push(p, p, p, p, p)
+        conditions.push('(transaction_type LIKE ? OR section LIKE ? OR category LIKE ? OR notes LIKE ? OR transaction_date LIKE ? OR CAST(amount AS TEXT) LIKE ?)')
+        params.push(p, p, p, p, p, p)
       }
       this._addBranchFilter(conditions, params, branchFilter, false)
       const where = conditions.length ? ' WHERE ' + conditions.join(' AND ') : ''
@@ -2875,6 +3129,25 @@ class Database {
       return this._sqlAll(q, params).map((r) => ({ ...r, amount: Math.round(parseFloat(r.amount || 0) * 100) / 100, balance_after: Math.round(parseFloat(r.balance_after || 0) * 100) / 100 }))
     }
     return []
+  }
+
+  /**
+   * الواجهة ترسل transfer:cash->bank / transfer:bank->cash؛ التخزين والتلخيص يعتمدان cash_to_bank / bank_to_cash.
+   */
+  _normalizeTreasuryTransferPaymentMethod(raw) {
+    const s = String(raw || '').trim().toLowerCase()
+    if (s === 'cash_to_bank' || s === 'bank_to_cash') return s
+    if (s.startsWith('transfer:')) {
+      const rest = s.slice('transfer:'.length)
+      const i = rest.indexOf('->')
+      if (i > 0) {
+        const fr = rest.slice(0, i).trim()
+        const to = rest.slice(i + 2).trim()
+        if (fr === 'cash' && to === 'bank') return 'cash_to_bank'
+        if (fr === 'bank' && to === 'cash') return 'bank_to_cash'
+      }
+    }
+    return null
   }
 
   async createTreasuryTransaction(data) {
@@ -2894,11 +3167,13 @@ class Database {
     const clientMoney = Math.round(parseFloat(financeSummary.total_client_money_remaining_with_us || 0) * 100) / 100
     const availableBalance = Math.round((treasuryBalance + clientMoney) * 100) / 100
     if (txType === 'expense' && amount > availableBalance) return { success: false, error: 'الرصيد الحالي في الخزنة لا يكفي لتنفيذ المصروف' }
-    const pm = ((data.payment_method || 'cash') + '').trim().toLowerCase()
+    const pmRaw = ((data.payment_method || 'cash') + '').trim().toLowerCase()
+    let transferPm = null
     if (txType === 'transfer') {
-      if (pm === 'cash_to_bank' && amount > totalCash) return { success: false, error: 'رصيد الكاش لا يكفي للنقل' }
-      if (pm === 'bank_to_cash' && amount > totalBank) return { success: false, error: 'رصيد الحساب البنكي لا يكفي للنقل' }
-      if (!['cash_to_bank', 'bank_to_cash'].includes(pm)) return { success: false, error: 'حدد من/إلى للنقل' }
+      transferPm = this._normalizeTreasuryTransferPaymentMethod(pmRaw)
+      if (!transferPm) return { success: false, error: 'حدد اتجاه النقل: من كاش إلى بنك أو العكس' }
+      if (transferPm === 'cash_to_bank' && amount > totalCash) return { success: false, error: 'رصيد الكاش لا يكفي للنقل' }
+      if (transferPm === 'bank_to_cash' && amount > totalBank) return { success: false, error: 'رصيد الحساب البنكي لا يكفي للنقل' }
     }
 
     const current = treasuryBalance
@@ -2906,10 +3181,11 @@ class Database {
     const id = data.id || uuidv4()
     const now = new Date().toISOString()
     const txDate = data.transaction_date || now.slice(0, 10)
-    const category = data.category || (txType === 'transfer' ? (pm === 'cash_to_bank' ? 'نقل من كاش لحساب بنكي' : 'نقل من حساب بنكي لكاش') : '')
+    const category = data.category || (txType === 'transfer' ? (transferPm === 'cash_to_bank' ? 'نقل من كاش لحساب بنكي' : 'نقل من حساب بنكي لكاش') : '')
+    const section = (data.section || '').toString().trim()
     const notes = data.notes || ''
-    const paymentMethod = ((data.payment_method || 'cash') + '').trim().toLowerCase()
-    const pmFinal = txType === 'transfer' ? (['cash_to_bank', 'bank_to_cash'].includes(pm) ? pm : 'cash_to_bank') : (['cash', 'bank'].includes(paymentMethod) ? paymentMethod : 'cash')
+    const paymentMethod = pmRaw
+    const pmFinal = txType === 'transfer' ? transferPm : (['cash', 'bank'].includes(paymentMethod) ? paymentMethod : 'cash')
     const balanceAfter = txType === 'transfer' ? current : Math.round((txType === 'deposit' ? current + amount : current - amount) * 100) / 100
     const branch = data.branch ?? null
     const createdByUserId = data.created_by_user_id ?? null
@@ -2918,11 +3194,11 @@ class Database {
     // Always save to SQLite (offline-first). Sync to backend via SyncEngine when online.
     if (this.sqlite) {
       this._sqlRun(
-        `INSERT OR REPLACE INTO treasury_transactions (id,transaction_type,amount,category,notes,transaction_date,balance_after,payment_method,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [id, txType, amount, category, notes, txDate, balanceAfter, pmFinal, createdByUserId, createdByUsername, branch, now, now]
+        `INSERT OR REPLACE INTO treasury_transactions (id,transaction_type,amount,section,category,notes,transaction_date,balance_after,payment_method,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [id, txType, amount, section, category, notes, txDate, balanceAfter, pmFinal, createdByUserId, createdByUsername, branch, now, now]
       )
       this._addToSyncQueue('treasury_transactions', 'create', id, {
-        id, transaction_type: txType, amount, category, notes, transaction_date: txDate, balance_after: balanceAfter,
+        id, transaction_type: txType, amount, section, category, notes, transaction_date: txDate, balance_after: balanceAfter,
         payment_method: pmFinal, created_by_user_id: createdByUserId, created_by_username: createdByUsername, branch,
         created_at: now, updated_at: now,
       })
@@ -2958,6 +3234,7 @@ class Database {
       const id = r.id
       const txType = r.transaction_type || ''
       const amount = parseFloat(r.amount || 0)
+      const section = (r.section || '').toString().trim()
       const category = r.category || ''
       const notes = r.notes || ''
       const txDate = r.transaction_date || ''
@@ -2970,8 +3247,8 @@ class Database {
       const createdAt = r.created_at ? (typeof r.created_at === 'string' ? r.created_at : new Date(r.created_at).toISOString()) : ''
       const updatedAt = r.updated_at ? (typeof r.updated_at === 'string' ? r.updated_at : new Date(r.updated_at).toISOString()) : ''
       this._sqlRun(
-        `INSERT OR REPLACE INTO treasury_transactions (id,transaction_type,amount,category,notes,transaction_date,balance_after,payment_method,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [id, txType, amount, category, notes, txDate, balanceAfter, pmVal, createdByUserId, createdByUsername, branch, createdAt, updatedAt]
+        `INSERT OR REPLACE INTO treasury_transactions (id,transaction_type,amount,section,category,notes,transaction_date,balance_after,payment_method,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [id, txType, amount, section, category, notes, txDate, balanceAfter, pmVal, createdByUserId, createdByUsername, branch, createdAt, updatedAt]
       )
     }
     this._saveSqlite()
@@ -3012,8 +3289,8 @@ class Database {
       const id = r.id
       const now = (r.updated_at || r.created_at || new Date().toISOString()).toString().slice(0, 19).replace('T', ' ')
       this._sqlRun(
-        `INSERT OR REPLACE INTO pharmacy_licenses (id,establishment_id,license_type,client_name,client_address,client_national_id,client_mobile,client_email,client_job,client_role,service_value,amount_paid,proposed_end_date,location_data,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [id, r.establishment_id || null, r.license_type || null, r.client_name || null, r.client_address || null, r.client_national_id || null, r.client_mobile || null, r.client_email || null, r.client_job || null, r.client_role || null, parseFloat(r.service_value || 0), parseFloat(r.amount_paid || 0), r.proposed_end_date || null, r.location_data || null, r.created_by_user_id || null, r.created_by_username || null, r.branch || null, now, now]
+        `INSERT OR REPLACE INTO pharmacy_licenses (id,establishment_id,license_type,client_name,client_address,client_national_id,client_mobile,client_email,client_job,client_role,service_value,service_expenses,net_amount,amount_paid,proposed_end_date,location_data,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [id, r.establishment_id || null, r.license_type || null, r.client_name || null, r.client_address || null, r.client_national_id || null, r.client_mobile || null, r.client_email || null, r.client_job || null, r.client_role || null, parseFloat(r.service_value || 0), parseFloat(r.service_expenses || 0), parseFloat(r.net_amount || 0), parseFloat(r.amount_paid || 0), r.proposed_end_date || null, r.location_data || null, r.created_by_user_id || null, r.created_by_username || null, r.branch || null, now, now]
       )
     }
     this._saveSqlite()
@@ -3026,8 +3303,8 @@ class Database {
       const id = r.id || `${r.module_key}:${r.request_id}`
       const now = new Date().toISOString().slice(0, 19).replace('T', ' ')
       this._sqlRun(
-        `INSERT OR REPLACE INTO finance_request_index (id,module_key,request_id,title,customer_name,customer_phone,customer_national_id,customer_address,price,paid_amount,remaining_amount,status,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [id, r.module_key || null, r.request_id || null, r.title || '', r.customer_name || null, r.customer_phone || null, r.customer_national_id || null, r.customer_address || null, parseFloat(r.price || 0), parseFloat(r.paid_amount || 0), parseFloat(r.remaining_amount || 0), r.status || 'unpaid', r.created_by_user_id || null, r.created_by_username || null, r.branch || null, now, now]
+        `INSERT OR REPLACE INTO finance_request_index (id,module_key,request_id,title,customer_name,customer_phone,customer_national_id,customer_address,price,paid_amount,remaining_amount,status,created_by_user_id,created_by_username,branch,extra_payload,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [id, r.module_key || null, r.request_id || null, r.title || '', r.customer_name || null, r.customer_phone || null, r.customer_national_id || null, r.customer_address || null, parseFloat(r.price || 0), parseFloat(r.paid_amount || 0), parseFloat(r.remaining_amount || 0), r.status || 'unpaid', r.created_by_user_id || null, r.created_by_username || null, r.branch || null, r.extra_payload != null && r.extra_payload !== '' ? String(r.extra_payload) : null, now, now]
       )
     }
     this._saveSqlite()
@@ -3053,26 +3330,32 @@ class Database {
     const existing = this.sqlite ? this._sqlGet('SELECT * FROM finance_request_index WHERE module_key = ? AND request_id = ?', [moduleKey, requestId]) : null
     const id = existing?.id || data.id || uuidv4()
     const createdAt = existing?.created_at || now
+    const hasExtraPayload = Object.prototype.hasOwnProperty.call(data, 'extra_payload')
+    let extraPayload = existing?.extra_payload != null && existing?.extra_payload !== '' ? String(existing.extra_payload) : null
+    if (hasExtraPayload) {
+      const v = data.extra_payload
+      extraPayload = v == null || v === '' ? null : String(v)
+    }
 
     if (this.isOnline && this.pool) {
       if (existing) {
-        await this._pgQuery(`UPDATE finance_request_index SET title=$1,customer_name=$2,customer_phone=$3,customer_national_id=$4,customer_address=$5,price=$6,paid_amount=$7,remaining_amount=$8,status=$9,created_by_user_id=$10,created_by_username=$11,branch=$12,updated_at=$13 WHERE module_key=$14 AND request_id=$15`,
-          [title, customerName, customerPhone, customerNationalId, customerAddress, price, paidAmount, remaining, status, createdByUserId, createdByUsername, branch, now, moduleKey, requestId])
+        await this._pgQuery(`UPDATE finance_request_index SET title=$1,customer_name=$2,customer_phone=$3,customer_national_id=$4,customer_address=$5,price=$6,paid_amount=$7,remaining_amount=$8,status=$9,created_by_user_id=$10,created_by_username=$11,branch=$12,extra_payload=$13,updated_at=$14 WHERE module_key=$15 AND request_id=$16`,
+          [title, customerName, customerPhone, customerNationalId, customerAddress, price, paidAmount, remaining, status, createdByUserId, createdByUsername, branch, extraPayload, now, moduleKey, requestId])
       } else {
-        await this._pgQuery(`INSERT INTO finance_request_index (id,module_key,request_id,title,customer_name,customer_phone,customer_national_id,customer_address,price,paid_amount,remaining_amount,status,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$16)`,
-          [id, moduleKey, requestId, title, customerName, customerPhone, customerNationalId, customerAddress, price, paidAmount, remaining, status, createdByUserId, createdByUsername, branch, now])
+        await this._pgQuery(`INSERT INTO finance_request_index (id,module_key,request_id,title,customer_name,customer_phone,customer_national_id,customer_address,price,paid_amount,remaining_amount,status,created_by_user_id,created_by_username,branch,extra_payload,created_at,updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+          [id, moduleKey, requestId, title, customerName, customerPhone, customerNationalId, customerAddress, price, paidAmount, remaining, status, createdByUserId, createdByUsername, branch, extraPayload, now, now])
       }
     }
     if (this.sqlite) {
-      this._sqlRun(`INSERT OR REPLACE INTO finance_request_index (id,module_key,request_id,title,customer_name,customer_phone,customer_national_id,customer_address,price,paid_amount,remaining_amount,status,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [id, moduleKey, requestId, title, customerName, customerPhone, customerNationalId, customerAddress, price, paidAmount, remaining, status, createdByUserId, createdByUsername, branch, createdAt, now])
+      this._sqlRun(`INSERT OR REPLACE INTO finance_request_index (id,module_key,request_id,title,customer_name,customer_phone,customer_national_id,customer_address,price,paid_amount,remaining_amount,status,created_by_user_id,created_by_username,branch,extra_payload,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [id, moduleKey, requestId, title, customerName, customerPhone, customerNationalId, customerAddress, price, paidAmount, remaining, status, createdByUserId, createdByUsername, branch, extraPayload, createdAt, now])
       // عند العمل بدون PostgreSQL (عميل) نضيف للـ sync_queue للمزامنة عبر الـ API
       if (!this.pool) {
         this._addToSyncQueue('finance_request_index', 'upsert', `${moduleKey}:${requestId}`, {
           id, module_key: moduleKey, request_id: requestId, title, customer_name: customerName,
           customer_phone: customerPhone, customer_national_id: customerNationalId, customer_address: customerAddress,
           price, paid_amount: paidAmount, remaining_amount: remaining, status,
-          created_by_user_id: createdByUserId, created_by_username: createdByUsername, branch,
+          created_by_user_id: createdByUserId, created_by_username: createdByUsername, branch, extra_payload: extraPayload,
         })
       }
     }
@@ -3083,7 +3366,7 @@ class Database {
     if (this.isOnline && this.pool) {
       const conds = ["module_key != 'customers'"]
       const params = []
-      this._addBranchFilter(conds, params, branchFilter, true)
+      this._addFinanceBranchFilter(conds, params, branchFilter, true)
       const where = ' WHERE ' + conds.join(' AND ')
       const { rows } = await this._pgQuery(
         `SELECT
@@ -3096,7 +3379,7 @@ class Database {
       )
       const eConds = []
       const eParams = []
-      this._addBranchFilter(eConds, eParams, branchFilter, true)
+      this._addFinanceBranchFilter(eConds, eParams, branchFilter, true)
       const eWhere = eConds.length ? ' WHERE ' + eConds.join(' AND ') : ''
       const { rows: eRows } = await this._pgQuery(`SELECT COALESCE(SUM(amount),0) AS total_expenses FROM finance_expense_transactions${eWhere}`, eParams)
       const row = rows[0] || {}
@@ -3116,12 +3399,12 @@ class Database {
     if (this.sqlite) {
       const conds = ["module_key != 'customers'"]
       const params = []
-      this._addBranchFilter(conds, params, branchFilter, false)
+      this._addFinanceBranchFilter(conds, params, branchFilter, false)
       const where = ' WHERE ' + conds.join(' AND ')
       const row = this._sqlGet(`SELECT COUNT(*) AS total_requests, IFNULL(SUM(price),0) AS total_price, IFNULL(SUM(paid_amount),0) AS total_paid, IFNULL(SUM(remaining_amount),0) AS total_remaining FROM finance_request_index${where}`, params) || {}
       const eConds = []
       const eParams = []
-      this._addBranchFilter(eConds, eParams, branchFilter, false)
+      this._addFinanceBranchFilter(eConds, eParams, branchFilter, false)
       const eWhere = eConds.length ? ' WHERE ' + eConds.join(' AND ') : ''
       const eRow = this._sqlGet(`SELECT IFNULL(SUM(amount),0) AS total_expenses FROM finance_expense_transactions${eWhere}`, eParams) || {}
       const tp2 = Math.round(parseFloat(row.total_price || 0) * 100) / 100
@@ -3209,7 +3492,7 @@ class Database {
         where.push(`(title ILIKE $${i} OR customer_name ILIKE $${i} OR request_id ILIKE $${i} OR module_key ILIKE $${i} OR id::text ILIKE $${i} OR status ILIKE $${i})`)
         params.push(`%${search.trim()}%`); i += 1
       }
-      this._addBranchFilter(where, params, branchFilter, true)
+      this._addFinanceBranchFilter(where, params, branchFilter, true)
       const whereClause = where.length ? ` WHERE ${where.join(' AND ')}` : ''
       const { rows } = await this._pgQuery('SELECT * FROM finance_request_index' + whereClause + ' ORDER BY updated_at DESC NULLS LAST', params)
       return rows.map((r) => ({ ...r, price: Math.round(parseFloat(r.price || 0) * 100) / 100, paid_amount: Math.round(parseFloat(r.paid_amount || 0) * 100) / 100, remaining_amount: Math.round(parseFloat(r.remaining_amount || 0) * 100) / 100 }))
@@ -3223,7 +3506,7 @@ class Database {
         where.push('(title LIKE ? OR customer_name LIKE ? OR request_id LIKE ? OR module_key LIKE ? OR id LIKE ? OR status LIKE ?)')
         const p = `%${search.trim()}%`; params.push(p, p, p, p, p, p)
       }
-      this._addBranchFilter(where, params, branchFilter, false)
+      this._addFinanceBranchFilter(where, params, branchFilter, false)
       const whereClause = where.length ? ` WHERE ${where.join(' AND ')}` : ''
       return this._sqlAll('SELECT * FROM finance_request_index' + whereClause + ' ORDER BY updated_at DESC', params).map((r) => ({ ...r, price: Math.round(parseFloat(r.price || 0) * 100) / 100, paid_amount: Math.round(parseFloat(r.paid_amount || 0) * 100) / 100, remaining_amount: Math.round(parseFloat(r.remaining_amount || 0) * 100) / 100 }))
     }
@@ -3289,6 +3572,15 @@ class Database {
     }
     const newPaid = Math.round((parseFloat(request.paid_amount || 0) + amount) * 100) / 100
     await this.upsertFinanceRequest({ module_key: moduleKey, request_id: requestId, title: request.title || '', customer_name: request.customer_name || '', price: request.price || 0, paid_amount: newPaid, branch: request.branch ?? branch, created_by_user_id: request.created_by_user_id ?? createdByUserId, created_by_username: request.created_by_username ?? createdByUsername })
+    if (this.sqlite && (moduleKey === 'pharmacy_license' || moduleKey === 'pharmacy_licenses')) {
+      this._sqlRun('UPDATE pharmacy_licenses SET amount_paid=?, updated_at=? WHERE id=?', [newPaid, new Date().toISOString(), requestId])
+    }
+    if (this.sqlite && moduleKey === 'legal_consultation') {
+      this._sqlRun('UPDATE legal_consultations SET paid_amount=?, updated_at=? WHERE id=?', [newPaid, new Date().toISOString(), requestId])
+    }
+    if (this.sqlite && moduleKey === 'marketing_order') {
+      this._sqlRun('UPDATE marketing_orders SET paid_amount=?, updated_at=? WHERE id=?', [newPaid, new Date().toISOString(), requestId])
+    }
 
     const category = `سداد طلب - ${(request.title || '').slice(0, 200)}`
     await this.createTreasuryTransaction({
@@ -3368,6 +3660,371 @@ class Database {
     return { payments: [], expenses: [], totals: { total_payments: 0, total_expenses: 0, client_money_remaining_with_us: 0 } }
   }
 
+  _normClosingUser(u) {
+    const s = (u == null ? '' : String(u)).trim()
+    return s || '— بدون اسم مستخدم —'
+  }
+
+  _buildFinanceClosingIdxMapSqlite() {
+    const rows = this._sqlAll('SELECT module_key, request_id, title, customer_name, extra_payload FROM finance_request_index', [])
+    const m = new Map()
+    for (const r of rows || []) {
+      m.set(`${r.module_key}\t${r.request_id}`, { title: r.title || '', customer_name: r.customer_name || '', extra_payload: r.extra_payload || null })
+    }
+    return m
+  }
+
+  /** مصاريف الخدمة المحفوظة على سجل الطلب (ليس مصروفات الماليات المسجّلة لاحقاً). */
+  _resolveServiceExpensesFromRequestSqlite(moduleKey, requestId) {
+    const mk = (moduleKey || '').toString()
+    const rid = (requestId || '').toString()
+    if (!rid) return 0
+    try {
+      if (mk === 'pharmacy_licenses' || mk === 'pharmacy_license') {
+        const r = this._sqlGet('SELECT service_expenses FROM pharmacy_licenses WHERE id = ?', [rid])
+        return Math.round(parseFloat(r?.service_expenses || 0) * 100) / 100
+      }
+      if (mk === 'marketing_order') {
+        const r = this._sqlGet('SELECT service_expenses FROM marketing_orders WHERE id = ?', [rid])
+        return Math.round(parseFloat(r?.service_expenses || 0) * 100) / 100
+      }
+      if (mk === 'legal_consultation') {
+        const r = this._sqlGet('SELECT service_expenses FROM legal_consultations WHERE id = ?', [rid])
+        return Math.round(parseFloat(r?.service_expenses || 0) * 100) / 100
+      }
+      const fi = this._sqlGet('SELECT extra_payload FROM finance_request_index WHERE module_key = ? AND request_id = ?', [mk, rid])
+      if (fi?.extra_payload) {
+        try {
+          const o = JSON.parse(fi.extra_payload)
+          const se = parseFloat(o.service_expenses ?? o.serviceExpenses ?? 0)
+          if (Number.isFinite(se) && se >= 0) return Math.round(se * 100) / 100
+        } catch (_) { /* ignore */ }
+      }
+    } catch (_) { /* ignore */ }
+    return 0
+  }
+
+  _buildServiceExpenseMapFromPaymentRowsSqlite(payRows) {
+    const uniq = new Set()
+    for (const p of payRows || []) {
+      uniq.add(`${p.module_key}\t${p.request_id}`)
+    }
+    const m = new Map()
+    for (const k of uniq) {
+      const tab = k.indexOf('\t')
+      const mk = k.slice(0, tab)
+      const rid = k.slice(tab + 1)
+      m.set(k, this._resolveServiceExpensesFromRequestSqlite(mk, rid))
+    }
+    return m
+  }
+
+  async _resolveServiceExpensesFromRequestPg(moduleKey, requestId) {
+    const mk = (moduleKey || '').toString()
+    const rid = (requestId || '').toString()
+    if (!rid || !this.pool) return 0
+    try {
+      if (mk === 'pharmacy_licenses' || mk === 'pharmacy_license') {
+        const { rows } = await this._pgQuery('SELECT service_expenses FROM pharmacy_licenses WHERE id = $1 LIMIT 1', [rid])
+        return Math.round(parseFloat(rows?.[0]?.service_expenses || 0) * 100) / 100
+      }
+      if (mk === 'marketing_order') {
+        const { rows } = await this._pgQuery('SELECT service_expenses FROM marketing_orders WHERE id = $1 LIMIT 1', [rid])
+        return Math.round(parseFloat(rows?.[0]?.service_expenses || 0) * 100) / 100
+      }
+      if (mk === 'legal_consultation') {
+        const { rows } = await this._pgQuery('SELECT service_expenses FROM legal_consultations WHERE id = $1 LIMIT 1', [rid])
+        return Math.round(parseFloat(rows?.[0]?.service_expenses || 0) * 100) / 100
+      }
+      const { rows } = await this._pgQuery('SELECT extra_payload FROM finance_request_index WHERE module_key = $1 AND request_id = $2 LIMIT 1', [mk, rid])
+      const raw = rows?.[0]?.extra_payload
+      if (raw) {
+        try {
+          const o = typeof raw === 'string' ? JSON.parse(raw) : raw
+          const se = parseFloat(o?.service_expenses ?? o?.serviceExpenses ?? 0)
+          if (Number.isFinite(se) && se >= 0) return Math.round(se * 100) / 100
+        } catch (_) { /* ignore */ }
+      }
+    } catch (_) { /* ignore */ }
+    return 0
+  }
+
+  async _buildServiceExpenseMapFromPaymentRowsPg(payRows) {
+    const uniq = [...new Set((payRows || []).map((p) => `${p.module_key}\t${p.request_id}`))]
+    const m = new Map()
+    for (const k of uniq) {
+      const tab = k.indexOf('\t')
+      const mk = k.slice(0, tab)
+      const rid = k.slice(tab + 1)
+      m.set(k, await this._resolveServiceExpensesFromRequestPg(mk, rid))
+    }
+    return m
+  }
+
+  _finalizeEmployeeClosingPayload(dateFrom, dateTo, branchFilter, payRows, expRows, idxMap, usernameFilter, serviceMap = new Map()) {
+    const norm = (u) => this._normClosingUser(u)
+    const payments_e = (payRows || []).map((r) => {
+      const k = `${r.module_key}\t${r.request_id}`
+      const meta = idxMap.get(k) || { title: r.request_title || '', customer_name: r.customer_name || '', extra_payload: null }
+      return {
+        id: r.id,
+        module_key: r.module_key,
+        request_id: r.request_id,
+        amount: Math.round(parseFloat(r.amount || 0) * 100) / 100,
+        payment_date: r.payment_date,
+        method: r.method,
+        notes: r.notes || '',
+        created_by_username: r.created_by_username,
+        branch: r.branch,
+        request_title: meta.title || '',
+        customer_name: meta.customer_name || '',
+      }
+    })
+    const expenses_e = (expRows || []).map((r) => {
+      const k = `${r.module_key}\t${r.request_id}`
+      const meta = idxMap.get(k) || { title: r.request_title || '', customer_name: r.customer_name || '' }
+      return {
+        id: r.id,
+        module_key: r.module_key,
+        request_id: r.request_id,
+        amount: Math.round(parseFloat(r.amount || 0) * 100) / 100,
+        expense_item: r.expense_item || '',
+        expense_date: r.expense_date,
+        notes: r.notes || '',
+        created_by_username: r.created_by_username,
+        branch: r.branch,
+        request_title: meta.title || '',
+        customer_name: meta.customer_name || '',
+      }
+    })
+
+    const byPay = {}
+    const byExp = {}
+    const byReq = {}
+    const addReq = (u, mk, rid) => {
+      if (!byReq[u]) byReq[u] = new Set()
+      byReq[u].add(`${mk}\t${rid}`)
+    }
+    for (const p of payments_e) {
+      const u = norm(p.created_by_username)
+      byPay[u] = (byPay[u] || 0) + p.amount
+      addReq(u, p.module_key, p.request_id)
+    }
+    for (const e of expenses_e) {
+      const u = norm(e.created_by_username)
+      byExp[u] = (byExp[u] || 0) + e.amount
+    }
+
+    const bySvc = {}
+    for (const u of Object.keys(byReq)) {
+      let s = 0
+      for (const rk of byReq[u]) {
+        s += serviceMap.get(rk) || 0
+      }
+      bySvc[u] = Math.round(s * 100) / 100
+    }
+
+    const allUsers = new Set([...Object.keys(byPay), ...Object.keys(byExp)])
+    const by_employee = Array.from(allUsers)
+      .sort((a, b) => a.localeCompare(b, 'ar'))
+      .map((u) => {
+        const pt = Math.round((byPay[u] || 0) * 100) / 100
+        const et = Math.round((bySvc[u] ?? 0) * 100) / 100
+        return {
+          username: u,
+          distinct_requests_count: (byReq[u] || new Set()).size,
+          payments_total: pt,
+          expenses_total: et,
+          net_handover: Math.round((pt - et) * 100) / 100,
+        }
+      })
+
+    const totalPay = Math.round(Object.values(byPay).reduce((s, x) => s + x, 0) * 100) / 100
+    const globalKeys = new Set((payments_e || []).map((p) => `${p.module_key}\t${p.request_id}`))
+    let totalSvc = 0
+    for (const k of globalKeys) {
+      totalSvc += serviceMap.get(k) || 0
+    }
+    const totalExp = Math.round(totalSvc * 100) / 100
+
+    let selected = null
+    if (usernameFilter) {
+      const uf = norm(usernameFilter)
+      const selP = payments_e.filter((x) => norm(x.created_by_username) === uf)
+      const selE = expenses_e.filter((x) => norm(x.created_by_username) === uf)
+      const reqSet = new Set(selP.map((x) => `${x.module_key}\t${x.request_id}`))
+      const pt = Math.round(selP.reduce((s, x) => s + x.amount, 0) * 100) / 100
+      let svcSel = 0
+      const service_expense_breakdown = []
+      for (const k of reqSet) {
+        const tab = k.indexOf('\t')
+        const mk = k.slice(0, tab)
+        const rid = k.slice(tab + 1)
+        const val = serviceMap.get(k) || 0
+        svcSel += val
+        const meta = idxMap.get(k) || {}
+        service_expense_breakdown.push({
+          module_key: mk,
+          request_id: rid,
+          request_title: meta.title || '',
+          customer_name: meta.customer_name || '',
+          service_expenses: Math.round(val * 100) / 100,
+        })
+      }
+      service_expense_breakdown.sort((a, b) => (a.request_title || '').localeCompare(b.request_title || '', 'ar'))
+      const et = Math.round(svcSel * 100) / 100
+      const financeExpLogged = Math.round(selE.reduce((s, x) => s + x.amount, 0) * 100) / 100
+      selected = {
+        username: usernameFilter,
+        payments: selP,
+        expenses: selE,
+        service_expense_breakdown,
+        distinct_requests_count: reqSet.size,
+        payments_total: pt,
+        expenses_total: et,
+        finance_expenses_logged_total: financeExpLogged,
+        net_handover: Math.round((pt - et) * 100) / 100,
+      }
+    }
+
+    const account_names = Array.from(allUsers).sort((a, b) => a.localeCompare(b, 'ar'))
+
+    return {
+      date_from: dateFrom,
+      date_to: dateTo,
+      branch: branchFilter || '',
+      account_names,
+      by_employee,
+      totals: {
+        payments_total: totalPay,
+        expenses_total: totalExp,
+        net_profit: Math.round((totalPay - totalExp) * 100) / 100,
+      },
+      selected,
+    }
+  }
+
+  _getEmployeeClosingReportSqlite(dateFrom, dateTo, usernameFilter, branchFilter) {
+    const condP = ['substr(p.payment_date,1,10) >= ?', 'substr(p.payment_date,1,10) <= ?']
+    const paramsP = [dateFrom, dateTo]
+    this._addFinanceBranchFilter(condP, paramsP, branchFilter, false, 'p')
+    const whereP = `WHERE ${condP.join(' AND ')}`
+    const payRows = this._sqlAll(
+      `SELECT p.id, p.module_key, p.request_id, p.amount, p.payment_date, p.method, p.notes, p.created_by_username, p.branch,
+              COALESCE(f.title,'') AS request_title, COALESCE(f.customer_name,'') AS customer_name
+       FROM finance_payment_transactions p
+       LEFT JOIN finance_request_index f ON f.request_id = p.request_id AND f.module_key = p.module_key
+       ${whereP}
+       ORDER BY p.payment_date DESC, p.created_at DESC`,
+      paramsP,
+    )
+
+    const condE = ['substr(e.expense_date,1,10) >= ?', 'substr(e.expense_date,1,10) <= ?']
+    const paramsE = [dateFrom, dateTo]
+    this._addFinanceBranchFilter(condE, paramsE, branchFilter, false, 'e')
+    const whereE = `WHERE ${condE.join(' AND ')}`
+    const expRows = this._sqlAll(
+      `SELECT e.id, e.module_key, e.request_id, e.amount, e.expense_item, e.expense_date, e.notes, e.created_by_username, e.branch,
+              COALESCE(f.title,'') AS request_title, COALESCE(f.customer_name,'') AS customer_name
+       FROM finance_expense_transactions e
+       LEFT JOIN finance_request_index f ON f.request_id = e.request_id AND f.module_key = e.module_key
+       ${whereE}
+       ORDER BY e.expense_date DESC, e.created_at DESC`,
+      paramsE,
+    )
+
+    const idxMap = this._buildFinanceClosingIdxMapSqlite()
+    const serviceMap = this._buildServiceExpenseMapFromPaymentRowsSqlite(payRows)
+    return this._finalizeEmployeeClosingPayload(dateFrom, dateTo, branchFilter, payRows, expRows, idxMap, usernameFilter, serviceMap)
+  }
+
+  async _getEmployeeClosingReportPg(dateFrom, dateTo, usernameFilter, branchFilter) {
+    const condP = ['substr(p.payment_date::text,1,10) >= $1', 'substr(p.payment_date::text,1,10) <= $2']
+    const paramsP = [dateFrom, dateTo]
+    let n = 3
+    if (branchFilter) {
+      condP.push(`(p.branch IS NULL OR p.branch = '' OR p.branch = $${n})`)
+      paramsP.push(branchFilter)
+      n += 1
+    }
+    const whereP = `WHERE ${condP.join(' AND ')}`
+    const { rows: payRows } = await this._pgQuery(
+      `SELECT p.id, p.module_key, p.request_id, p.amount, p.payment_date, p.method, p.notes, p.created_by_username, p.branch
+       FROM finance_payment_transactions p ${whereP}
+       ORDER BY p.payment_date DESC NULLS LAST, p.created_at DESC NULLS LAST`,
+      paramsP,
+    )
+
+    const condE = ['substr(e.expense_date::text,1,10) >= $1', 'substr(e.expense_date::text,1,10) <= $2']
+    const paramsE = [dateFrom, dateTo]
+    n = 3
+    if (branchFilter) {
+      condE.push(`(e.branch IS NULL OR e.branch = '' OR e.branch = $${n})`)
+      paramsE.push(branchFilter)
+      n += 1
+    }
+    const whereE = `WHERE ${condE.join(' AND ')}`
+    const { rows: expRows } = await this._pgQuery(
+      `SELECT e.id, e.module_key, e.request_id, e.amount, e.expense_item, e.expense_date, e.notes, e.created_by_username, e.branch
+       FROM finance_expense_transactions e ${whereE}
+       ORDER BY e.expense_date DESC NULLS LAST, e.created_at DESC NULLS LAST`,
+      paramsE,
+    )
+
+    const { rows: idxRows } = await this._pgQuery('SELECT module_key, request_id, title, customer_name, extra_payload FROM finance_request_index', [])
+    const idxMap = new Map()
+    for (const r of idxRows || []) {
+      idxMap.set(`${r.module_key}\t${r.request_id}`, { title: r.title || '', customer_name: r.customer_name || '', extra_payload: r.extra_payload })
+    }
+    const serviceMap = await this._buildServiceExpenseMapFromPaymentRowsPg(payRows)
+    return this._finalizeEmployeeClosingPayload(dateFrom, dateTo, branchFilter, payRows, expRows, idxMap, usernameFilter, serviceMap)
+  }
+
+  async getEmployeeClosingReport(payload = {}) {
+    const today = new Date().toISOString().slice(0, 10)
+    let dateFrom = (payload.dateFrom || payload.date_from || '').toString().slice(0, 10) || today
+    let dateTo = (payload.dateTo || payload.date_to || '').toString().slice(0, 10) || today
+    if (dateTo < dateFrom) {
+      const t = dateFrom
+      dateFrom = dateTo
+      dateTo = t
+    }
+    const usernameFilter = (payload.username || '').toString().trim() || null
+    const branchFilter = payload.branchFilter !== undefined ? payload.branchFilter : payload.branch
+
+    let empRows = []
+    try {
+      empRows = await this.getEmployees()
+    } catch (_) {
+      empRows = []
+    }
+
+    let raw
+    if (this.isOnline && this.pool) {
+      raw = await this._getEmployeeClosingReportPg(dateFrom, dateTo, usernameFilter, branchFilter)
+    } else if (this.sqlite) {
+      raw = this._getEmployeeClosingReportSqlite(dateFrom, dateTo, usernameFilter, branchFilter)
+    } else {
+      raw = {
+        date_from: dateFrom,
+        date_to: dateTo,
+        branch: branchFilter || '',
+        account_names: [],
+        by_employee: [],
+        totals: { payments_total: 0, expenses_total: 0, net_profit: 0 },
+        selected: null,
+      }
+    }
+
+    const names = new Set(raw.account_names || [])
+    for (const e of empRows || []) {
+      const u = (e.username || '').trim()
+      if (u) names.add(u)
+    }
+    raw.account_names = Array.from(names).sort((a, b) => a.localeCompare(b, 'ar'))
+    return raw
+  }
+
   async deleteFinancePayment(paymentId) {
     if (!this.sqlite) return { success: false, error: 'غير متاح' }
     const pay = this._sqlGet('SELECT * FROM finance_payment_transactions WHERE id = ?', [paymentId])
@@ -3382,6 +4039,15 @@ class Database {
     const status = remaining <= 0 ? 'paid' : (newPaid > 0 ? 'partial' : 'unpaid')
     this._sqlRun('UPDATE finance_request_index SET paid_amount=?, remaining_amount=?, status=?, updated_at=? WHERE module_key=? AND request_id=?',
       [newPaid, remaining, status, new Date().toISOString(), moduleKey, requestId])
+    if (this.sqlite && (moduleKey === 'pharmacy_license' || moduleKey === 'pharmacy_licenses')) {
+      this._sqlRun('UPDATE pharmacy_licenses SET amount_paid=?, updated_at=? WHERE id=?', [newPaid, new Date().toISOString(), requestId])
+    }
+    if (this.sqlite && moduleKey === 'legal_consultation') {
+      this._sqlRun('UPDATE legal_consultations SET paid_amount=?, updated_at=? WHERE id=?', [newPaid, new Date().toISOString(), requestId])
+    }
+    if (this.sqlite && moduleKey === 'marketing_order') {
+      this._sqlRun('UPDATE marketing_orders SET paid_amount=?, updated_at=? WHERE id=?', [newPaid, new Date().toISOString(), requestId])
+    }
     const branch = pay.branch ?? request?.branch ?? null
     const pm = ((pay.method || '').toLowerCase().includes('فيزا') || (pay.method || '').toLowerCase() === 'bank') ? 'bank' : 'cash'
     await this.createTreasuryTransaction({
@@ -3419,6 +4085,15 @@ class Database {
     const status = remaining <= 0 ? 'paid' : (newPaid > 0 ? 'partial' : 'unpaid')
     this._sqlRun('UPDATE finance_request_index SET paid_amount=?, remaining_amount=?, status=?, updated_at=? WHERE module_key=? AND request_id=?',
       [newPaid, remaining, status, new Date().toISOString(), pay.module_key, pay.request_id])
+    if (this.sqlite && (pay.module_key === 'pharmacy_license' || pay.module_key === 'pharmacy_licenses')) {
+      this._sqlRun('UPDATE pharmacy_licenses SET amount_paid=?, updated_at=? WHERE id=?', [newPaid, new Date().toISOString(), pay.request_id])
+    }
+    if (this.sqlite && pay.module_key === 'legal_consultation') {
+      this._sqlRun('UPDATE legal_consultations SET paid_amount=?, updated_at=? WHERE id=?', [newPaid, new Date().toISOString(), pay.request_id])
+    }
+    if (this.sqlite && pay.module_key === 'marketing_order') {
+      this._sqlRun('UPDATE marketing_orders SET paid_amount=?, updated_at=? WHERE id=?', [newPaid, new Date().toISOString(), pay.request_id])
+    }
     if (Math.abs(diff) > 0.001) {
       const branch = pay.branch ?? request?.branch ?? null
       const pm = (methodDisplay === 'فيزا' ? 'bank' : 'cash')
@@ -3486,15 +4161,52 @@ class Database {
     const validTypes = ['deposit', 'expense', 'transfer']
     const finalType = validTypes.includes(transactionType) ? transactionType : tx.transaction_type
     const category = (payload.category ?? tx.category ?? '').slice(0, 255)
+    const section = (payload.section ?? tx.section ?? '').toString().slice(0, 100)
     const notes = payload.notes ?? tx.notes ?? ''
     const transactionDate = (payload.transaction_date ?? tx.transaction_date ?? '').slice(0, 10)
     let pm = (payload.payment_method ?? tx.payment_method ?? 'cash').toString().toLowerCase()
-    if (pm === 'bank') pm = 'bank'
-    else if (pm === 'cash_to_bank' || pm === 'bank_to_cash') { /* keep */ }
-    else pm = 'cash'
+    if (finalType === 'transfer') {
+      const nt = this._normalizeTreasuryTransferPaymentMethod(pm)
+      if (!nt) return { success: false, error: 'اتجاه النقل غير صالح' }
+      pm = nt
+    } else if (pm === 'bank') {
+      pm = 'bank'
+    } else if (pm === 'cash_to_bank' || pm === 'bank_to_cash') {
+      pm = 'cash'
+    } else {
+      pm = 'cash'
+    }
     const now = new Date().toISOString()
-    this._sqlRun('UPDATE treasury_transactions SET amount=?, transaction_type=?, category=?, notes=?, transaction_date=?, payment_method=?, updated_at=? WHERE id=?',
-      [amount, finalType, category, notes, transactionDate, pm, now, txId])
+    this._sqlRun('UPDATE treasury_transactions SET amount=?, transaction_type=?, section=?, category=?, notes=?, transaction_date=?, payment_method=?, updated_at=? WHERE id=?',
+      [amount, finalType, section, category, notes, transactionDate, pm, now, txId])
+    return { success: true }
+  }
+
+  /**
+   * حذف نهائي لترخيص صيدلة: سدادات (مع عكس الخزنة لكل سداد)، مصروفات مالية، فهرس، ثم السجل.
+   */
+  async deletePharmacyLicensePermanent(licenseId) {
+    if (!this.sqlite) return { success: false, error: 'غير متاح' }
+    const id = (licenseId || '').trim()
+    if (!id) return { success: false, error: 'معرّف غير صالح' }
+    const pays = this._sqlAll(
+      "SELECT id FROM finance_payment_transactions WHERE request_id = ? AND module_key IN ('pharmacy_licenses','pharmacy_license')",
+      [id]
+    )
+    for (const row of pays || []) {
+      await this.deleteFinancePayment(row.id)
+    }
+    this._sqlRun(
+      "DELETE FROM finance_expense_transactions WHERE request_id = ? AND module_key IN ('pharmacy_licenses','pharmacy_license')",
+      [id]
+    )
+    this._sqlRun(
+      "DELETE FROM finance_request_index WHERE request_id = ? AND module_key IN ('pharmacy_licenses','pharmacy_license')",
+      [id]
+    )
+    this._sqlRun('DELETE FROM pharmacy_licenses WHERE id = ?', [id])
+    this._addToSyncQueue('pharmacy_licenses', 'delete', id, {})
+    this._saveSqlite()
     return { success: true }
   }
 
@@ -3507,6 +4219,589 @@ class Database {
     this._sqlRun("DELETE FROM sync_queue WHERE tbl='finance_request_index'")
     this._saveSqlite()
     return { success: true }
+  }
+
+  _roundMoney(n) {
+    return Math.round(parseFloat(n || 0) * 100) / 100
+  }
+
+  getProductStockAvailable(productId, branchFilter) {
+    if (!this.sqlite) return 0
+    const cond = []
+    const params = [productId]
+    if (branchFilter) {
+      cond.push('(branch IS NULL OR branch = ?)')
+      params.push(branchFilter)
+    }
+    const w = cond.length ? ' AND ' + cond.join(' AND ') : ''
+    const row = this._sqlGet(
+      `SELECT IFNULL(SUM(qty_remaining), 0) as q FROM inventory_lots WHERE product_id = ? AND qty_remaining > 0${w}`,
+      params
+    )
+    return this._roundMoney(row?.q || 0)
+  }
+
+  _getFifoHeadUnitPurchasePrice(productId, branchFilter) {
+    const cond = ['product_id = ?', 'qty_remaining > ?']
+    const params = [productId, 0]
+    if (branchFilter) {
+      cond.push('(branch IS NULL OR branch = ?)')
+      params.push(branchFilter)
+    }
+    const lot = this._sqlGet(
+      `SELECT unit_purchase_price FROM inventory_lots WHERE ${cond.join(' AND ')} ORDER BY lot_date ASC, created_at ASC, id ASC LIMIT 1`,
+      params
+    )
+    return lot ? this._roundMoney(lot.unit_purchase_price) : 0
+  }
+
+  _getProductStockCost(productId, branchFilter) {
+    const cond = ['product_id = ?', 'qty_remaining > ?']
+    const params = [productId, 0]
+    if (branchFilter) {
+      cond.push('(branch IS NULL OR branch = ?)')
+      params.push(branchFilter)
+    }
+    const row = this._sqlGet(
+      `SELECT IFNULL(SUM(qty_remaining), 0) as q, IFNULL(SUM(qty_remaining * unit_purchase_price), 0) as tc FROM inventory_lots WHERE ${cond.join(' AND ')}`,
+      params
+    )
+    const q = this._roundMoney(row?.q || 0)
+    const tc = this._roundMoney(row?.tc || 0)
+    const fifoHead = this._getFifoHeadUnitPurchasePrice(productId, branchFilter)
+    return { qty_on_hand: q, total_cost_value: tc, fifo_head_unit_purchase: fifoHead }
+  }
+
+  async getFifoCostForQuantity(productId, qty, branchFilter = null) {
+    if (!this.sqlite) return { ok: false, fifo_cost: 0, error: 'غير متاح' }
+    const q = this._roundMoney(qty)
+    if (!(q > 0)) return { ok: true, fifo_cost: 0 }
+    const alloc = this._allocateFifoForLine(productId, q, branchFilter)
+    if (!alloc.ok) return { ok: false, fifo_cost: 0, error: alloc.error || 'الكمية أكبر من المتاح' }
+    return { ok: true, fifo_cost: alloc.totalCost }
+  }
+
+  async getInventoryProducts(search = '', branchFilter = null) {
+    if (!this.sqlite) return []
+    const sq = normalizeSearchQuery(search)
+    const cond = []
+    const params = []
+    if (branchFilter) {
+      cond.push('(branch IS NULL OR branch = ?)')
+      params.push(branchFilter)
+    }
+    if (sq) {
+      cond.push('(name LIKE ? OR IFNULL(sku,\'\') LIKE ?)')
+      params.push(`%${sq}%`, `%${sq}%`)
+    }
+    const where = cond.length ? ' WHERE ' + cond.join(' AND ') : ''
+    const rows = this._sqlAll(`SELECT * FROM inventory_products${where} ORDER BY name`, params)
+    return rows.map((r) => {
+      const cost = this._getProductStockCost(r.id, branchFilter)
+      const sale = this._roundMoney(r.default_unit_sale_price ?? 0)
+      const total_sale_value = this._roundMoney(cost.qty_on_hand * sale)
+      const profit_if_sold_at_list = this._roundMoney(total_sale_value - cost.total_cost_value)
+      return {
+        ...r,
+        default_unit_sale_price: sale,
+        qty_on_hand: cost.qty_on_hand,
+        fifo_head_unit_purchase: cost.fifo_head_unit_purchase,
+        total_cost_value: cost.total_cost_value,
+        total_sale_value,
+        profit_if_sold_at_list,
+      }
+    })
+  }
+
+  async createInventoryProduct(data = {}) {
+    if (!this.sqlite) return { success: false, error: 'غير متاح' }
+    const name = (data.name || '').trim()
+    if (!name) return { success: false, error: 'اسم المنتج مطلوب' }
+    const id = data.id || uuidv4()
+    const now = new Date().toISOString()
+    const uc = this._userContext(data)
+    const defSale = this._roundMoney(data.default_unit_sale_price ?? 0)
+    this._sqlRun(
+      `INSERT INTO inventory_products (id,name,sku,unit,default_unit_sale_price,branch,created_at,updated_at,created_by_user_id,created_by_username) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      [id, name, (data.sku || '').trim() || null, (data.unit || '').trim() || null, defSale, uc.branch, now, now, uc.created_by_user_id, uc.created_by_username]
+    )
+    this._addToSyncQueue('inventory_products', 'insert', id, {
+      id, name, sku: (data.sku || '').trim() || null, unit: (data.unit || '').trim() || null, default_unit_sale_price: defSale, branch: uc.branch,
+      created_at: now, updated_at: now, created_by_user_id: uc.created_by_user_id, created_by_username: uc.created_by_username,
+    })
+    return { success: true, id }
+  }
+
+  async updateInventoryProduct(data = {}) {
+    if (!this.sqlite) return { success: false, error: 'غير متاح' }
+    const id = (data.id || '').trim()
+    if (!id) return { success: false, error: 'معرّف المنتج مطلوب' }
+    const row = this._sqlGet('SELECT id FROM inventory_products WHERE id = ?', [id])
+    if (!row) return { success: false, error: 'المنتج غير موجود' }
+    const name = (data.name || '').trim()
+    if (!name) return { success: false, error: 'اسم المنتج مطلوب' }
+    const now = new Date().toISOString()
+    const uc = this._userContext(data)
+    const defSale = this._roundMoney(data.default_unit_sale_price ?? 0)
+    this._sqlRun(
+      `UPDATE inventory_products SET name=?, sku=?, unit=?, default_unit_sale_price=?, branch=?, updated_at=?, created_by_user_id=?, created_by_username=? WHERE id=?`,
+      [name, (data.sku || '').trim() || null, (data.unit || '').trim() || null, defSale, uc.branch, now, uc.created_by_user_id, uc.created_by_username, id]
+    )
+    this._saveSqlite()
+    this._addToSyncQueue('inventory_products', 'insert', id, {
+      id, name, sku: (data.sku || '').trim() || null, unit: (data.unit || '').trim() || null, default_unit_sale_price: defSale, branch: uc.branch,
+      updated_at: now, created_by_user_id: uc.created_by_user_id, created_by_username: uc.created_by_username,
+    })
+    return { success: true, id }
+  }
+
+  async deleteInventoryProduct(data = {}) {
+    if (!this.sqlite) return { success: false, error: 'غير متاح' }
+    const id = (data.id || '').trim()
+    if (!id) return { success: false, error: 'معرّف المنتج مطلوب' }
+    const avail = this.getProductStockAvailable(id, null)
+    if (avail > 1e-6) return { success: false, error: 'لا يمكن الحذف: يوجد رصيد في المخزن' }
+    this._sqlRun('DELETE FROM inventory_lots WHERE product_id = ?', [id], false)
+    this._sqlRun('DELETE FROM inventory_products WHERE id = ?', [id], false)
+    this._saveSqlite()
+    this._addToSyncQueue('inventory_products_delete', 'delete', id, { id })
+    return { success: true }
+  }
+
+  async getInventoryLots(productId, branchFilter = null) {
+    if (!this.sqlite) return []
+    const pid = (productId || '').trim()
+    if (!pid) return []
+    const cond = ['product_id = ?']
+    const params = [pid]
+    if (branchFilter) {
+      cond.push('(branch IS NULL OR branch = ?)')
+      params.push(branchFilter)
+    }
+    return this._sqlAll(`SELECT * FROM inventory_lots WHERE ${cond.join(' AND ')} ORDER BY lot_date DESC, created_at DESC`, params)
+  }
+
+  async updateInventoryLot(data = {}) {
+    if (!this.sqlite) return { success: false, error: 'غير متاح' }
+    const id = (data.id || '').trim()
+    if (!id) return { success: false, error: 'معرّف الدفعة مطلوب' }
+    const lot = this._sqlGet('SELECT * FROM inventory_lots WHERE id = ?', [id])
+    if (!lot) return { success: false, error: 'الدفعة غير موجودة' }
+    const qi = this._roundMoney(lot.qty_initial)
+    const qr = this._roundMoney(lot.qty_remaining)
+    const now = new Date().toISOString()
+    const uc = this._userContext(data)
+    const lotDate = data.lot_date != null ? String(data.lot_date).slice(0, 10) : lot.lot_date
+    const notes = data.notes !== undefined ? ((data.notes || '').trim() || null) : lot.notes
+    let unitCost = this._roundMoney(lot.unit_purchase_price)
+    if (data.unit_purchase_price !== undefined) {
+      if (qr < qi - 1e-6) return { success: false, error: 'لا يمكن تعديل سعر الشراء بعد بيع جزء من الدفعة' }
+      unitCost = this._roundMoney(data.unit_purchase_price)
+      if (unitCost < 0) return { success: false, error: 'سعر الشراء غير صحيح' }
+    }
+    let newRem = qr
+    if (data.qty_remaining !== undefined) {
+      newRem = this._roundMoney(data.qty_remaining)
+      if (newRem < 0 || newRem > qi + 1e-6) return { success: false, error: 'الكمية المتبقية غير صحيحة' }
+    }
+    this._sqlRun(
+      `UPDATE inventory_lots SET qty_remaining=?, unit_purchase_price=?, lot_date=?, notes=?, updated_at=?, created_by_user_id=?, created_by_username=? WHERE id=?`,
+      [newRem, unitCost, lotDate, notes, now, uc.created_by_user_id, uc.created_by_username, id],
+      false
+    )
+    this._saveSqlite()
+    this._addToSyncQueue('inventory_lots_update', 'insert', id, {
+      id,
+      product_id: lot.product_id,
+      qty_initial: qi,
+      qty_remaining: newRem,
+      unit_purchase_price: unitCost,
+      lot_date: lotDate,
+      notes,
+      branch: lot.branch,
+      updated_at: now,
+      created_by_user_id: uc.created_by_user_id,
+      created_by_username: uc.created_by_username,
+    })
+    return { success: true, id }
+  }
+
+  async deleteInventoryLot(data = {}) {
+    if (!this.sqlite) return { success: false, error: 'غير متاح' }
+    const id = (data.id || '').trim()
+    if (!id) return { success: false, error: 'معرّف الدفعة مطلوب' }
+    const lot = this._sqlGet('SELECT * FROM inventory_lots WHERE id = ?', [id])
+    if (!lot) return { success: false, error: 'الدفعة غير موجودة' }
+    const qi = this._roundMoney(lot.qty_initial)
+    const qr = this._roundMoney(lot.qty_remaining)
+    if (qr > 1e-6 && qr < qi - 1e-6) return { success: false, error: 'لا يمكن حذف دفعة تم البيع منها جزئياً' }
+    this._sqlRun('DELETE FROM inventory_lots WHERE id = ?', [id], false)
+    this._saveSqlite()
+    this._addToSyncQueue('inventory_lots_delete', 'delete', id, { id })
+    return { success: true }
+  }
+
+  async createInventoryLot(data = {}) {
+    if (!this.sqlite) return { success: false, error: 'غير متاح' }
+    const productId = (data.product_id || '').trim()
+    if (!productId) return { success: false, error: 'المنتج مطلوب' }
+    const p = this._sqlGet('SELECT id FROM inventory_products WHERE id = ?', [productId])
+    if (!p) return { success: false, error: 'المنتج غير موجود' }
+    let qty = this._roundMoney(data.qty)
+    if (!(qty > 0)) return { success: false, error: 'الكمية يجب أن تكون أكبر من صفر' }
+    let unitCost = this._roundMoney(data.unit_purchase_price)
+    if (!(unitCost >= 0)) return { success: false, error: 'سعر الشراء غير صحيح' }
+    const id = data.id || uuidv4()
+    const now = new Date().toISOString()
+    const lotDate = (data.lot_date || now.slice(0, 10)).slice(0, 10)
+    const notes = (data.notes || '').trim() || null
+    const uc = this._userContext(data)
+    this._sqlRun(
+      `INSERT INTO inventory_lots (id,product_id,qty_initial,qty_remaining,unit_purchase_price,lot_date,notes,branch,created_at,updated_at,created_by_user_id,created_by_username) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [id, productId, qty, qty, unitCost, lotDate, notes, uc.branch, now, now, uc.created_by_user_id, uc.created_by_username]
+    )
+    this._addToSyncQueue('inventory_lots', 'insert', id, {
+      id, product_id: productId, qty, unit_purchase_price: unitCost, lot_date: lotDate, notes, branch: uc.branch,
+      created_at: now, updated_at: now, created_by_user_id: uc.created_by_user_id, created_by_username: uc.created_by_username,
+    })
+    return { success: true, id }
+  }
+
+  async createInventorySalePending(data = {}) {
+    if (!this.sqlite) return { success: false, error: 'غير متاح' }
+    const lines = Array.isArray(data.lines) ? data.lines : []
+    if (!lines.length) return { success: false, error: 'أضف سطور للبيع' }
+    const branchFilter = data.branch || null
+    const saleDate = (data.sale_date || new Date().toISOString().slice(0, 10)).slice(0, 10)
+    const paymentMethod = ((data.payment_method || 'cash') + '').toLowerCase()
+    const pm = paymentMethod === 'bank' ? 'bank' : 'cash'
+    const notes = (data.notes || '').trim() || ''
+    const uc = this._userContext(data)
+
+    let totalSale = 0
+    const normalized = []
+    for (const ln of lines) {
+      const productId = (ln.product_id || '').trim()
+      if (!productId) return { success: false, error: 'منتج غير صحيح' }
+      const p = this._sqlGet('SELECT id FROM inventory_products WHERE id = ?' + (branchFilter ? ' AND (branch IS NULL OR branch = ?)' : ''), branchFilter ? [productId, branchFilter] : [productId])
+      if (!p) return { success: false, error: 'منتج غير موجود' }
+      let qty = this._roundMoney(ln.qty)
+      if (!(qty > 0)) return { success: false, error: 'كمية غير صحيحة' }
+      let unitSale = this._roundMoney(ln.unit_sale_price)
+      if (!(unitSale >= 0)) return { success: false, error: 'سعر البيع غير صحيح' }
+      const avail = this.getProductStockAvailable(productId, branchFilter)
+      if (avail + 1e-6 < qty) return { success: false, error: `الكمية المتاحة للمنتج غير كافية (المتاح: ${avail})` }
+      const lineTotal = this._roundMoney(qty * unitSale)
+      totalSale += lineTotal
+      normalized.push({ product_id: productId, qty, unit_sale_price: unitSale, line_total: lineTotal })
+    }
+    totalSale = this._roundMoney(totalSale)
+    if (!(totalSale > 0)) return { success: false, error: 'إجمالي البيع يجب أن يكون أكبر من صفر' }
+
+    const saleId = data.id || uuidv4()
+    const now = new Date().toISOString()
+    this._sqlRun(
+      `INSERT INTO inventory_sales (id,status,total_sale,total_fifo_cost,profit,payment_method,notes,sale_date,branch,created_at,updated_at,created_by_user_id,created_by_username) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [saleId, 'pending', totalSale, 0, 0, pm, notes, saleDate, uc.branch, now, now, uc.created_by_user_id, uc.created_by_username],
+      false
+    )
+    for (const ln of normalized) {
+      const lid = uuidv4()
+      this._sqlRun(
+        `INSERT INTO inventory_sale_lines (id,sale_id,product_id,qty,unit_sale_price,line_total,fifo_cost_total,created_at) VALUES (?,?,?,?,?,?,?,?)`,
+        [lid, saleId, ln.product_id, ln.qty, ln.unit_sale_price, ln.line_total, 0, now],
+        false
+      )
+    }
+    this._saveSqlite()
+    this._addToSyncQueue('inventory_sales_pending', 'insert', saleId, {
+      id: saleId,
+      lines: normalized,
+      payment_method: pm,
+      notes,
+      sale_date: saleDate,
+      branch: uc.branch,
+      total_sale: totalSale,
+      created_at: now,
+      created_by_user_id: uc.created_by_user_id,
+      created_by_username: uc.created_by_username,
+    })
+    return { success: true, id: saleId, total_sale: totalSale }
+  }
+
+  getInventoryPendingSync() {
+    if (!this.sqlite) return []
+    return this._sqlAll("SELECT * FROM sync_queue WHERE tbl IN ('inventory_products','inventory_lots','inventory_lots_update','inventory_products_delete','inventory_lots_delete','inventory_sales_pending') ORDER BY id")
+  }
+
+  applyFromServerInventoryFull(payload) {
+    if (!this.sqlite || !payload || typeof payload !== 'object') return
+    const products = Array.isArray(payload.products) ? payload.products : []
+    const lots = Array.isArray(payload.lots) ? payload.lots : []
+    const sales = Array.isArray(payload.sales) ? payload.sales : []
+    const saleLines = Array.isArray(payload.sale_lines) ? payload.sale_lines : []
+    const closings = Array.isArray(payload.daily_closings) ? payload.daily_closings : []
+    const ts = (v) => (v ? (typeof v === 'string' ? v : new Date(v).toISOString()) : new Date().toISOString())
+    for (const r of products) {
+      this._sqlRun(
+        `INSERT OR REPLACE INTO inventory_products (id,name,sku,unit,default_unit_sale_price,branch,created_at,updated_at,created_by_user_id,created_by_username) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        [r.id, r.name || '', r.sku || null, r.unit || null, this._roundMoney(r.default_unit_sale_price ?? 0), r.branch ?? null, ts(r.created_at), ts(r.updated_at), r.created_by_user_id ?? null, r.created_by_username ?? null],
+        false
+      )
+    }
+    for (const r of lots) {
+      this._sqlRun(
+        `INSERT OR REPLACE INTO inventory_lots (id,product_id,qty_initial,qty_remaining,unit_purchase_price,lot_date,notes,branch,created_at,updated_at,created_by_user_id,created_by_username) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [r.id, r.product_id, this._roundMoney(r.qty_initial), this._roundMoney(r.qty_remaining), this._roundMoney(r.unit_purchase_price), r.lot_date || null, r.notes ?? null, r.branch ?? null, ts(r.created_at), ts(r.updated_at), r.created_by_user_id ?? null, r.created_by_username ?? null],
+        false
+      )
+    }
+    for (const r of sales) {
+      this._sqlRun(
+        `INSERT OR REPLACE INTO inventory_sales (id,status,total_sale,total_fifo_cost,profit,payment_method,notes,sale_date,branch,rejection_reason,created_at,updated_at,created_by_user_id,created_by_username) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [r.id, r.status || 'pending', this._roundMoney(r.total_sale), this._roundMoney(r.total_fifo_cost), this._roundMoney(r.profit), r.payment_method || 'cash', r.notes ?? '', r.sale_date || '', r.branch ?? null, r.rejection_reason ?? null, ts(r.created_at), ts(r.updated_at), r.created_by_user_id ?? null, r.created_by_username ?? null],
+        false
+      )
+    }
+    for (const r of saleLines) {
+      this._sqlRun(
+        `INSERT OR REPLACE INTO inventory_sale_lines (id,sale_id,product_id,qty,unit_sale_price,line_total,fifo_cost_total,created_at) VALUES (?,?,?,?,?,?,?,?)`,
+        [r.id, r.sale_id, r.product_id, this._roundMoney(r.qty), this._roundMoney(r.unit_sale_price), this._roundMoney(r.line_total), this._roundMoney(r.fifo_cost_total), ts(r.created_at)],
+        false
+      )
+    }
+    for (const r of closings) {
+      this._sqlRun(
+        `INSERT OR REPLACE INTO inventory_daily_closings (id,closing_date,branch,total_sales,total_profit,total_cogs,sales_count,notes,closed_at,created_by_username) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+        [r.id, r.closing_date || '', r.branch ?? null, this._roundMoney(r.total_sales), this._roundMoney(r.total_profit), this._roundMoney(r.total_cogs), parseInt(r.sales_count || 0, 10) || 0, r.notes ?? null, r.closed_at ? ts(r.closed_at) : null, r.created_by_username ?? null],
+        false
+      )
+    }
+    this._saveSqlite()
+  }
+
+  _allocateFifoForLine(productId, qtyNeeded, branchFilter) {
+    const cond = ['product_id = ?', 'qty_remaining > ?']
+    const params = [productId, 0]
+    if (branchFilter) {
+      cond.push('(branch IS NULL OR branch = ?)')
+      params.push(branchFilter)
+    }
+    const w = ' WHERE ' + cond.join(' AND ')
+    const lots = this._sqlAll(
+      `SELECT * FROM inventory_lots${w} ORDER BY lot_date ASC, created_at ASC, id ASC`,
+      params
+    )
+    let remaining = qtyNeeded
+    const allocations = []
+    let totalCost = 0
+    for (const lot of lots) {
+      if (remaining <= 1e-9) break
+      const qr = this._roundMoney(lot.qty_remaining)
+      if (!(qr > 0)) continue
+      const take = Math.min(remaining, qr)
+      const cost = this._roundMoney(take * this._roundMoney(lot.unit_purchase_price))
+      allocations.push({ lotId: lot.id, take, unitCost: this._roundMoney(lot.unit_purchase_price) })
+      totalCost += cost
+      remaining = this._roundMoney(remaining - take)
+    }
+    if (remaining > 1e-6) return { ok: false, error: 'رصيد المخزون غير كافٍ عند الاعتماد (تغيّر بعد إنشاء الطلب)' }
+    return { ok: true, allocations, totalCost: this._roundMoney(totalCost) }
+  }
+
+  async approveInventorySale(saleId) {
+    if (!this.sqlite) return { success: false, error: 'غير متاح' }
+    const sid = (saleId || '').trim()
+    if (!sid) return { success: false, error: 'معرّف البيع غير صحيح' }
+    const sale = this._sqlGet('SELECT * FROM inventory_sales WHERE id = ?', [sid])
+    if (!sale) return { success: false, error: 'عملية البيع غير موجودة' }
+    if (sale.status !== 'pending') return { success: false, error: 'الطلب ليس قيد الانتظار' }
+    const branchFilter = sale.branch || null
+    const lines = this._sqlAll('SELECT * FROM inventory_sale_lines WHERE sale_id = ? ORDER BY created_at ASC', [sid])
+    if (!lines.length) return { success: false, error: 'لا توجد بنود للبيع' }
+
+    let totalFifo = 0
+    for (const line of lines) {
+      const alloc = this._allocateFifoForLine(line.product_id, this._roundMoney(line.qty), branchFilter)
+      if (!alloc.ok) return { success: false, error: alloc.error || 'فشل تخصيص المخزون' }
+      const fifoLine = this._roundMoney(alloc.totalCost)
+      totalFifo += fifoLine
+      this._sqlRun('UPDATE inventory_sale_lines SET fifo_cost_total = ? WHERE id = ?', [fifoLine, line.id], false)
+      for (const a of alloc.allocations) {
+        const lot = this._sqlGet('SELECT qty_remaining FROM inventory_lots WHERE id = ?', [a.lotId])
+        if (!lot) return { success: false, error: 'دفعة مخزون غير موجودة' }
+        const newRem = this._roundMoney(this._roundMoney(lot.qty_remaining) - a.take)
+        if (newRem < -1e-6) return { success: false, error: 'خطأ في كمية الدفعة' }
+        this._sqlRun('UPDATE inventory_lots SET qty_remaining = ?, updated_at = ? WHERE id = ?', [newRem, new Date().toISOString(), a.lotId], false)
+      }
+    }
+    totalFifo = this._roundMoney(totalFifo)
+    const totalSale = this._roundMoney(sale.total_sale)
+    const profit = this._roundMoney(totalSale - totalFifo)
+    this._sqlRun(
+      'UPDATE inventory_sales SET status = ?, total_fifo_cost = ?, profit = ?, updated_at = ? WHERE id = ?',
+      ['approved', totalFifo, profit, new Date().toISOString(), sid],
+      false
+    )
+    this._saveSqlite()
+    return { success: true, total_sale: totalSale, total_fifo_cost: totalFifo, profit }
+  }
+
+  async rejectInventorySale(saleId, reason = '') {
+    if (!this.sqlite) return { success: false, error: 'غير متاح' }
+    const sid = (saleId || '').trim()
+    const sale = this._sqlGet('SELECT * FROM inventory_sales WHERE id = ?', [sid])
+    if (!sale) return { success: false, error: 'عملية البيع غير موجودة' }
+    if (sale.status !== 'pending') return { success: true }
+    const r = (reason || '').trim() || 'مرفوض من الماليات'
+    this._sqlRun(
+      'UPDATE inventory_sales SET status = ?, rejection_reason = ?, updated_at = ? WHERE id = ?',
+      ['rejected', r, new Date().toISOString(), sid]
+    )
+    return { success: true }
+  }
+
+  async getInventorySales(status = '', branchFilter = null, dateFrom = '', dateTo = '') {
+    if (!this.sqlite) return []
+    const cond = []
+    const params = []
+    if (status && ['pending', 'approved', 'rejected'].includes(status)) {
+      cond.push('status = ?')
+      params.push(status)
+    }
+    if (branchFilter) {
+      cond.push('(branch IS NULL OR branch = ?)')
+      params.push(branchFilter)
+    }
+    if (dateFrom) {
+      cond.push('sale_date >= ?')
+      params.push(dateFrom.slice(0, 10))
+    }
+    if (dateTo) {
+      cond.push('sale_date <= ?')
+      params.push(dateTo.slice(0, 10))
+    }
+    const where = cond.length ? ' WHERE ' + cond.join(' AND ') : ''
+    return this._sqlAll(`SELECT * FROM inventory_sales${where} ORDER BY created_at DESC`, params)
+  }
+
+  async getInventorySalesWithLines(status = '', branchFilter = null, dateFrom = '', dateTo = '') {
+    if (!this.sqlite) return []
+    const sales = await this.getInventorySales(status, branchFilter, dateFrom, dateTo)
+    const out = []
+    for (const s of sales) {
+      const lines = await this.getInventorySaleLines(s.id)
+      out.push({
+        ...s,
+        lines: (lines || []).map((l) => ({
+          id: l.id,
+          product_id: l.product_id,
+          product_name: l.product_name || '',
+          qty: this._roundMoney(l.qty),
+          unit_sale_price: this._roundMoney(l.unit_sale_price),
+          line_total: this._roundMoney(l.line_total),
+          fifo_cost_total: this._roundMoney(l.fifo_cost_total),
+        })),
+      })
+    }
+    return out
+  }
+
+  async getInventoryDayProductTotals(dateStr, branchFilter = null) {
+    if (!this.sqlite) return []
+    const d = (dateStr || '').slice(0, 10)
+    if (!d) return []
+    const cond = ['s.status = ?', 's.sale_date = ?']
+    const params = ['approved', d]
+    if (branchFilter) {
+      cond.push('(s.branch IS NULL OR s.branch = ?)')
+      params.push(branchFilter)
+    }
+    const w = ' WHERE ' + cond.join(' AND ')
+    const rows = this._sqlAll(
+      `SELECT sl.product_id,
+        IFNULL(MAX(p.name), '') as product_name,
+        IFNULL(SUM(sl.qty), 0) as qty,
+        IFNULL(SUM(sl.line_total), 0) as line_total,
+        IFNULL(SUM(sl.fifo_cost_total), 0) as fifo_cost_total
+      FROM inventory_sale_lines sl
+      INNER JOIN inventory_sales s ON s.id = sl.sale_id
+      LEFT JOIN inventory_products p ON p.id = sl.product_id
+      ${w}
+      GROUP BY sl.product_id
+      ORDER BY product_name`,
+      params
+    )
+    return rows.map((r) => ({
+      product_id: r.product_id,
+      product_name: r.product_name || '',
+      qty: this._roundMoney(r.qty),
+      line_total: this._roundMoney(r.line_total),
+      fifo_cost_total: this._roundMoney(r.fifo_cost_total),
+    }))
+  }
+
+  async getInventorySaleLines(saleId) {
+    if (!this.sqlite) return []
+    return this._sqlAll(
+      `SELECT sl.*, p.name as product_name FROM inventory_sale_lines sl LEFT JOIN inventory_products p ON p.id = sl.product_id WHERE sl.sale_id = ? ORDER BY sl.created_at ASC`,
+      [saleId]
+    )
+  }
+
+  async createInventoryDailyClosing(data = {}) {
+    if (!this.sqlite) return { success: false, error: 'غير متاح' }
+    const closingDate = (data.closing_date || '').slice(0, 10)
+    if (!closingDate) return { success: false, error: 'حدد تاريخ التقفيل' }
+    const branchFilter = data.branch || null
+    const uc = this._userContext(data)
+    const dup = this._sqlGet(
+      'SELECT id FROM inventory_daily_closings WHERE closing_date = ? AND IFNULL(branch,\'\') = IFNULL(?, \'\')',
+      [closingDate, branchFilter]
+    )
+    if (dup) return { success: false, error: 'يوجد تقفيل لهذا اليوم مسبقاً' }
+
+    const cond = ['status = ?', 'sale_date = ?']
+    const params = ['approved', closingDate]
+    if (branchFilter) {
+      cond.push('(branch IS NULL OR branch = ?)')
+      params.push(branchFilter)
+    }
+    const w = ' WHERE ' + cond.join(' AND ')
+    const agg = this._sqlGet(
+      `SELECT COUNT(*) as c, IFNULL(SUM(total_sale),0) as ts, IFNULL(SUM(profit),0) as tp, IFNULL(SUM(total_fifo_cost),0) as tc FROM inventory_sales${w}`,
+      params
+    )
+    const id = uuidv4()
+    const now = new Date().toISOString()
+    this._sqlRun(
+      `INSERT INTO inventory_daily_closings (id,closing_date,branch,total_sales,total_profit,total_cogs,sales_count,notes,closed_at,created_by_username) VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      [
+        id,
+        closingDate,
+        uc.branch,
+        this._roundMoney(agg?.ts || 0),
+        this._roundMoney(agg?.tp || 0),
+        this._roundMoney(agg?.tc || 0),
+        parseInt(agg?.c || 0, 10) || 0,
+        (data.notes || '').trim() || null,
+        now,
+        uc.created_by_username,
+      ]
+    )
+    return { success: true, id }
+  }
+
+  async getInventoryDailyClosings(branchFilter = null) {
+    if (!this.sqlite) return []
+    const cond = []
+    const params = []
+    if (branchFilter) {
+      cond.push('(branch IS NULL OR branch = ?)')
+      params.push(branchFilter)
+    }
+    const where = cond.length ? ' WHERE ' + cond.join(' AND ') : ''
+    return this._sqlAll(`SELECT * FROM inventory_daily_closings${where} ORDER BY closing_date DESC, closed_at DESC`, params)
   }
 }
 

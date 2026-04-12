@@ -15,6 +15,7 @@ export const DASHBOARD_PERMISSIONS = [
   { id: 'alerts', code: 'alerts', name: 'التنبيهات' },
   { id: 'reports', code: 'reports', name: 'تقارير' },
   { id: 'finances', code: 'finances', name: 'الماليات' },
+  { id: 'product-management', code: 'product-management', name: 'إدارة المنتجات' },
   { id: 'employee-accounts', code: 'employee-accounts', name: 'حسابات الموظفين' },
   { id: 'activity-data', code: 'activity-data', name: 'بيانات النشاط' },
 ]

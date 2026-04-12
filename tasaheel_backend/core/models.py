@@ -108,6 +108,17 @@ class PharmacyLicenseType(models.Model):
         db_table = 'pharmacy_license_types'
 
 
+class OfficeServiceType(models.Model):
+    id = models.AutoField(primary_key=True)
+    name = models.CharField(max_length=255, unique=True)
+    code = models.CharField(max_length=50, unique=True, blank=True, null=True)
+    sort_order = models.IntegerField(default=0, null=True, blank=True)
+
+    class Meta:
+        managed = False
+        db_table = 'office_service_types'
+
+
 class PharmacyLicense(models.Model):
     id = models.CharField(primary_key=True, max_length=36)
     establishment_id = models.CharField(max_length=36, blank=True, null=True)
@@ -120,6 +131,8 @@ class PharmacyLicense(models.Model):
     client_job = models.CharField(max_length=255, blank=True, null=True)
     client_role = models.CharField(max_length=255, blank=True, null=True)
     service_value = models.DecimalField(max_digits=15, decimal_places=2, default=0)
+    service_expenses = models.DecimalField(max_digits=15, decimal_places=2, default=0)
+    net_amount = models.DecimalField(max_digits=15, decimal_places=2, default=0)
     amount_paid = models.DecimalField(max_digits=15, decimal_places=2, default=0)
     proposed_end_date = models.CharField(max_length=50, blank=True, null=True)
     location_data = models.TextField(blank=True, null=True)
@@ -472,6 +485,7 @@ class TreasuryTransaction(models.Model):
     transaction_type = models.CharField(max_length=20, blank=True, null=True)  # deposit, expense
     amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     payment_method = models.CharField(max_length=20, blank=True, null=True)  # cash, bank
+    section = models.CharField(max_length=100, blank=True, null=True)
     category = models.CharField(max_length=255, blank=True, null=True)
     notes = models.TextField(blank=True, null=True)
     transaction_date = models.CharField(max_length=20, blank=True, null=True)
@@ -506,6 +520,7 @@ class FinanceRequestIndex(models.Model):
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
     created_at = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(null=True, blank=True)
+    extra_payload = models.TextField(blank=True, null=True)
 
     class Meta:
         managed = False
@@ -539,6 +554,8 @@ class MarketingOrder(models.Model):
     establishment_data = models.TextField(blank=True, null=True)
     order_data = models.TextField(blank=True, null=True)
     price = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    service_expenses = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    net_amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     paid_amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
@@ -598,6 +615,8 @@ class LegalConsultation(models.Model):
     establishment_data = models.TextField(blank=True, null=True)
     form_data = models.TextField(blank=True, null=True)
     price = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    service_expenses = models.DecimalField(max_digits=14, decimal_places=2, default=0)
+    net_amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     paid_amount = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
@@ -626,3 +645,92 @@ class ManagerRegistrationPharmacy(models.Model):
         managed = False
         db_table = 'manager_registration_pharmacy'
         ordering = ['-created_at']
+
+
+class InventoryProduct(models.Model):
+    id = models.CharField(primary_key=True, max_length=36)
+    name = models.CharField(max_length=500)
+    sku = models.CharField(max_length=255, blank=True, null=True)
+    unit = models.CharField(max_length=50, blank=True, null=True)
+    default_unit_sale_price = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    branch = models.CharField(max_length=20, blank=True, null=True)
+    created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
+    created_by_username = models.CharField(max_length=255, blank=True, null=True)
+    created_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        managed = False
+        db_table = 'inventory_products'
+
+
+class InventoryLot(models.Model):
+    id = models.CharField(primary_key=True, max_length=36)
+    product_id = models.CharField(max_length=36)
+    qty_initial = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    qty_remaining = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    unit_purchase_price = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    lot_date = models.CharField(max_length=20, blank=True, null=True)
+    notes = models.TextField(blank=True, null=True)
+    branch = models.CharField(max_length=20, blank=True, null=True)
+    created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
+    created_by_username = models.CharField(max_length=255, blank=True, null=True)
+    created_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        managed = False
+        db_table = 'inventory_lots'
+
+
+class InventorySale(models.Model):
+    id = models.CharField(primary_key=True, max_length=36)
+    status = models.CharField(max_length=20, default='pending')
+    total_sale = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    total_fifo_cost = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    profit = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    payment_method = models.CharField(max_length=20, blank=True, null=True)
+    notes = models.TextField(blank=True, null=True)
+    sale_date = models.CharField(max_length=20, blank=True, null=True)
+    branch = models.CharField(max_length=20, blank=True, null=True)
+    rejection_reason = models.TextField(blank=True, null=True)
+    created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
+    created_by_username = models.CharField(max_length=255, blank=True, null=True)
+    created_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        managed = False
+        db_table = 'inventory_sales'
+
+
+class InventorySaleLine(models.Model):
+    id = models.CharField(primary_key=True, max_length=36)
+    sale_id = models.CharField(max_length=36)
+    product_id = models.CharField(max_length=36)
+    qty = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    unit_sale_price = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    line_total = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    fifo_cost_total = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    created_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        managed = False
+        db_table = 'inventory_sale_lines'
+
+
+class InventoryDailyClosing(models.Model):
+    id = models.CharField(primary_key=True, max_length=36)
+    closing_date = models.CharField(max_length=20)
+    branch = models.CharField(max_length=20, blank=True, null=True)
+    total_sales = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    total_profit = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    total_cogs = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    sales_count = models.IntegerField(default=0)
+    notes = models.TextField(blank=True, null=True)
+    closed_at = models.DateTimeField(null=True, blank=True)
+    created_by_username = models.CharField(max_length=255, blank=True, null=True)
+
+    class Meta:
+        managed = False
+        db_table = 'inventory_daily_closings'

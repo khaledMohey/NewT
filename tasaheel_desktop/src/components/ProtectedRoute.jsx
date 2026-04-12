@@ -1,7 +1,7 @@
 import { Navigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 
-const ProtectedRoute = ({ children, permission, adminOnly }) => {
+const ProtectedRoute = ({ children, permission, permissionAny, adminOnly }) => {
   const { user, loading, hasPermission } = useAuth()
 
   if (loading) {
@@ -24,7 +24,16 @@ const ProtectedRoute = ({ children, permission, adminOnly }) => {
     )
   }
 
-  if (permission && !hasPermission(permission)) {
+  if (permissionAny && Array.isArray(permissionAny) && permissionAny.length > 0) {
+    const ok = permissionAny.some((p) => hasPermission(p))
+    if (!ok) {
+      return (
+        <div className="min-h-screen flex items-center justify-center">
+          <div className="text-red-600">ليس لديك صلاحية للوصول إلى هذه الصفحة</div>
+        </div>
+      )
+    }
+  } else if (permission && !hasPermission(permission)) {
     return (
       <div className="min-h-screen flex items-center justify-center">
         <div className="text-red-600">ليس لديك صلاحية للوصول إلى هذه الصفحة</div>

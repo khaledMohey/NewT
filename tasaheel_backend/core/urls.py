@@ -1,5 +1,6 @@
 from django.urls import path
 from . import views
+from . import inventory_views
 
 urlpatterns = [
     # Customers
@@ -15,6 +16,10 @@ urlpatterns = [
     path('establishment-types/add/', views.establishment_type_add),
     path('establishment-types/<str:name>/delete/', views.establishment_type_delete),
     path('establishment-types/order/', views.establishment_types_order),
+    # Office Service Types
+    path('office-service-types/', views.office_service_types_list),
+    path('office-service-types/add/', views.office_service_type_add),
+    path('office-service-types/<str:name>/delete/', views.office_service_type_delete),
     path('establishments/', views.establishment_list),
     path('establishments/create/', views.establishment_create),
     path('establishments/<str:pk>/', views.establishment_update),
@@ -27,6 +32,7 @@ urlpatterns = [
     path('pharmacy-licenses/', views.pharmacy_license_list),
     path('pharmacy-licenses/by-establishment/<str:establishment_id>/', views.pharmacy_license_by_establishment),
     path('pharmacy-licenses/create/', views.pharmacy_license_create),
+    path('pharmacy-licenses/<str:pk>/permanent-delete/', views.pharmacy_license_permanent_delete),
     path('pharmacy-licenses/<str:pk>/', views.pharmacy_license_update),
     # Alerts
     path('alerts/due/', views.alerts_due),
@@ -78,6 +84,7 @@ urlpatterns = [
     # Manager Registration Pharmacy (تسجيل مدير للصيدليات)
     path('manager-registration-pharmacy/', views.manager_registration_pharmacy_list),
     path('manager-registration-pharmacy/create/', views.manager_registration_pharmacy_create),
+    path('manager-registration-pharmacy/<str:pk>/', views.manager_registration_pharmacy_update),
     # Employee Accounts
     path('employee-accounts/profiles/', views.employee_profiles),
     path('employee-accounts/profiles/<str:pk>/', views.employee_profile_detail),
@@ -114,8 +121,28 @@ urlpatterns = [
     path('finance/payments/<str:pk>/', views.finance_payment_detail),
     path('finance/expenses/<str:pk>/', views.finance_expense_detail),
     path('finance/dashboard/summary/', views.finance_dashboard_summary),
+    path('finance/sections-accounts/', views.finance_sections_accounts),
+    path('finance/monthly-targets/progress/', views.monthly_targets_progress),
     path('finance/payments-total-in-period/', views.finance_payments_total_in_period),
     path('finance/expenses-total-in-period/', views.finance_expenses_total_in_period),
+    path('finance/employee-closing/', views.finance_employee_closing_report),
+    # Inventory / product management (مزامنة مع الديسكتوب)
+    path('inventory/products/', inventory_views.inventory_products_list),
+    path('inventory/fifo-cost/', inventory_views.inventory_fifo_cost_estimate),
+    path('inventory/products/create/', inventory_views.inventory_product_create),
+    path('inventory/products/update/', inventory_views.inventory_product_update),
+    path('inventory/products/delete/', inventory_views.inventory_product_delete),
+    path('inventory/lots/', inventory_views.inventory_lots_list),
+    path('inventory/lots/create/', inventory_views.inventory_lot_create),
+    path('inventory/lots/update/', inventory_views.inventory_lot_update),
+    path('inventory/lots/delete/', inventory_views.inventory_lot_delete),
+    path('inventory/sales/pending/', inventory_views.inventory_sale_pending_create),
+    path('inventory/sales/', inventory_views.inventory_sales_list),
+    path('inventory/day-product-totals/', inventory_views.inventory_day_product_totals),
+    path('inventory/sales/<str:pk>/lines/', inventory_views.inventory_sale_lines_detail),
+    path('inventory/daily-closing/', inventory_views.inventory_daily_closing_create),
+    path('inventory/daily-closings/', inventory_views.inventory_daily_closings_list),
+    path('inventory/full-pull/', inventory_views.inventory_full_pull),
     # Admin - Dangerous maintenance actions
     path('admin/requests/clear-all/', views.admin_clear_all_requests),
 ]

@@ -458,6 +458,15 @@ ipcMain.handle('db:updatePharmacyLicense', async (event, id, data) => {
   }
 })
 
+ipcMain.handle('db:deletePharmacyLicensePermanent', async (event, id) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.deletePharmacyLicensePermanent(id)
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
 // Pharmacy Marketing Sale
 ipcMain.handle('db:getPharmacyMarketingSales', async (event, search, branchFilter) => {
   if (!db) return []
@@ -970,6 +979,15 @@ ipcMain.handle('db:getFinanceExpensesTotalInPeriod', async (event, dateFrom, dat
   }
 })
 
+ipcMain.handle('db:getEmployeeClosingReport', async (event, payload) => {
+  if (!db) return null
+  try {
+    return await db.getEmployeeClosingReport(payload || {})
+  } catch (error) {
+    return null
+  }
+})
+
 ipcMain.handle('db:getFinanceRequests', async (event, search, moduleKey, status, branchFilter) => {
   if (!db) return []
   try {
@@ -985,6 +1003,168 @@ ipcMain.handle('db:clearFinanceRequests', async () => {
     return await db.clearFinanceRequests()
   } catch (error) {
     return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('db:getInventoryProducts', async (event, search, branchFilter) => {
+  if (!db) return []
+  try {
+    return await db.getInventoryProducts(search || '', branchFilter)
+  } catch (error) {
+    return []
+  }
+})
+
+ipcMain.handle('db:getFifoCostForQuantity', async (event, productId, qty, branchFilter) => {
+  if (!db) return { ok: false, fifo_cost: 0, error: 'DB unavailable' }
+  try {
+    return await db.getFifoCostForQuantity(productId, qty, branchFilter)
+  } catch (error) {
+    return { ok: false, fifo_cost: 0, error: error.message }
+  }
+})
+
+ipcMain.handle('db:createInventoryProduct', async (event, data) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.createInventoryProduct(data || {})
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('db:updateInventoryProduct', async (event, data) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.updateInventoryProduct(data || {})
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('db:deleteInventoryProduct', async (event, data) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.deleteInventoryProduct(data || {})
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('db:getInventoryLots', async (event, productId, branchFilter) => {
+  if (!db) return []
+  try {
+    return await db.getInventoryLots(productId || '', branchFilter)
+  } catch (error) {
+    return []
+  }
+})
+
+ipcMain.handle('db:createInventoryLot', async (event, data) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.createInventoryLot(data || {})
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('db:updateInventoryLot', async (event, data) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.updateInventoryLot(data || {})
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('db:deleteInventoryLot', async (event, data) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.deleteInventoryLot(data || {})
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('db:createInventorySalePending', async (event, data) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.createInventorySalePending(data || {})
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('db:approveInventorySale', async (event, saleId) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.approveInventorySale(saleId)
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('db:rejectInventorySale', async (event, saleId, reason) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.rejectInventorySale(saleId, reason || '')
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('db:getInventorySales', async (event, status, branchFilter, dateFrom, dateTo) => {
+  if (!db) return []
+  try {
+    return await db.getInventorySales(status || '', branchFilter, dateFrom || '', dateTo || '')
+  } catch (error) {
+    return []
+  }
+})
+
+ipcMain.handle('db:getInventorySalesWithLines', async (event, status, branchFilter, dateFrom, dateTo) => {
+  if (!db) return []
+  try {
+    return await db.getInventorySalesWithLines(status || '', branchFilter, dateFrom || '', dateTo || '')
+  } catch (error) {
+    return []
+  }
+})
+
+ipcMain.handle('db:getInventoryDayProductTotals', async (event, dateStr, branchFilter) => {
+  if (!db) return []
+  try {
+    return await db.getInventoryDayProductTotals(dateStr || '', branchFilter)
+  } catch (error) {
+    return []
+  }
+})
+
+ipcMain.handle('db:getInventorySaleLines', async (event, saleId) => {
+  if (!db) return []
+  try {
+    return await db.getInventorySaleLines(saleId)
+  } catch (error) {
+    return []
+  }
+})
+
+ipcMain.handle('db:createInventoryDailyClosing', async (event, data) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.createInventoryDailyClosing(data || {})
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('db:getInventoryDailyClosings', async (event, branchFilter) => {
+  if (!db) return []
+  try {
+    return await db.getInventoryDailyClosings(branchFilter)
+  } catch (error) {
+    return []
   }
 })
 
@@ -1115,6 +1295,10 @@ ipcMain.handle('db:createMarketingOrder', async (event, data) => {
 ipcMain.handle('db:updateMarketingOrder', async (event, id, data) => {
   if (!db) return { success: false, error: 'DB unavailable' }
   try { return await db.updateMarketingOrder(id, data) } catch (e) { return { success: false, error: e.message } }
+})
+ipcMain.handle('db:approveMarketingCommissionPending', async (event, requestId, amount, opts) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try { return await db.approveMarketingCommissionPending(requestId, amount, opts || {}) } catch (e) { return { success: false, error: e.message } }
 })
 
 // Certificates

@@ -8,7 +8,7 @@ from django.views.decorators.http import require_http_methods
 from users.views import (
     EmployeeCreateView, EmployeeListView, EmployeeUpdateView, EmployeeDeleteView,
     change_employee_password_view, update_manager_profile_view,
-    get_manager_settings_view, logout_device_view,
+    get_manager_settings_view, get_monthly_targets_view, update_monthly_targets_view, logout_device_view,
 )
 
 @require_http_methods(["GET"])
@@ -50,6 +50,8 @@ urlpatterns = [
     path('api/employees/<uuid:pk>/', EmployeeUpdateView.as_view(), name='employee-update'),
     path('api/manager/profile/', update_manager_profile_view, name='manager-profile-update'),
     path('api/manager/settings/', get_manager_settings_view, name='manager-settings'),
+    path('api/manager/monthly-targets/', get_monthly_targets_view, name='manager-monthly-targets-get'),
+    path('api/manager/monthly-targets/update/', update_monthly_targets_view, name='manager-monthly-targets-update'),
     path('api/permissions/', include('permissions.urls')),
     path('api/sync/', include('sync.urls')),
     path('api/core/', include('core.urls')),

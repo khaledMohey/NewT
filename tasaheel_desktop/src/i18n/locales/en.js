@@ -40,6 +40,7 @@ const en = {
       last: 'Last: {{time}}',
     },
     activeAlerts: 'Active alerts',
+    monthlyTargetsOpen: 'Open monthly targets settings',
     role: 'Your role',
     searchPlaceholder: 'Search module...',
     pinned: 'Pinned',

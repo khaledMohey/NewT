@@ -9,6 +9,7 @@ import { useToast } from '../contexts/ToastContext'
 import LoadingSpinner from '../components/LoadingSpinner'
 import BranchFilter from '../components/BranchFilter'
 import { triggerPrint } from '../utils/print'
+import MonthlyTargetProgress from '../components/MonthlyTargetProgress'
 
 const TAB_KEYS = {
   FINANCIAL: 'financial',
@@ -321,6 +322,9 @@ const Reports = () => {
               تحديث البيانات
             </button>
             </div>
+          </div>
+          <div className="print-hide mb-4">
+            <MonthlyTargetProgress />
           </div>
 
           <div className="print-hide grid grid-cols-1 md:grid-cols-4 gap-3 mb-6">

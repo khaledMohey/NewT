@@ -87,22 +87,37 @@ const DAYS_OPTIONS = [
 const MANAGER_PHARMACY_FORM_LABELS = {
   registration_type: 'نوع التسجيل',
   owner_name: 'اسم الصاحب',
-  pharmacist_name: 'اسم الصيدلي',
-  pharmacist_address: 'عنوان الصيدلي',
-  pharmacist_phone: 'هاتف الصيدلي',
-  pharmacist_governorate: 'محافظة الصيدلي',
-  pharmacist_general_syndicate_number: 'رقم قيد النقابة (صيدلي)',
-  pharmacist_professional_license_number: 'رقم ترخيص المهنة (صيدلي)',
+  pharmacist_name: 'اسم المدير',
+  pharmacist_address: 'عنوان المدير',
+  pharmacist_phone: 'هاتف المدير',
+  pharmacist_governorate: 'محافظة المدير',
+  pharmacist_general_syndicate_number: 'رقم قيد النقابة',
+  pharmacist_professional_license_number: 'رقم ترخيص مزاولة المهنة',
   pharmacy_name: 'اسم الصيدلية',
   pharmacy_address: 'عنوان الصيدلية',
   service_type: 'نوع الخدمة',
   manager_needed_date: 'التاريخ المطلوب للمدير',
+  available_register_date: 'متاح التسجيل إمتى',
+  registration_status: 'حالة التسجيل',
+  salary_requested: 'الراتب المطلوب',
+  registration_kind: 'نوع التسجيل (دائم/موقت/فتح وغلق)',
   salary: 'المرتب المعروض',
   notes: 'ملاحظات',
   establishment_id: 'رقم المنشأة',
 }
 const MANAGER_PHARMACY_SERVICE_LABELS = { temporary: 'مدير مؤقت', permanent: 'مدير دائم' }
-const MANAGER_REGISTRATION_TYPE_LABELS = { pharmacy: 'صيدليات', owner: 'صاحب', pharmacist: 'صيدلي' }
+const MANAGER_REGISTRATION_TYPE_LABELS = { pharmacy: 'صيدليات', owner: 'صاحب', pharmacist: 'مدير' }
+const MANAGER_REGISTRATION_STATUS_LABELS = {
+  first_time: 'أول مرة يسجل',
+  registered_before: 'سجّل قبل كده',
+}
+const MANAGER_REGISTRATION_KIND_LABELS = {
+  permanent: 'دائم',
+  temporary: 'موقت',
+  open_close: 'فتح / غلق',
+  open: 'فتح',
+  close: 'غلق',
+}
 
 const MODULE_CONFIG = {
   pharmacy_licenses: { title: 'تراخيص الصيدليات والمخازن', path: '/pharmacy-licenses' },
@@ -569,7 +584,7 @@ const Alerts = () => {
                                 <div key={k} className="border-b border-slate-600/20 pb-2 mb-2">
                                   <p className="text-xs text-slate-500 mb-0.5">{formLabels[k] || k}</p>
                                   <p className="text-white text-sm break-words">
-                                    {typeof v === 'boolean' ? (v ? 'نعم' : 'لا') : (selectedItem.sectionKey === 'manager_registration_pharmacy' && k === 'service_type' ? (MANAGER_PHARMACY_SERVICE_LABELS[v] || v) : selectedItem.sectionKey === 'manager_registration_pharmacy' && k === 'registration_type' ? (MANAGER_REGISTRATION_TYPE_LABELS[v] || v) : String(v))}
+                                    {typeof v === 'boolean' ? (v ? 'نعم' : 'لا') : (selectedItem.sectionKey === 'manager_registration_pharmacy' && k === 'service_type' ? (MANAGER_PHARMACY_SERVICE_LABELS[v] || v) : selectedItem.sectionKey === 'manager_registration_pharmacy' && k === 'registration_type' ? (MANAGER_REGISTRATION_TYPE_LABELS[v] || v) : selectedItem.sectionKey === 'manager_registration_pharmacy' && k === 'registration_status' ? (MANAGER_REGISTRATION_STATUS_LABELS[v] || v) : selectedItem.sectionKey === 'manager_registration_pharmacy' && k === 'registration_kind' ? (MANAGER_REGISTRATION_KIND_LABELS[v] || v) : String(v))}
                                   </p>
                                 </div>
                               ))}

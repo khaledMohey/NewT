@@ -1,0 +1,382 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { getEmployeeClosingReport } from '../api/dataApi'
+import DataTable from './DataTable'
+import LoadingSpinner from './LoadingSpinner'
+
+const todayStr = () => new Date().toISOString().slice(0, 10)
+
+const esc = (s) => String(s)
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/"/g, '&quot;')
+
+const MODULE_AR = {
+  pharmacy_licenses: 'تراخيص',
+  pharmacy_license: 'تراخيص',
+  legal_consultation: 'استشارة',
+  marketing_order: 'طلب تسويق',
+  office_service: 'خدمة مكتبية',
+  manager_registration_pharmacy: 'تسجيل مدير',
+  pharmacy_marketing_sale: 'تسويق صيدلية',
+  preliminary_inspection_sale: 'معاينة',
+  licensed_warehouse_marketing: 'مخزن مرخص',
+  place_warehouse_marketing: 'مكان مخزن',
+  clinic_medical_center_marketing: 'عيادة/مركز',
+  certificate: 'شهادة',
+}
+
+const moduleLabel = (k) => MODULE_AR[k] || k || '—'
+
+const branchLabelAr = (b) => {
+  const s = String(b || '').trim()
+  if (!s) return '—'
+  if (s === 'tagamoa') return 'التجمع'
+  if (s === 'giza') return 'الجيزة'
+  return s
+}
+
+const buildPrintCss = (thermal) => {
+  if (thermal) {
+    return `@page { size: 80mm auto; margin: 4mm; }
+      body { font-family: 'Segoe UI', Tahoma, sans-serif; direction: rtl; font-size: 11px; color: #111; }
+      h1 { font-size: 13px; margin: 0 0 6px; }
+      .meta { font-size: 10px; color: #444; margin-bottom: 8px; }
+      table { width: 100%; border-collapse: collapse; font-size: 10px; margin-top: 6px; }
+      th, td { border: 1px solid #999; padding: 3px 4px; text-align: right; }
+      th { background: #eee; }
+      .tot { font-weight: bold; margin-top: 8px; }
+      .sig { margin-top: 16px; padding-top: 10px; border-top: 1px dashed #888; min-height: 36px; }
+      .footer { margin-top: 10px; font-size: 9px; color: #666; }`
+  }
+  return `@page { size: A4; margin: 14mm; }
+    body { font-family: 'Segoe UI', Tahoma, sans-serif; direction: rtl; font-size: 13px; color: #111; }
+    h1 { font-size: 20px; margin: 0 0 8px; }
+    .meta { font-size: 12px; color: #444; margin-bottom: 12px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    th, td { border: 1px solid #ccc; padding: 6px 8px; text-align: right; }
+    th { background: #f0f4f8; }
+    .tot { font-weight: bold; margin-top: 12px; font-size: 14px; }
+    .sig { margin-top: 28px; padding-top: 16px; border-top: 1px dashed #888; min-height: 48px; font-size: 13px; }
+    .footer { margin-top: 16px; font-size: 11px; color: #666; }`
+}
+
+const openPrint = (title, innerBodyHtml, thermal) => {
+  const html = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"/><title>${esc(title)}</title>
+    <style>${buildPrintCss(thermal)}</style></head><body>${innerBodyHtml}</body></html>`
+  const w = window.open('', '_blank', 'noopener,noreferrer,width=820,height=900')
+  if (!w) return false
+  w.document.open()
+  w.document.write(html)
+  w.document.close()
+  w.addEventListener('afterprint', () => { try { w.close() } catch (_) {} })
+  setTimeout(() => { try { if (!w.closed) w.print() } catch (_) {} }, 300)
+  return true
+}
+
+/**
+ * تبويب «تقفيل الموظفين» داخل صفحة الماليات.
+ */
+const EmployeeClosingTab = ({ branchFilter, showToast }) => {
+  const [dateFrom, setDateFrom] = useState(todayStr)
+  const [dateTo, setDateTo] = useState(todayStr)
+  const [selectedUsername, setSelectedUsername] = useState('')
+  const [signatureLine, setSignatureLine] = useState('توقيع الموظف: ________________________________')
+  const [paperDetail, setPaperDetail] = useState('a4')
+  const [paperSummary, setPaperSummary] = useState('a4')
+  const [loading, setLoading] = useState(false)
+  const [report, setReport] = useState(null)
+
+  const load = useCallback(async () => {
+    setLoading(true)
+    try {
+      const r = await getEmployeeClosingReport({
+        dateFrom,
+        dateTo,
+        username: selectedUsername,
+        branchFilter,
+      })
+      setReport(r)
+      if (!r) showToast?.('تعذر تحميل تقرير التقفيل', 'error')
+    } catch (e) {
+      setReport(null)
+      showToast?.(e?.message || 'خطأ في التحميل', 'error')
+    } finally {
+      setLoading(false)
+    }
+  }, [dateFrom, dateTo, selectedUsername, branchFilter, showToast])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  const accountOptions = useMemo(() => report?.account_names || [], [report])
+
+  const selected = report?.selected
+
+  const printEmployeeDetail = () => {
+    if (!selected) {
+      showToast?.('اختر موظفاً من القائمة لطباعة التفاصيل', 'error')
+      return
+    }
+    const thermal = paperDetail === 'thermal'
+    const df = esc(report?.date_from || '')
+    const dt = esc(report?.date_to || '')
+    const un = esc(selected.username || '')
+    const br = esc(branchLabelAr(report?.branch))
+    const payRows = (selected.payments || []).map((p) => `<tr>
+      <td>${esc((p.payment_date || '').toString().slice(0, 10))}</td>
+      <td>${esc(moduleLabel(p.module_key))}</td>
+      <td>${esc((p.request_title || '').slice(0, 80))}</td>
+      <td>${esc(p.customer_name || '')}</td>
+      <td>${Number(p.amount || 0).toFixed(2)}</td>
+      <td>${esc(p.method || '')}</td>
+    </tr>`).join('')
+    const expRows = (selected.expenses || []).map((e) => `<tr>
+      <td>${esc((e.expense_date || '').toString().slice(0, 10))}</td>
+      <td>${esc(moduleLabel(e.module_key))}</td>
+      <td>${esc((e.request_title || '').slice(0, 80))}</td>
+      <td>${esc(e.expense_item || '')}</td>
+      <td>${Number(e.amount || 0).toFixed(2)}</td>
+    </tr>`).join('')
+    const body = `
+      <h1>تقفيل موظف — ${un}</h1>
+      <div class="meta">الفترة: من ${df} إلى ${dt} — الفرع: ${br}</div>
+      <div class="tot">عدد الطلبات التي سجّل عليها سدادات: ${selected.distinct_requests_count || 0}</div>
+      <div class="tot">إجمالي المدفوعات المحصّلة: ${Number(selected.payments_total || 0).toFixed(2)} ج.م</div>
+      <div class="tot">إجمالي مصاريف الخدمة (من بيانات الطلب): ${Number(selected.expenses_total || 0).toFixed(2)} ج.م</div>
+      ${Number(selected.finance_expenses_logged_total || 0) > 0 ? `<div class="tot">مصروفات إضافية مسجّلة من الماليات: ${Number(selected.finance_expenses_logged_total || 0).toFixed(2)} ج.م (لا تُخصم من الصافي هنا)</div>` : ''}
+      <div class="tot">صافي يُسلَّم (تحصيل − مصاريف الخدمة): ${Number(selected.net_handover || 0).toFixed(2)} ج.م</div>
+      <h2 style="font-size:${thermal ? 11 : 15}px;margin:12px 0 4px">سدادات</h2>
+      <table><thead><tr><th>تاريخ</th><th>نوع</th><th>الطلب</th><th>العميل</th><th>مبلغ</th><th>طريقة</th></tr></thead><tbody>${payRows || '<tr><td colspan="6">لا توجد سدادات</td></tr>'}</tbody></table>
+      <h2 style="font-size:${thermal ? 11 : 15}px;margin:12px 0 4px">مصاريف الخدمة (من الطلب)</h2>
+      <table><thead><tr><th>نوع</th><th>الطلب</th><th>العميل</th><th>مصاريف الخدمة</th></tr></thead><tbody>${(selected.service_expense_breakdown || []).map((r) => `<tr>
+        <td>${esc(moduleLabel(r.module_key))}</td>
+        <td>${esc((r.request_title || '').slice(0, 80))}</td>
+        <td>${esc(r.customer_name || '')}</td>
+        <td>${Number(r.service_expenses || 0).toFixed(2)}</td>
+      </tr>`).join('') || '<tr><td colspan="4">لا بيانات</td></tr>'}</tbody></table>
+      <h2 style="font-size:${thermal ? 11 : 15}px;margin:12px 0 4px">مصروفات مسجّلة من الماليات</h2>
+      <table><thead><tr><th>تاريخ</th><th>نوع</th><th>الطلب</th><th>البند</th><th>مبلغ</th></tr></thead><tbody>${expRows || '<tr><td colspan="5">لا توجد</td></tr>'}</tbody></table>
+      <div class="sig">${esc(signatureLine || 'توقيع الموظف')}</div>
+      <div class="footer">تساهيل — وثيقة تقفيل</div>`
+    if (!openPrint(`تقفيل ${selected.username}`, body, thermal)) {
+      showToast?.('السماح بالنوافذ المنبثقة للطباعة', 'error')
+    }
+  }
+
+  const printDaySummary = () => {
+    const thermal = paperSummary === 'thermal'
+    const df = esc(report?.date_from || '')
+    const dt = esc(report?.date_to || '')
+    const br = esc(branchLabelAr(report?.branch))
+    const rows = (report?.by_employee || []).map((r) => `<tr>
+      <td>${esc(r.username)}</td>
+      <td>${r.distinct_requests_count ?? 0}</td>
+      <td>${Number(r.payments_total || 0).toFixed(2)}</td>
+      <td>${Number(r.expenses_total || 0).toFixed(2)}</td>
+      <td>${Number(r.net_handover || 0).toFixed(2)}</td>
+    </tr>`).join('')
+    const t = report?.totals || {}
+    const body = `
+      <h1>صافي اليوم — جميع الحسابات</h1>
+      <div class="meta">من ${df} إلى ${dt} — الفرع: ${br}</div>
+      <p class="tot">إجمالي التحصيلات (كل السدادات): ${Number(t.payments_total || 0).toFixed(2)} ج.م</p>
+      <p class="tot">إجمالي مصاريف الخدمة (من الطلبات التي حصل عليها سداد): ${Number(t.expenses_total || 0).toFixed(2)} ج.م</p>
+      <p class="tot">صافي الربح (تحصيل − مصاريف الخدمة): ${Number(t.net_profit || 0).toFixed(2)} ج.م</p>
+      <table><thead><tr><th>اسم الحساب</th><th>طلبات (بها سداد)</th><th>التحصيل</th><th>مصاريف الخدمة</th><th>صافي التسليم</th></tr></thead><tbody>
+      ${rows || '<tr><td colspan="5">لا بيانات</td></tr>'}
+      </tbody></table>
+      <div class="sig">${esc(signatureLine || '')}</div>
+      <div class="footer">تساهيل — ملخص تقفيل يومي</div>`
+    if (!openPrint('صافي اليوم — تقفيل موظفين', body, thermal)) {
+      showToast?.('السماح بالنوافذ المنبثقة للطباعة', 'error')
+    }
+  }
+
+  return (
+    <div className="space-y-6">
+      <div className="rounded-xl border border-cyan-500/30 bg-slate-900/40 p-4 flex flex-wrap gap-3 items-end">
+        <div>
+          <label className="block text-xs text-slate-400 mb-1">من تاريخ</label>
+          <input
+            type="date"
+            value={dateFrom}
+            onChange={(e) => setDateFrom(e.target.value)}
+            className="border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2 text-sm"
+          />
+        </div>
+        <div>
+          <label className="block text-xs text-slate-400 mb-1">إلى تاريخ</label>
+          <input
+            type="date"
+            value={dateTo}
+            onChange={(e) => setDateTo(e.target.value)}
+            className="border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2 text-sm"
+          />
+        </div>
+        <div className="min-w-[12rem] flex-1 max-w-md">
+          <label className="block text-xs text-slate-400 mb-1">حساب / موظف (للتفاصيل)</label>
+          <select
+            value={selectedUsername}
+            onChange={(e) => setSelectedUsername(e.target.value)}
+            className="w-full border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2 text-sm"
+          >
+            <option value="">— اختر حساباً —</option>
+            {accountOptions.map((n) => (
+              <option key={n} value={n}>{n}</option>
+            ))}
+          </select>
+        </div>
+        <button
+          type="button"
+          onClick={() => { setDateFrom(todayStr()); setDateTo(todayStr()) }}
+          className="px-3 py-2 rounded-lg text-sm bg-slate-700 text-white border border-slate-600"
+        >
+          اليوم
+        </button>
+        <button
+          type="button"
+          onClick={load}
+          disabled={loading}
+          className="px-4 py-2 rounded-lg text-sm bg-cyan-600 hover:bg-cyan-500 text-white disabled:opacity-50"
+        >
+          تحديث
+        </button>
+        {loading && <LoadingSpinner size="sm" />}
+      </div>
+
+      <div className="rounded-xl border border-white/10 bg-slate-800/30 p-4">
+        <label className="block text-xs text-slate-400 mb-1">سطر التوقيع في المطبوعة (يظهر في أسفل الورقة)</label>
+        <input
+          value={signatureLine}
+          onChange={(e) => setSignatureLine(e.target.value)}
+          placeholder="مثال: توقيع الموظف: ________________"
+          className="w-full max-w-2xl border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2 text-sm"
+        />
+      </div>
+
+      <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/20 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+          <h2 className="text-lg font-bold text-emerald-200">صافي اليوم (كل الحسابات)</h2>
+          <div className="flex flex-wrap gap-2 items-center">
+            <label className="text-slate-300 text-sm flex items-center gap-1">
+              <input type="radio" checked={paperSummary === 'a4'} onChange={() => setPaperSummary('a4')} />
+              A4
+            </label>
+            <label className="text-slate-300 text-sm flex items-center gap-1">
+              <input type="radio" checked={paperSummary === 'thermal'} onChange={() => setPaperSummary('thermal')} />
+              حراري
+            </label>
+            <button
+              type="button"
+              onClick={printDaySummary}
+              className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm font-medium"
+            >
+              طباعة صافي اليوم
+            </button>
+          </div>
+        </div>
+        {report?.totals && (
+          <div className="flex flex-wrap gap-4 text-sm text-slate-200 mb-3">
+            <span>إجمالي التحصيلات: <strong className="text-emerald-300">{Number(report.totals.payments_total || 0).toFixed(2)}</strong> ج.م</span>
+            <span>مصاريف الخدمة (من الطلبات): <strong className="text-rose-300">{Number(report.totals.expenses_total || 0).toFixed(2)}</strong> ج.م</span>
+            <span>صافي الربح: <strong className="text-cyan-300">{Number(report.totals.net_profit || 0).toFixed(2)}</strong> ج.م</span>
+          </div>
+        )}
+        <DataTable
+          columns={[
+            { key: 'username', label: 'الحساب', render: (v) => v || '—' },
+            { key: 'distinct_requests_count', label: 'طلبات (سداد)', render: (v) => v ?? 0 },
+            { key: 'payments_total', label: 'التحصيل', render: (v) => Number(v || 0).toFixed(2) },
+            { key: 'expenses_total', label: 'مصاريف الخدمة', render: (v) => Number(v || 0).toFixed(2) },
+            { key: 'net_handover', label: 'صافي التسليم', render: (v) => <span className="font-semibold text-cyan-200">{Number(v || 0).toFixed(2)}</span> },
+          ]}
+          data={report?.by_employee || []}
+          emptyMessage={loading ? 'جاري التحميل...' : 'لا بيانات في هذه الفترة'}
+        />
+      </div>
+
+      <div className="rounded-xl border border-indigo-500/35 bg-slate-900/40 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+          <h2 className="text-lg font-bold text-indigo-200">تفاصيل الموظف المختار</h2>
+          <div className="flex flex-wrap gap-2 items-center">
+            <label className="text-slate-300 text-sm flex items-center gap-1">
+              <input type="radio" checked={paperDetail === 'a4'} onChange={() => setPaperDetail('a4')} />
+              A4
+            </label>
+            <label className="text-slate-300 text-sm flex items-center gap-1">
+              <input type="radio" checked={paperDetail === 'thermal'} onChange={() => setPaperDetail('thermal')} />
+              حراري
+            </label>
+            <button
+              type="button"
+              onClick={printEmployeeDetail}
+              disabled={!selected}
+              className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium disabled:opacity-40"
+            >
+              طباعة تفاصيل الموظف
+            </button>
+          </div>
+        </div>
+        {!selected ? (
+          <p className="text-slate-400 text-sm">اختر حساباً من القائمة أعلاه لعرض السدادات والمصروفات المسجّلة باسمه في الفترة.</p>
+        ) : (
+          <>
+            <div className="flex flex-wrap gap-4 text-sm text-slate-200 mb-4">
+              <span>طلبات (فيها سداد مسجّل): <strong>{selected.distinct_requests_count ?? 0}</strong></span>
+              <span>التحصيل: <strong className="text-emerald-300">{Number(selected.payments_total || 0).toFixed(2)}</strong> ج.م</span>
+              <span>مصاريف الخدمة (من الطلب): <strong className="text-rose-300">{Number(selected.expenses_total || 0).toFixed(2)}</strong> ج.م</span>
+              {Number(selected.finance_expenses_logged_total || 0) > 0 ? (
+                <span className="text-slate-400">مصروفات مالية مسجّلة (منفصلة): <strong>{Number(selected.finance_expenses_logged_total || 0).toFixed(2)}</strong> ج.م</span>
+              ) : null}
+              <span>صافي يُتوقّع تسليمه: <strong className="text-cyan-300">{Number(selected.net_handover || 0).toFixed(2)}</strong> ج.م</span>
+            </div>
+            <h3 className="text-slate-300 font-medium mb-2">سدادات</h3>
+            <DataTable
+              columns={[
+                { key: 'payment_date', label: 'التاريخ', render: (v) => (v || '').toString().slice(0, 10) },
+                { key: 'module_key', label: 'النوع', render: (v) => moduleLabel(v) },
+                { key: 'request_title', label: 'الطلب', render: (v) => v || '—' },
+                { key: 'customer_name', label: 'العميل', render: (v) => v || '—' },
+                { key: 'amount', label: 'المبلغ', render: (v) => Number(v || 0).toFixed(2) },
+                { key: 'method', label: 'طريقة', render: (v) => v || '—' },
+              ]}
+              data={selected.payments || []}
+              emptyMessage="لا سدادات في الفترة"
+            />
+            <h3 className="text-slate-300 font-medium mb-2 mt-6">مصاريف الخدمة (من بيانات الطلب)</h3>
+            <DataTable
+              columns={[
+                { key: 'module_key', label: 'النوع', render: (v) => moduleLabel(v) },
+                { key: 'request_title', label: 'الطلب', render: (v) => v || '—' },
+                { key: 'customer_name', label: 'العميل', render: (v) => v || '—' },
+                { key: 'service_expenses', label: 'مصاريف الخدمة', render: (v) => Number(v || 0).toFixed(2) },
+              ]}
+              data={selected.service_expense_breakdown || []}
+              emptyMessage="لا توجد طلبات بمصاريف خدمة في السدادات لهذا الحساب"
+            />
+            <h3 className="text-slate-300 font-medium mb-2 mt-6">مصروفات مسجّلة من الماليات (إن وُجدت)</h3>
+            <DataTable
+              columns={[
+                { key: 'expense_date', label: 'التاريخ', render: (v) => (v || '').toString().slice(0, 10) },
+                { key: 'module_key', label: 'النوع', render: (v) => moduleLabel(v) },
+                { key: 'request_title', label: 'الطلب', render: (v) => v || '—' },
+                { key: 'expense_item', label: 'البند', render: (v) => v || '—' },
+                { key: 'amount', label: 'المبلغ', render: (v) => Number(v || 0).toFixed(2) },
+              ]}
+              data={selected.expenses || []}
+              emptyMessage="لا مصروفات مالية مسجّلة في الفترة"
+            />
+          </>
+        )}
+      </div>
+
+      <p className="text-slate-500 text-xs">
+        عمود «مصاريف الخدمة» يُجمع من حقل مصاريف الخدمة على سجل الطلب (ترخيص / تسويق / استشارة …) للطلبات التي سجّل عليها الموظف سداداً في الفترة. جدول «مصروفات مسجّلة من الماليات» يعرض السطور الإضافية من شاشة الماليات فقط ولا يُخصم من الصافي في الأعلى.
+      </p>
+    </div>
+  )
+}
+
+export default EmployeeClosingTab

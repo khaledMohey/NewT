@@ -66,7 +66,7 @@ class User(AbstractBaseUser):
 class SystemSetting(models.Model):
     """إعدادات النظام - الحد الأقصى للأجهزة وغيرها"""
     key = models.CharField(max_length=100, unique=True, verbose_name='المفتاح')
-    value = models.CharField(max_length=255, blank=True, verbose_name='القيمة')
+    value = models.TextField(blank=True, verbose_name='القيمة')
 
     class Meta:
         verbose_name = 'إعداد نظام'

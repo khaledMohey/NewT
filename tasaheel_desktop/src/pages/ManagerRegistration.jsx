@@ -35,8 +35,8 @@ const OPTIONS = [
   },
   {
     id: 'pharmacists',
-    title: 'الصيادلة',
-    subtitle: 'تسجيل الصيادلة',
+    title: 'المديرين',
+    subtitle: 'تسجيل المديرين',
     gradient: 'from-amber-500 via-orange-500 to-rose-500',
     icon: (
       <svg className="w-12 h-12" fill="none" stroke="currentColor" viewBox="0 0 24 24">
