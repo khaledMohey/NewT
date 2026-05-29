@@ -56,6 +56,7 @@ export default function ProductManagement() {
   const [expandedStockProduct, setExpandedStockProduct] = useState(null)
   const [lotsByProduct, setLotsByProduct] = useState({})
   const [lotEdit, setLotEdit] = useState(null)
+  const [clearingStock, setClearingStock] = useState(false)
 
   const [saleLines, setSaleLines] = useState([{ product_id: '', qty: '', unit_sale_price: '' }])
   const [salePayment, setSalePayment] = useState('cash')
@@ -251,6 +252,60 @@ export default function ProductManagement() {
     if (pid && expandedStockProduct === pid) await loadLotsForProduct(pid)
   }
 
+  const handleClearStock = async () => {
+    if (clearingStock) return
+    if (!products.length) {
+      showToast('لا توجد منتجات في المخزن', 'error')
+      return
+    }
+    const ok = window.confirm('تأكيد مسح المخزون بالكامل؟ سيتم حذف كل دفعات المخزن للفرع الحالي وتصفير الأرصدة والقيم.')
+    if (!ok) return
+    setClearingStock(true)
+    try {
+      let deletedLots = 0
+      let zeroedLots = 0
+      for (const p of products) {
+        const lots = await getInventoryLots(p.id, branchFilter)
+        const safeLots = Array.isArray(lots) ? lots : []
+        for (const lot of safeLots) {
+          const delRes = await deleteInventoryLot({ id: lot.id })
+          if (delRes?.success) {
+            deletedLots += 1
+            continue
+          }
+          // بعض الدفعات لا يمكن حذفها لو تم البيع منها جزئياً؛ وقتها نصفر المتبقي.
+          const zeroRes = await updateInventoryLot({
+            id: lot.id,
+            qty_remaining: 0,
+            lot_date: (lot.lot_date || '').slice(0, 10),
+            notes: lot.notes || '',
+            branch: branchFilter,
+          })
+          if (!zeroRes?.success) {
+            throw new Error(
+              zeroRes?.error || delRes?.error || `فشل مسح دفعة للمنتج ${p.name}`
+            )
+          }
+          zeroedLots += 1
+        }
+      }
+      await loadProducts()
+      setLotsByProduct({})
+      setExpandedStockProduct(null)
+      if (expandedStockProduct) await loadLotsForProduct(expandedStockProduct)
+      showToast(
+        deletedLots || zeroedLots
+          ? `تم مسح المخزون: حذف ${deletedLots} دفعة وتصفير ${zeroedLots} دفعة`
+          : 'لا توجد دفعات بالمخزن للمسح',
+        'success'
+      )
+    } catch (err) {
+      showToast(err?.message || 'حدث خطأ أثناء مسح المخزون', 'error')
+    } finally {
+      setClearingStock(false)
+    }
+  }
+
   const saleTotals = useMemo(() => {
     let total = 0
     for (const ln of saleLines) {
@@ -423,7 +478,7 @@ export default function ProductManagement() {
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-indigo-950/40 to-slate-900">
       <header className="relative z-10 border-b border-white/10 bg-slate-900/70 backdrop-blur-xl">
         <div className="max-w-6xl mx-auto px-6 py-5 flex flex-wrap items-center gap-4">
-          <button type="button" onClick={() => navigate('/dashboard')} className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300" aria-label="رجوع">
+          <button type="button" data-app-route="/dashboard" onClick={() => navigate('/dashboard')} className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300" aria-label="رجوع">
             <svg className="w-6 h-6" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>
           </button>
           <LogoImg className="h-12 w-auto object-contain shrink-0" alt="" />
@@ -519,7 +574,17 @@ export default function ProductManagement() {
             </div>
 
             <div className="md:col-span-2 rounded-2xl border border-white/10 p-6" style={cardStyle}>
-              <h2 className="text-lg font-bold text-white mb-4">أرصدة المخزن</h2>
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <h2 className="text-lg font-bold text-white">أرصدة المخزن</h2>
+                <button
+                  type="button"
+                  onClick={handleClearStock}
+                  disabled={clearingStock || loading}
+                  className="px-3 py-2 rounded-xl bg-red-600/90 hover:bg-red-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-sm font-medium"
+                >
+                  {clearingStock ? 'جاري مسح المخزون...' : 'مسح المخزون'}
+                </button>
+              </div>
               {loading ? <p className="text-slate-400">جاري التحميل...</p> : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm text-right min-w-[920px]">

@@ -221,6 +221,47 @@ html.light-mode ::-webkit-scrollbar-thumb:hover {
   background: #94a3b8;
 }
 
+/* Light mode only: رفضات الخزنة في صفحة الخدمات المكتبية */
+html.light-mode .office-rejection-heading {
+  color: #9f1239 !important;
+}
+
+html.light-mode .office-rejection-card {
+  background-color: #fff1f2 !important;
+  border-color: #fda4af !important;
+  color: #0f172a !important;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08) !important;
+}
+
+html.light-mode .office-rejection-type {
+  color: #9f1239 !important;
+  font-weight: 700 !important;
+}
+
+html.light-mode .office-rejection-category,
+html.light-mode .office-rejection-notes,
+html.light-mode .office-rejection-date,
+html.light-mode .office-rejection-label {
+  color: #475569 !important;
+}
+
+html.light-mode .office-rejection-reason {
+  background-color: #ffffff !important;
+  border: 1px solid #fecdd3 !important;
+  border-radius: 0.5rem !important;
+  color: #4c0519 !important;
+  padding: 0.5rem 0.75rem !important;
+}
+
+html.light-mode .office-rejection-hide {
+  background-color: #334155 !important;
+  color: #ffffff !important;
+}
+
+html.light-mode .office-rejection-hide:hover {
+  background-color: #475569 !important;
+}
+
 html.light-mode .absolute.inset-0[class*="bg-gradient"][class*="from-slate-900"] {
   background: linear-gradient(135deg, #eef2ff 0%, #dbeafe 50%, #eef2ff 100%) !important;
 }

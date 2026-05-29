@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getEmployeeClosingReport } from '../api/dataApi'
+import { branchLabelShortAr } from '../utils/branchLabels'
 import DataTable from './DataTable'
 import LoadingSpinner from './LoadingSpinner'
 
@@ -31,9 +32,7 @@ const moduleLabel = (k) => MODULE_AR[k] || k || '—'
 const branchLabelAr = (b) => {
   const s = String(b || '').trim()
   if (!s) return '—'
-  if (s === 'tagamoa') return 'التجمع'
-  if (s === 'giza') return 'الجيزة'
-  return s
+  return branchLabelShortAr(s) || s
 }
 
 const buildPrintCss = (thermal) => {
@@ -86,6 +85,7 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
   const [paperSummary, setPaperSummary] = useState('a4')
   const [loading, setLoading] = useState(false)
   const [report, setReport] = useState(null)
+  const detailsSectionRef = useRef(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -113,6 +113,18 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
   const accountOptions = useMemo(() => report?.account_names || [], [report])
 
   const selected = report?.selected
+  const periodCash = Number(report?.totals?.payments_cash_total || 0)
+  const periodBank = Number(report?.totals?.payments_bank_total || 0)
+  const periodTotal = Number(report?.totals?.payments_total || 0)
+
+  const openEmployeeTransactions = (username) => {
+    const u = String(username || '').trim()
+    if (!u) return
+    setSelectedUsername(u)
+    setTimeout(() => {
+      detailsSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 50)
+  }
 
   const printEmployeeDetail = () => {
     if (!selected) {
@@ -144,6 +156,8 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
       <div class="meta">الفترة: من ${df} إلى ${dt} — الفرع: ${br}</div>
       <div class="tot">عدد الطلبات التي سجّل عليها سدادات: ${selected.distinct_requests_count || 0}</div>
       <div class="tot">إجمالي المدفوعات المحصّلة: ${Number(selected.payments_total || 0).toFixed(2)} ج.م</div>
+      <div class="tot">تحصيل كاش الفترة: ${Number(selected.payments_cash_total || 0).toFixed(2)} ج.م</div>
+      <div class="tot">تحصيل بنك / فيزا الفترة: ${Number(selected.payments_bank_total || 0).toFixed(2)} ج.م</div>
       <div class="tot">إجمالي مصاريف الخدمة (من بيانات الطلب): ${Number(selected.expenses_total || 0).toFixed(2)} ج.م</div>
       ${Number(selected.finance_expenses_logged_total || 0) > 0 ? `<div class="tot">مصروفات إضافية مسجّلة من الماليات: ${Number(selected.finance_expenses_logged_total || 0).toFixed(2)} ج.م (لا تُخصم من الصافي هنا)</div>` : ''}
       <div class="tot">صافي يُسلَّم (تحصيل − مصاريف الخدمة): ${Number(selected.net_handover || 0).toFixed(2)} ج.م</div>
@@ -182,6 +196,8 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
       <h1>صافي اليوم — جميع الحسابات</h1>
       <div class="meta">من ${df} إلى ${dt} — الفرع: ${br}</div>
       <p class="tot">إجمالي التحصيلات (كل السدادات): ${Number(t.payments_total || 0).toFixed(2)} ج.م</p>
+      <p class="tot">تحصيل كاش الفترة: ${Number(t.payments_cash_total || 0).toFixed(2)} ج.م</p>
+      <p class="tot">تحصيل بنك / فيزا الفترة: ${Number(t.payments_bank_total || 0).toFixed(2)} ج.م</p>
       <p class="tot">إجمالي مصاريف الخدمة (من الطلبات التي حصل عليها سداد): ${Number(t.expenses_total || 0).toFixed(2)} ج.م</p>
       <p class="tot">صافي الربح (تحصيل − مصاريف الخدمة): ${Number(t.net_profit || 0).toFixed(2)} ج.م</p>
       <table><thead><tr><th>اسم الحساب</th><th>طلبات (بها سداد)</th><th>التحصيل</th><th>مصاريف الخدمة</th><th>صافي التسليم</th></tr></thead><tbody>
@@ -256,6 +272,8 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
         />
       </div>
 
+      <PeriodPaymentCards cash={periodCash} bank={periodBank} total={periodTotal} titlePrefix="تحصيل الفترة" />
+
       <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/20 p-4">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
           <h2 className="text-lg font-bold text-emerald-200">صافي اليوم (كل الحسابات)</h2>
@@ -289,15 +307,30 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
             { key: 'username', label: 'الحساب', render: (v) => v || '—' },
             { key: 'distinct_requests_count', label: 'طلبات (سداد)', render: (v) => v ?? 0 },
             { key: 'payments_total', label: 'التحصيل', render: (v) => Number(v || 0).toFixed(2) },
+            { key: 'payments_cash_total', label: 'كاش الفترة', render: (v) => Number(v || 0).toFixed(2) },
+            { key: 'payments_bank_total', label: 'بنك / فيزا الفترة', render: (v) => Number(v || 0).toFixed(2) },
             { key: 'expenses_total', label: 'مصاريف الخدمة', render: (v) => Number(v || 0).toFixed(2) },
             { key: 'net_handover', label: 'صافي التسليم', render: (v) => <span className="font-semibold text-cyan-200">{Number(v || 0).toFixed(2)}</span> },
+            {
+              key: 'tx_actions',
+              label: 'تفاصيل المعاملات',
+              render: (_, row) => (
+                <button
+                  type="button"
+                  onClick={() => openEmployeeTransactions(row?.username)}
+                  className="px-2 py-1 rounded-md bg-indigo-600/90 hover:bg-indigo-500 text-white text-xs"
+                >
+                  عرض
+                </button>
+              ),
+            },
           ]}
           data={report?.by_employee || []}
           emptyMessage={loading ? 'جاري التحميل...' : 'لا بيانات في هذه الفترة'}
         />
       </div>
 
-      <div className="rounded-xl border border-indigo-500/35 bg-slate-900/40 p-4">
+      <div ref={detailsSectionRef} className="rounded-xl border border-indigo-500/35 bg-slate-900/40 p-4">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
           <h2 className="text-lg font-bold text-indigo-200">تفاصيل الموظف المختار</h2>
           <div className="flex flex-wrap gap-2 items-center">
@@ -332,6 +365,13 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
               ) : null}
               <span>صافي يُتوقّع تسليمه: <strong className="text-cyan-300">{Number(selected.net_handover || 0).toFixed(2)}</strong> ج.م</span>
             </div>
+            <PeriodPaymentCards
+              cash={Number(selected.payments_cash_total || 0)}
+              bank={Number(selected.payments_bank_total || 0)}
+              total={Number(selected.payments_total || 0)}
+              titlePrefix="تحصيل الموظف في الفترة"
+              compact
+            />
             <h3 className="text-slate-300 font-medium mb-2">سدادات</h3>
             <DataTable
               columns={[
@@ -375,6 +415,25 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
       <p className="text-slate-500 text-xs">
         عمود «مصاريف الخدمة» يُجمع من حقل مصاريف الخدمة على سجل الطلب (ترخيص / تسويق / استشارة …) للطلبات التي سجّل عليها الموظف سداداً في الفترة. جدول «مصروفات مسجّلة من الماليات» يعرض السطور الإضافية من شاشة الماليات فقط ولا يُخصم من الصافي في الأعلى.
       </p>
+    </div>
+  )
+}
+
+function PeriodPaymentCards({ cash, bank, total, titlePrefix, compact = false }) {
+  return (
+    <div className={`grid grid-cols-1 md:grid-cols-3 gap-3 ${compact ? 'mb-4' : ''}`}>
+      <div className="rounded-xl border border-emerald-500/40 bg-emerald-100/90 p-4">
+        <p className="text-xs font-semibold text-emerald-800">{titlePrefix} كاش</p>
+        <p className="text-2xl font-bold text-emerald-900">{Number(cash || 0).toFixed(2)}</p>
+      </div>
+      <div className="rounded-xl border border-sky-500/40 bg-sky-100/90 p-4">
+        <p className="text-xs font-semibold text-sky-800">{titlePrefix} بنك / فيزا</p>
+        <p className="text-2xl font-bold text-sky-900">{Number(bank || 0).toFixed(2)}</p>
+      </div>
+      <div className="rounded-xl border border-violet-500/40 bg-violet-100/90 p-4">
+        <p className="text-xs font-semibold text-violet-800">{titlePrefix} الإجمالي</p>
+        <p className="text-2xl font-bold text-violet-900">{Number(total || 0).toFixed(2)}</p>
+      </div>
     </div>
   )
 }

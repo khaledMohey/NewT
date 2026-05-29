@@ -1,4 +1,4 @@
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import LogoImg from '../components/LogoImg'
 import AutoCompleteInput from '../components/AutoCompleteInput'
@@ -6,12 +6,16 @@ import BranchFilter from '../components/BranchFilter'
 import {
   getCustomers,
   getEstablishments,
+  getManagerRegistrationPharmacies,
   createManagerRegistrationPharmacy,
   updateManagerRegistrationPharmacy,
   syncFinanceRequestRecord,
 } from '../api/dataApi'
 import { useToast } from '../contexts/ToastContext'
-import ManagerRegistrationRequestsList, { notifyManagerRegistrationChanged } from '../components/ManagerRegistrationRequestsList'
+import ManagerRegistrationRequestsList, {
+  notifyManagerRegistrationChanged,
+  MANAGER_REGISTRATION_CHANGED_EVENT,
+} from '../components/ManagerRegistrationRequestsList'
 
 const SERVICE_TYPES = [
   { value: 'temporary', label: 'مدير مؤقت' },
@@ -39,7 +43,32 @@ const initialForm = {
   salary: '',
   notes: '',
   establishment_id: '',
+  /** طلب «مدير» من صفحة المديرين بدون بيانات صيدلية بعد — يربط تسجيل الصيدلية به */
+  source_pharmacist_request_id: '',
 }
+
+function parseRegistryFormData(raw) {
+  try {
+    return typeof raw === 'string' ? JSON.parse(raw || '{}') : raw || {}
+  } catch {
+    return {}
+  }
+}
+
+function isPharmacyRegistrationRowData(fd) {
+  const rt = (fd.registration_type || '').trim()
+  if (rt === 'pharmacy') return true
+  if (rt === 'owner' || rt === 'pharmacist') return false
+  if (fd.pharmacy_name && (fd.service_type === 'temporary' || fd.service_type === 'permanent')) return true
+  return false
+}
+
+function isPharmacistRegistrationRowData(fd) {
+  return (fd.registration_type || '').trim() === 'pharmacist'
+}
+
+const REG_KIND_LABEL = { permanent: 'دائم', temporary: 'موقت', open_close: 'فتح / غلق' }
+const REG_STATUS_LABEL = { first_time: 'أول مرة يسجل', registered_before: 'سجّل قبل كده' }
 
 function toDateInputValue(s) {
   if (s == null || s === '') return ''
@@ -63,6 +92,71 @@ export default function ManagerRegistrationPharmacyForm() {
   const [submitting, setSubmitting] = useState(false)
   const [errors, setErrors] = useState({})
   const [selectedListRequestId, setSelectedListRequestId] = useState(null)
+  const [registryRows, setRegistryRows] = useState([])
+  const [registryLoading, setRegistryLoading] = useState(true)
+  const [managerPreview, setManagerPreview] = useState(null)
+
+  const reloadRegistry = useCallback(async () => {
+    setRegistryLoading(true)
+    try {
+      const data = await getManagerRegistrationPharmacies(branchFilter)
+      setRegistryRows(Array.isArray(data) ? data : [])
+    } catch {
+      setRegistryRows([])
+    } finally {
+      setRegistryLoading(false)
+    }
+  }, [branchFilter])
+
+  useEffect(() => {
+    reloadRegistry()
+  }, [reloadRegistry])
+
+  useEffect(() => {
+    const on = () => reloadRegistry()
+    window.addEventListener(MANAGER_REGISTRATION_CHANGED_EVENT, on)
+    return () => window.removeEventListener(MANAGER_REGISTRATION_CHANGED_EVENT, on)
+  }, [reloadRegistry])
+
+  const pharmacistIdsLinkedToPharmacy = useMemo(() => {
+    const set = new Set()
+    for (const row of registryRows) {
+      const fd = parseRegistryFormData(row.form_data)
+      if (!isPharmacyRegistrationRowData(fd)) continue
+      const sid = (fd.source_pharmacist_request_id || '').trim()
+      if (sid) set.add(sid)
+    }
+    return set
+  }, [registryRows])
+
+  const availableManagersForPharmacy = useMemo(() => {
+    const gov = (form.owner_governorate || '').trim()
+    return registryRows
+      .map((rec) => ({ rec, fd: parseRegistryFormData(rec.form_data) }))
+      .filter(({ fd }) => isPharmacistRegistrationRowData(fd))
+      .filter(({ fd }) => !(fd.pharmacy_name || '').trim())
+      .filter(({ rec }) => !pharmacistIdsLinkedToPharmacy.has(rec.id))
+      .filter(({ fd }) => !gov || (fd.pharmacist_governorate || '').trim() === gov)
+  }, [registryRows, pharmacistIdsLinkedToPharmacy, form.owner_governorate])
+
+  const handleSelectManagerFromTable = useCallback((rec, mfd) => {
+    /* الإبقاء على selectedListRequestId عند التعديل: اختيار مدير من الجدول يكمّل نفس طلب الصيدلية المفتوح للتعديل. */
+    const dateVal = toDateInputValue(rec?.manager_needed_date ?? mfd.available_register_date ?? mfd.manager_needed_date)
+    setForm((prev) => ({
+      ...prev,
+      source_pharmacist_request_id: rec.id,
+      manager_needed_date: dateVal || prev.manager_needed_date,
+      service_type:
+        (mfd.registration_kind === 'temporary' || mfd.registration_kind === 'permanent'
+          ? mfd.registration_kind
+          : prev.service_type) || prev.service_type,
+      salary:
+        mfd.salary_requested != null && mfd.salary_requested !== ''
+          ? String(mfd.salary_requested)
+          : prev.salary,
+    }))
+    setErrors({})
+  }, [])
 
   const applyRowToForm = useCallback((rec, fd) => {
     setSelectedListRequestId(rec?.id || null)
@@ -80,6 +174,7 @@ export default function ManagerRegistrationPharmacyForm() {
       salary: fd.salary != null && fd.salary !== '' ? String(fd.salary) : '',
       notes: (fd.notes || '').trim(),
       establishment_id: (fd.establishment_id || '').trim(),
+      source_pharmacist_request_id: (fd.source_pharmacist_request_id || '').trim(),
     })
     setEstablishmentSearchOwner('')
     setErrors({})
@@ -114,6 +209,7 @@ export default function ManagerRegistrationPharmacyForm() {
     setForm(initialForm)
     setSelectedListRequestId(null)
     setEstablishmentSearchOwner('')
+    setManagerPreview(null)
     setErrors({})
   }
 
@@ -136,6 +232,7 @@ export default function ManagerRegistrationPharmacyForm() {
       salary: String(form.salary).trim(),
       notes: form.notes.trim(),
       establishment_id: form.establishment_id || undefined,
+      source_pharmacist_request_id: (form.source_pharmacist_request_id || '').trim() || undefined,
     }
     const body = {
       form_data: formDataPayload,
@@ -201,10 +298,11 @@ export default function ManagerRegistrationPharmacyForm() {
       </div>
 
       <header className="relative z-10 border-b border-white/10 bg-slate-900/70 backdrop-blur-xl">
-        <div className="max-w-3xl mx-auto px-6 py-5">
+        <div className="max-w-6xl mx-auto px-6 py-5">
           <div className="flex items-center gap-4">
             <button
               type="button"
+              data-app-route="/manager-registration"
               onClick={() => navigate('/manager-registration')}
               className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white transition-colors"
               aria-label="رجوع"
@@ -230,9 +328,108 @@ export default function ManagerRegistrationPharmacyForm() {
         </div>
       </header>
 
-      <main className="relative z-10 max-w-3xl mx-auto px-6 py-8">
+      <main className="relative z-10 max-w-6xl mx-auto px-6 py-8 space-y-8">
+        <section dir="rtl" className="rounded-2xl border border-cyan-500/25 p-5 md:p-6" style={cardStyle}>
+          <h2 className="text-lg font-bold text-white">المديرون المتاحون (بلا بيانات صيدلية في طلبهم)</h2>
+          <p className="text-sm text-slate-400 mt-1">
+            طلبات من صفحة «تسجيل مدير — الصيادلة» لم يُسجَّل لها اسم صيدلية بعد. اختر محافظة الصاحب لتصفية الجدول
+            حسب محافظة المدير. عند حفظ طلب صيدلية مرتبط بأحد هؤلاء يختفي اسمه من القائمة. اضغط على الاسم لعرض
+            التفاصيل.
+          </p>
+          <div className="mt-3 flex flex-wrap items-center gap-3">
+            <span className="text-sm font-medium text-slate-300 shrink-0">تصفية بمحافظة المدير (حسب محافظة الصاحب):</span>
+            <select
+              value={form.owner_governorate}
+              onChange={(e) => setField('owner_governorate', e.target.value)}
+              className="max-w-xs rounded-xl bg-slate-700/50 border border-slate-600/50 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none"
+            >
+              <option value="">الكل</option>
+              {GOVERNORATE_OPTIONS.map((gov) => (
+                <option key={gov} value={gov}>
+                  {gov}
+                </option>
+              ))}
+            </select>
+          </div>
+          {registryLoading && availableManagersForPharmacy.length === 0 ? (
+            <p className="text-sm text-slate-500 mt-4">جاري التحميل...</p>
+          ) : availableManagersForPharmacy.length === 0 ? (
+            <p className="text-sm text-slate-500 mt-4">
+              {form.owner_governorate
+                ? 'لا يوجد مديرون مطابقون لهذه المحافظة أو تم ربطهم بطلبات صيدليات.'
+                : 'لا يوجد مديرون متاحون حالياً — أو اختر محافظة الصاحب أعلاه لتصفية القائمة.'}
+            </p>
+          ) : (
+            <div className="mt-4 overflow-x-auto rounded-xl border border-white/10">
+              <table className="w-full text-sm text-right min-w-[880px]">
+                <thead>
+                  <tr className="border-b border-white/10 text-slate-400">
+                    <th className="py-2.5 px-2 font-medium">المدير</th>
+                    <th className="py-2.5 px-2 font-medium">الهاتف</th>
+                    <th className="py-2.5 px-2 font-medium">المحافظة</th>
+                    <th className="py-2.5 px-2 font-medium">متاح التسجيل</th>
+                    <th className="py-2.5 px-2 font-medium">الراتب المطلوب</th>
+                    <th className="py-2.5 px-2 font-medium">نوع التسجيل</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {availableManagersForPharmacy.map(({ rec, fd }) => {
+                    const sel = (form.source_pharmacist_request_id || '').trim() === rec.id
+                    return (
+                      <tr
+                        key={rec.id}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => handleSelectManagerFromTable(rec, fd)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            handleSelectManagerFromTable(rec, fd)
+                          }
+                        }}
+                        className={`border-b border-white/5 cursor-pointer transition-colors last:border-0 ${
+                          sel ? 'bg-cyan-500/15' : 'hover:bg-white/5'
+                        }`}
+                      >
+                        <td className="py-2.5 px-2">
+                          <button
+                            type="button"
+                            className="text-cyan-200 hover:text-cyan-100 underline text-right font-medium"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              setManagerPreview({ rec, fd })
+                            }}
+                          >
+                            {(fd.pharmacist_name || '').trim() || '—'}
+                          </button>
+                        </td>
+                        <td className="py-2.5 px-2 text-slate-300">{(fd.pharmacist_phone || '').trim() || '—'}</td>
+                        <td className="py-2.5 px-2 text-slate-400">{(fd.pharmacist_governorate || '').trim() || '—'}</td>
+                        <td className="py-2.5 px-2 text-slate-400 whitespace-nowrap">
+                          {toDateInputValue(fd.available_register_date ?? rec.manager_needed_date) || '—'}
+                        </td>
+                        <td className="py-2.5 px-2 text-slate-300">
+                          {fd.salary_requested != null && fd.salary_requested !== '' ? String(fd.salary_requested) : '—'}
+                        </td>
+                        <td className="py-2.5 px-2 text-slate-400">
+                          {REG_KIND_LABEL[fd.registration_kind] || (fd.registration_kind || '—')}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+
         <form onSubmit={handleSubmit} className="rounded-2xl border border-white/10 p-6 md:p-8" style={cardStyle}>
           <div className="space-y-5">
+            {(form.source_pharmacist_request_id || '').trim() ? (
+              <p className="text-sm text-cyan-200/90 bg-cyan-500/10 border border-cyan-500/25 rounded-xl px-3 py-2">
+                مرتبط بطلب مدير من الجدول أعلاه — سيُحفظ الربط مع تسجيل الصيدلية.
+              </p>
+            ) : null}
             <div>
               <label className={labelClass}>اسم الصاحب <span className="text-red-400">*</span></label>
               <AutoCompleteInput
@@ -301,6 +498,7 @@ export default function ManagerRegistrationPharmacyForm() {
                   <option key={gov} value={gov}>{gov}</option>
                 ))}
               </select>
+              <p className="text-slate-500 text-xs mt-1">يُستخدم أيضاً لتصفية جدول «المديرون المتاحون» أعلاه.</p>
             </div>
             <div>
               <label className={labelClass}>رقم قيد النقابة العامة</label>
@@ -422,6 +620,7 @@ export default function ManagerRegistrationPharmacyForm() {
             </button>
             <button
               type="button"
+              data-app-route="/manager-registration"
               onClick={() => navigate('/manager-registration')}
               className="px-6 py-2.5 rounded-xl bg-slate-600/50 hover:bg-slate-500/50 text-white font-medium transition-colors"
             >
@@ -429,6 +628,81 @@ export default function ManagerRegistrationPharmacyForm() {
             </button>
           </div>
         </form>
+
+        {managerPreview ? (
+          <div
+            className="fixed inset-0 z-[80] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="mgr-preview-title"
+            onClick={() => setManagerPreview(null)}
+          >
+            <div
+              className="max-w-md w-full rounded-2xl border border-white/15 p-5 text-right shadow-2xl"
+              style={cardStyle}
+              onClick={(e) => e.stopPropagation()}
+              dir="rtl"
+            >
+              <h3 id="mgr-preview-title" className="text-lg font-bold text-white">
+                بيانات المدير
+              </h3>
+              <p className="text-slate-400 text-sm mt-1">{(managerPreview.fd.pharmacist_name || '').trim() || '—'}</p>
+              <dl className="mt-4 space-y-2 text-sm text-slate-300">
+                <div className="flex justify-between gap-2 border-b border-white/10 pb-2">
+                  <dt className="text-slate-500">الهاتف</dt>
+                  <dd>{(managerPreview.fd.pharmacist_phone || '').trim() || '—'}</dd>
+                </div>
+                <div className="flex justify-between gap-2 border-b border-white/10 pb-2">
+                  <dt className="text-slate-500">المحافظة</dt>
+                  <dd>{(managerPreview.fd.pharmacist_governorate || '').trim() || '—'}</dd>
+                </div>
+                <div className="flex justify-between gap-2 border-b border-white/10 pb-2">
+                  <dt className="text-slate-500">العنوان</dt>
+                  <dd className="text-left max-w-[55%]">{(managerPreview.fd.pharmacist_address || '').trim() || '—'}</dd>
+                </div>
+                <div className="flex justify-between gap-2 border-b border-white/10 pb-2">
+                  <dt className="text-slate-500">قيد النقابة</dt>
+                  <dd>{(managerPreview.fd.pharmacist_general_syndicate_number || '').trim() || '—'}</dd>
+                </div>
+                <div className="flex justify-between gap-2 border-b border-white/10 pb-2">
+                  <dt className="text-slate-500">ترخيص المزاولة</dt>
+                  <dd>{(managerPreview.fd.pharmacist_professional_license_number || '').trim() || '—'}</dd>
+                </div>
+                <div className="flex justify-between gap-2 border-b border-white/10 pb-2">
+                  <dt className="text-slate-500">حالة التسجيل</dt>
+                  <dd>{REG_STATUS_LABEL[managerPreview.fd.registration_status] || managerPreview.fd.registration_status || '—'}</dd>
+                </div>
+                <div className="flex justify-between gap-2 border-b border-white/10 pb-2">
+                  <dt className="text-slate-500">نوع التسجيل</dt>
+                  <dd>{REG_KIND_LABEL[managerPreview.fd.registration_kind] || managerPreview.fd.registration_kind || '—'}</dd>
+                </div>
+                <div className="flex justify-between gap-2 border-b border-white/10 pb-2">
+                  <dt className="text-slate-500">الراتب المطلوب</dt>
+                  <dd>
+                    {managerPreview.fd.salary_requested != null && managerPreview.fd.salary_requested !== ''
+                      ? String(managerPreview.fd.salary_requested)
+                      : '—'}
+                  </dd>
+                </div>
+                <div className="flex justify-between gap-2">
+                  <dt className="text-slate-500">متاح التسجيل</dt>
+                  <dd>
+                    {toDateInputValue(
+                      managerPreview.fd.available_register_date ?? managerPreview.rec.manager_needed_date
+                    ) || '—'}
+                  </dd>
+                </div>
+              </dl>
+              <button
+                type="button"
+                onClick={() => setManagerPreview(null)}
+                className="mt-5 w-full py-2.5 rounded-xl bg-slate-600/70 hover:bg-slate-500/60 text-white font-medium"
+              >
+                إغلاق
+              </button>
+            </div>
+          </div>
+        ) : null}
 
         <ManagerRegistrationRequestsList
           branchFilter={branchFilter}

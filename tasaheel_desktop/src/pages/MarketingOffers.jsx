@@ -5,11 +5,11 @@ import MonthlyTargetProgress from '../components/MonthlyTargetProgress'
 
 
 const OFFER_BUTTONS = [
-  { id: 1, title: 'نموذج تسويق صيدلية', sub: 'للإيجار وللبيع أو بيع رخصة', keywords: 'صيدلية إيجار بيع رخصة' },
-  { id: 2, title: 'نموذج تسويق بيع معاينة أولي', sub: 'نموذج بيع معاينة أولية', keywords: 'معاينة أولي بيع' },
-  { id: 3, title: 'نموذج تسويق مخزن مرخص', sub: 'للبيع أو للإيجار', keywords: 'مخزن مرخص بيع إيجار' },
-  { id: 4, title: 'نموذج تسويق مكان يصلح مخزن', sub: 'للإيجار أو للبيع', keywords: 'مكان مخزن إيجار بيع' },
-  { id: 5, title: 'نموذج تسويق عيادة / مركز طبي', sub: 'عروض العيادات والمراكز الطبية', keywords: 'عيادة مركز طبي تسويق' },
+  { id: 1, title: 'نموذج تسويق صيدلية', sub: 'للإيجار وللبيع أو بيع رخصة', keywords: 'صيدلية إيجار بيع رخصة', path: '/marketing-offers/pharmacy-sale' },
+  { id: 2, title: 'نموذج تسويق بيع معاينة أولي', sub: 'نموذج بيع معاينة أولية', keywords: 'معاينة أولي بيع', path: '/marketing-offers/preliminary-inspection' },
+  { id: 3, title: 'نموذج تسويق مخزن مرخص', sub: 'للبيع أو للإيجار', keywords: 'مخزن مرخص بيع إيجار', path: '/marketing-offers/licensed-warehouse' },
+  { id: 4, title: 'نموذج تسويق مكان يصلح مخزن', sub: 'للإيجار أو للبيع', keywords: 'مكان مخزن إيجار بيع', path: '/marketing-offers/place-warehouse' },
+  { id: 5, title: 'نموذج تسويق عيادة / مركز طبي', sub: 'عروض العيادات والمراكز الطبية', keywords: 'عيادة مركز طبي تسويق', path: '/marketing-offers/clinic-medical-center' },
 ]
 
 const MarketingOffers = () => {
@@ -80,6 +80,8 @@ const MarketingOffers = () => {
         {/* متابعة الطلبات */}
         <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-4 mb-6">
           <button
+            type="button"
+            data-app-route="/marketing-offers/follow-up"
             onClick={() => navigate('/marketing-offers/follow-up')}
             className="tasaheel-card w-full text-right p-4 rounded-xl bg-slate-700/30 hover:bg-slate-700/50 hover:border-cyan-500/30 border border-transparent transition-all duration-200 flex items-center justify-between"
           >
@@ -101,6 +103,8 @@ const MarketingOffers = () => {
               buttons.map((btn) => (
                 <button
                   key={btn.id}
+                  type="button"
+                  data-app-route={btn.path}
                   onClick={getOnClick(btn)}
                   className="tasaheel-card w-full text-right p-4 rounded-xl bg-slate-700/30 hover:bg-slate-700/50 hover:border-cyan-500/30 border border-transparent transition-all duration-200"
                 >

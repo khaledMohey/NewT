@@ -16,14 +16,34 @@ const AutoCompleteInput = ({
   required = false,
   /** { phone, nationalId, branch } | true — يعرض سجل خدمات سابقة للعميل (فهرس المالية) */
   customerServiceHistory = null,
+  /**
+   * null (افتراضي): إن وُجد customerServiceHistory يُعرض السجل فقط بعد اختيار صف من القائمة المنسدلة لهذا الحقل.
+   * true: نفس السلوك حتى من دون تمرير تاريخ في الـ props سوى الفرع.
+   * false: السلوك القديم (بحث حسب النص في الحقل + تليفون/قومي من الـ props).
+   */
+  requireListPickForServiceHistory = null,
 }) => {
   const [suggestions, setSuggestions] = useState([])
   const [showDropdown, setShowDropdown] = useState(false)
   const [searching, setSearching] = useState(false)
+  /** لقطة من آخر صف اختير من القائمة المنسدلة عند strictListPickForHistory */
+  const [historySnapshot, setHistorySnapshot] = useState(null)
   const wrapperRef = useRef(null)
   const debounceRef = useRef(null)
   const onSearchRef = useRef(onSearch)
   onSearchRef.current = onSearch
+
+  const hasHistoryProp = Boolean(customerServiceHistory)
+  const strictListPickForHistory =
+    requireListPickForServiceHistory === false
+      ? false
+      : requireListPickForServiceHistory === true ||
+        (requireListPickForServiceHistory == null && hasHistoryProp)
+
+  const historyBranch =
+    typeof customerServiceHistory === 'object' && customerServiceHistory !== null
+      ? customerServiceHistory.branch ?? null
+      : null
 
   useEffect(() => {
     const handleClickOutside = (e) => {
@@ -57,6 +77,7 @@ const AutoCompleteInput = ({
 
   const handleInputChange = (e) => {
     const val = e.target.value
+    if (strictListPickForHistory) setHistorySnapshot(null)
     onChange(val)
     if (debounceRef.current) clearTimeout(debounceRef.current)
     debounceRef.current = setTimeout(() => doSearch(val), 400)
@@ -66,18 +87,32 @@ const AutoCompleteInput = ({
     const displayVal = item?.[displayField] ?? ''
     onChange(displayVal)
     onSelect?.(item)
+    if (strictListPickForHistory) {
+      setHistorySnapshot({
+        clientName: String(item?.[displayField] ?? '').trim(),
+        phone: String(item?.phone ?? '').trim(),
+        nationalId: String(item?.national_id ?? item?.nationalId ?? '').trim(),
+        branch: historyBranch,
+      })
+    }
     setShowDropdown(false)
     setSuggestions([])
   }
 
   return (
     <div ref={wrapperRef} className="relative">
-      {label && <label className="block text-sm font-medium text-slate-400 mb-1">{label}{required && <span className="text-red-500 text-xs mr-0.5">*</span>}</label>}
+      {label && (
+        <label className="block text-sm font-medium text-slate-400 mb-1">
+          {label}
+          {required && <span className="inline-block text-red-500 text-base font-bold leading-none mr-1 align-middle">*</span>}
+        </label>
+      )}
       <input
         name={name}
         type={type}
         value={value}
         onChange={handleInputChange}
+        onBlur={() => { setShowDropdown(false) }}
         onFocus={() => { if (suggestions.length > 0) setShowDropdown(true) }}
         placeholder={placeholder}
         className={className || 'w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white'}
@@ -108,14 +143,21 @@ const AutoCompleteInput = ({
           ))}
         </div>
       )}
-      {customerServiceHistory && (
+      {strictListPickForHistory && historySnapshot ? (
+        <CustomerServiceHistoryHint
+          clientName={historySnapshot.clientName}
+          phone={historySnapshot.phone}
+          nationalId={historySnapshot.nationalId}
+          branch={historySnapshot.branch}
+        />
+      ) : !strictListPickForHistory && customerServiceHistory ? (
         <CustomerServiceHistoryHint
           clientName={value}
           phone={typeof customerServiceHistory === 'object' && customerServiceHistory !== null ? (customerServiceHistory.phone ?? '') : ''}
           nationalId={typeof customerServiceHistory === 'object' && customerServiceHistory !== null ? (customerServiceHistory.nationalId ?? '') : ''}
           branch={typeof customerServiceHistory === 'object' && customerServiceHistory !== null ? (customerServiceHistory.branch ?? null) : null}
         />
-      )}
+      ) : null}
     </div>
   )
 }

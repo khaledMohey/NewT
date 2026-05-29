@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import LogoImg from '../components/LogoImg'
 import BranchFilter from '../components/BranchFilter'
 import { getAlertsDue, dismissAlert } from '../api/dataApi'
+import { isDataBranchSlug } from '../utils/branchLabels'
 
 const formatDate = (s) => {
   if (!s) return ''
@@ -35,7 +36,7 @@ export default function ManagerRegistrationAlertsPage() {
     try {
       const res = await getAlertsDue({ days: 366, branch: branchFilter || '' })
       let list = res?.manager_registration_pharmacy || []
-      if (branchFilter && (branchFilter === 'tagamoa' || branchFilter === 'giza')) {
+      if (branchFilter && isDataBranchSlug(branchFilter)) {
         list = list.filter((r) => !r.branch || r.branch === branchFilter)
       }
       setItems(list)
@@ -83,6 +84,7 @@ export default function ManagerRegistrationAlertsPage() {
           <div className="flex items-center gap-4">
             <button
               type="button"
+              data-app-route="/manager-registration"
               onClick={() => navigate('/manager-registration')}
               className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white transition-colors"
               aria-label="رجوع"

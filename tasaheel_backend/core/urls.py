@@ -1,6 +1,7 @@
 from django.urls import path
 from . import views
 from . import inventory_views
+from . import admin_data_reset
 
 urlpatterns = [
     # Customers
@@ -145,4 +146,5 @@ urlpatterns = [
     path('inventory/full-pull/', inventory_views.inventory_full_pull),
     # Admin - Dangerous maintenance actions
     path('admin/requests/clear-all/', views.admin_clear_all_requests),
+    path('admin/data-reset/', admin_data_reset.admin_data_reset_view),
 ]

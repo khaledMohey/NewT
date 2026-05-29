@@ -145,6 +145,13 @@ export const AuthProvider = ({ children }) => {
     setPermissions([])
   }
 
+  const updateCachedUser = (nextUser) => {
+    if (!nextUser) return
+    setUser(nextUser)
+    window.__currentUser = nextUser
+    localStorage.setItem('user', JSON.stringify(nextUser))
+  }
+
   const hasPermission = (permissionCode) => {
     if (user?.role === 'Admin') return true
     return permissions.includes(permissionCode)
@@ -155,6 +162,7 @@ export const AuthProvider = ({ children }) => {
     permissions,
     login,
     logout,
+    updateCachedUser,
     hasPermission,
     loading,
   }

@@ -63,6 +63,7 @@ def _text_contains_unicode(haystack, needle):
 # أقصى عدد صفوف نفحصها في الذاكرة عند البحث مع SQLite (أداء مقابل اكتمال النتائج)
 _SQLITE_TEXT_SEARCH_SCAN = 15000
 
+from .branch_constants import VALID_DATA_BRANCH_SLUGS
 from .models import Customer, CustomerPayment, Establishment, EstablishmentType, PharmacyLicense, PharmacyLicenseType, OfficeServiceType, PharmacyMarketingSale, PreliminaryInspectionSale, LicensedWarehouseMarketing, PlaceWarehouseMarketing, ClinicMedicalCenterMarketing, PharmacistRegistration, EngineeringDrawingRequest, FacilitySearchRequest, MarketingOrder, Certificate, LegalConsultation, ManagerRegistrationPharmacy, EmployeeAccountsProfile, EmployeeAttendanceLog, EmployeeCompensation, EmployeeHoliday, EmployeePayrollCycle, EmployeePayrollLine, TreasuryTransaction, PendingTreasuryRequest, TreasuryRejectionLog, FinanceRequestIndex, FinancePaymentTransaction, FinanceExpenseTransaction
 
 
@@ -104,7 +105,7 @@ def customer_list(request):
     limit = min(max(int(limitParam or 150), 1), 100000)
     offset = max(0, int(request.query_params.get('offset', 0) or 0))
     qs = Customer.objects.all().order_by('-created_at')
-    if branch and branch in ('tagamoa', 'giza'):
+    if branch and branch in VALID_DATA_BRANCH_SLUGS:
         qs = qs.filter(branch=branch)
     if search and connection.vendor == 'sqlite':
         rows = list(qs.values()[:_SQLITE_TEXT_SEARCH_SCAN])
@@ -237,10 +238,14 @@ def _history_display_label(module_key, title):
             if len(b) <= 64 and not (len(b) > 28 and b.count('-') >= 4):
                 return _finalize_history_label(module_key, f"{a} ({b})", base)
             return _finalize_history_label(module_key, a if len(a) > 2 else base, base)
-    if t.startswith(str(module_key or '')):
+    mk = str(module_key or '')
+    if mk and t.lower().startswith(mk.lower()):
+        rest = re.sub(r'^[-–:\s]+', '', t[len(mk):], flags=re.U).strip()
+        if rest:
+            return _finalize_history_label(module_key, rest, base)
         return base
     if len(t) < 120:
-        return _finalize_history_label(module_key, f"{base} ({t})" if base else t, base)
+        return _finalize_history_label(module_key, t, base)
     return base
 
 
@@ -252,9 +257,9 @@ def customer_service_history(request):
     """
     empty = {'has_prior_services': False, 'items': [], 'summary': []}
     try:
-        name = (request.query_params.get('name') or '').strip()
+        name = _normalize_search_text(request.query_params.get('name') or '')
         phone = (request.query_params.get('phone') or '').strip()
-        national_id = (request.query_params.get('national_id') or '').strip()
+        national_id = _normalize_search_text(request.query_params.get('national_id') or '')
         branch = (request.query_params.get('branch') or '').strip() or None
 
         pn = _norm_digits(phone)
@@ -271,7 +276,7 @@ def customer_service_history(request):
         if len(pn) >= 5:
             conditions.append(Q(customer_phone__icontains=pn))
         if len(national_id) >= 3:
-            conditions.append(Q(customer_national_id__icontains=national_id.strip()))
+            conditions.append(Q(customer_national_id__icontains=national_id))
 
         if not conditions:
             return Response(empty)
@@ -283,16 +288,38 @@ def customer_service_history(request):
         for c in conditions[1:]:
             combined |= c
         qs = qs.filter(combined).order_by('-updated_at')[:120]
+        rows = list(qs)
+
+        # تحسين عرض السجلات القديمة: إن كان عنوان فهرس التراخيص عامًا،
+        # نستبدله بنوع الترخيص الفعلي من جدول التراخيص.
+        lic_ids = [
+            str(getattr(r, 'request_id', '')).strip()
+            for r in rows
+            if (getattr(r, 'module_key', '') or '') in ('pharmacy_license', 'pharmacy_licenses')
+        ]
+        lic_map = {}
+        if lic_ids:
+            try:
+                for rec in PharmacyLicense.objects.filter(id__in=lic_ids).values('id', 'license_type'):
+                    lid = str(rec.get('id') or '').strip()
+                    ltyp = (rec.get('license_type') or '').strip()
+                    if lid and ltyp:
+                        lic_map[lid] = ltyp
+            except Exception:
+                lic_map = {}
 
         seen = set()
         items = []
-        for r in qs:
+        for r in rows:
             key = (r.module_key, r.request_id)
             if key in seen:
                 continue
             seen.add(key)
             mk = r.module_key or ''
             title = (r.title or '').strip()
+            if mk in ('pharmacy_license', 'pharmacy_licenses'):
+                if not title or title in ('ترخيص', 'تراخيص', 'pharmacy_license', 'pharmacy_licenses'):
+                    title = (lic_map.get(str(r.request_id).strip()) or title or '').strip()
             label = _history_display_label(mk, title)
             items.append({
                 'module_key': mk,
@@ -326,7 +353,7 @@ def customer_service_history(request):
 
 def _branch_from_data(data):
     b = (data.get('branch') or '').strip() or None
-    return b if b in ('tagamoa', 'giza') else None
+    return b if b in VALID_DATA_BRANCH_SLUGS else None
 
 def _user_context_from_data(data):
     return {
@@ -437,7 +464,7 @@ def establishment_list(request):
     branch = request.query_params.get('branch', '').strip() or None
     limit_raw = (request.query_params.get('limit') or '').strip()
     qs = Establishment.objects.all().order_by('-created_at')
-    if branch and branch in ('tagamoa', 'giza'):
+    if branch and branch in VALID_DATA_BRANCH_SLUGS:
         qs = qs.filter(branch=branch)
     if search and connection.vendor == 'sqlite':
         rows = list(qs.values()[:_SQLITE_TEXT_SEARCH_SCAN])
@@ -737,7 +764,7 @@ def pharmacy_license_list(request):
     branch = request.query_params.get('branch', '').strip() or None
     license_type = request.query_params.get('license_type', '').strip() or None
     qs = PharmacyLicense.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'giza'):
+    if branch and branch in VALID_DATA_BRANCH_SLUGS:
         qs = qs.filter(branch=branch)
     if license_type:
         qs = qs.filter(license_type=license_type)
@@ -935,7 +962,7 @@ def alerts_due(request):
 
     try:
         def _branch_filter(qs):
-            if branch and branch in ('tagamoa', 'giza'):
+            if branch and branch in VALID_DATA_BRANCH_SLUGS:
                 return qs.filter(branch=branch)
             return qs
 
@@ -1254,7 +1281,7 @@ def alerts_dismiss(request):
 def manager_registration_pharmacy_list(request):
     branch = request.query_params.get('branch', '').strip() or None
     qs = ManagerRegistrationPharmacy.objects.all().order_by('-created_at')
-    if branch and branch in ('tagamoa', 'giza'):
+    if branch and branch in VALID_DATA_BRANCH_SLUGS:
         qs = qs.filter(branch=branch)
     out = []
     for rec in qs:
@@ -1297,13 +1324,19 @@ def manager_registration_pharmacy_create(request):
         return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
 
-@api_view(['PUT', 'PATCH'])
+@api_view(['PUT', 'PATCH', 'DELETE'])
 @permission_classes([IsAuthenticated])
 def manager_registration_pharmacy_update(request, pk):
-    """تحديث طلب موجود في جدول تسجيل المدير (صيدليات / صاحب / صيدلي حسب form_data)."""
+    """تحديث أو حذف طلب في جدول تسجيل المدير (صيدليات / صاحب / صيدلي حسب form_data)."""
     rec = ManagerRegistrationPharmacy.objects.filter(id=pk).first()
     if not rec:
         return Response({'success': False, 'error': 'الطلب غير موجود'}, status=status.HTTP_404_NOT_FOUND)
+    if request.method == 'DELETE':
+        try:
+            rec.delete()
+            return Response({'success': True})
+        except Exception as e:
+            return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
     data = dict(request.data)
     form_data = data.get('form_data')
     if isinstance(form_data, dict):
@@ -1355,7 +1388,7 @@ def marketing_orders_list(request):
     search = request.query_params.get('search', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = MarketingOrder.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'giza'):
+    if branch and branch in VALID_DATA_BRANCH_SLUGS:
         qs = qs.filter(branch=branch)
     if search:
         search_escaped = _search_escape_ascii(search)
@@ -1475,7 +1508,7 @@ def certificates_list(request):
     search = request.query_params.get('search', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = Certificate.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'giza'):
+    if branch and branch in VALID_DATA_BRANCH_SLUGS:
         qs = qs.filter(branch=branch)
     if search:
         qs = qs.filter(Q(client_data__icontains=search) | Q(establishment_data__icontains=search) | Q(form_data__icontains=search) | Q(certificate_type__icontains=search))
@@ -1577,7 +1610,7 @@ def legal_consultations_list(request):
     search = request.query_params.get('search', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = LegalConsultation.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'giza'):
+    if branch and branch in VALID_DATA_BRANCH_SLUGS:
         qs = qs.filter(branch=branch)
     if search:
         qs = qs.filter(Q(client_data__icontains=search) | Q(establishment_data__icontains=search) | Q(form_data__icontains=search) | Q(consultation_type__icontains=search))
@@ -1694,7 +1727,7 @@ def pharmacy_marketing_sale_list(request):
     search = request.query_params.get('search', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = PharmacyMarketingSale.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'giza'):
+    if branch and branch in VALID_DATA_BRANCH_SLUGS:
         qs = qs.filter(branch=branch)
     if search:
         # Match both raw UTF-8 and ASCII-escaped (legacy) encoding
@@ -1806,7 +1839,7 @@ def preliminary_inspection_list(request):
     search = request.query_params.get('search', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = PreliminaryInspectionSale.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'giza'):
+    if branch and branch in VALID_DATA_BRANCH_SLUGS:
         qs = qs.filter(branch=branch)
     if search:
         search_escaped = _search_escape_ascii(search)
@@ -1896,7 +1929,7 @@ def licensed_warehouse_marketing_list(request):
     search = request.query_params.get('search', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = LicensedWarehouseMarketing.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'giza'):
+    if branch and branch in VALID_DATA_BRANCH_SLUGS:
         qs = qs.filter(branch=branch)
     if search:
         search_escaped = _search_escape_ascii(search)
@@ -1995,7 +2028,7 @@ def place_warehouse_marketing_list(request):
     search = request.query_params.get('search', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = PlaceWarehouseMarketing.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'giza'):
+    if branch and branch in VALID_DATA_BRANCH_SLUGS:
         qs = qs.filter(branch=branch)
     if search:
         search_escaped = _search_escape_ascii(search)
@@ -2084,7 +2117,7 @@ def clinic_medical_center_marketing_list(request):
     search = request.query_params.get('search', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = ClinicMedicalCenterMarketing.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'giza'):
+    if branch and branch in VALID_DATA_BRANCH_SLUGS:
         qs = qs.filter(branch=branch)
     if search:
         search_escaped = _search_escape_ascii(search)
@@ -2173,7 +2206,7 @@ def pharmacist_registration_list(request):
     search = request.query_params.get('search', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = PharmacistRegistration.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'giza'):
+    if branch and branch in VALID_DATA_BRANCH_SLUGS:
         qs = qs.filter(branch=branch)
     if search:
         search_escaped = _search_escape_ascii(search)
@@ -2265,7 +2298,7 @@ def engineering_drawing_request_list(request):
     search = request.query_params.get('search', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = EngineeringDrawingRequest.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'giza'):
+    if branch and branch in VALID_DATA_BRANCH_SLUGS:
         qs = qs.filter(branch=branch)
     if search:
         search_escaped = _search_escape_ascii(search)
@@ -2356,7 +2389,7 @@ def facility_search_request_list(request):
     search_type = request.query_params.get('search_type', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     qs = FacilitySearchRequest.objects.all().order_by('-updated_at')
-    if branch and branch in ('tagamoa', 'giza'):
+    if branch and branch in VALID_DATA_BRANCH_SLUGS:
         qs = qs.filter(branch=branch)
     if search_type:
         qs = qs.filter(search_type=search_type)
@@ -2452,6 +2485,54 @@ def _daily_withholding_from_extra_payload(extra_payload):
         return max(0.0, _safe_float(o.get('daily_withholding'), 0))
     except Exception:
         return 0.0
+
+
+def _finance_extra_payload_obj(extra_payload):
+    if not extra_payload:
+        return {}
+    try:
+        obj = json.loads(extra_payload) if isinstance(extra_payload, str) else extra_payload
+        return obj if isinstance(obj, dict) else {}
+    except Exception:
+        return {}
+
+
+def _save_finance_extra_payload(idx, obj):
+    idx.extra_payload = json.dumps(obj, ensure_ascii=False) if obj else None
+    idx.updated_at = timezone.now()
+    idx.save()
+
+
+def _promote_office_service_pending_daily_withholding(idx):
+    if not idx or (idx.module_key or '').strip() != 'office_service':
+        return
+    obj = _finance_extra_payload_obj(getattr(idx, 'extra_payload', None))
+    if 'pending_daily_withholding' not in obj:
+        return
+    obj['daily_withholding'] = obj.get('pending_daily_withholding')
+    if obj.get('pending_daily_withholding_reason'):
+        obj['daily_withholding_reason'] = obj.get('pending_daily_withholding_reason')
+    obj.pop('pending_daily_withholding', None)
+    obj.pop('pending_daily_withholding_reason', None)
+    _save_finance_extra_payload(idx, obj)
+
+
+def _clear_office_service_daily_withholding_on_pending_cancel(idx):
+    if not idx or (idx.module_key or '').strip() != 'office_service':
+        return
+    obj = _finance_extra_payload_obj(getattr(idx, 'extra_payload', None))
+    changed = False
+    for key in (
+        'pending_daily_withholding',
+        'pending_daily_withholding_reason',
+        'daily_withholding',
+        'daily_withholding_reason',
+    ):
+        if key in obj:
+            obj.pop(key, None)
+            changed = True
+    if changed:
+        _save_finance_extra_payload(idx, obj)
 
 
 def _treasury_net_from_paid_and_extra(paid_amount, extra_payload_str):
@@ -3152,6 +3233,17 @@ def employee_punch_upload(request):
     except ImportError:
         return Response({'success': False, 'error': 'تثبيت المكتبات: pip install msoffcrypto-tool openpyxl pandas'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
+    try:
+        __import__('_cffi_backend')
+    except ImportError:
+        return Response({
+            'success': False,
+            'error': (
+                'الخادم يفتقد امتداد cffi (_cffi_backend) المطلوب لفك تشفير Excel. '
+                'نفّذ: pip install --upgrade "cffi>=1.15.1" "cryptography>=42" ثم أعد تشغيل التطبيق.'
+            ),
+        }, status=status.HTTP_503_SERVICE_UNAVAILABLE)
+
     if 'file' not in request.FILES:
         return Response({'success': False, 'error': 'يرجى رفع ملف Excel'}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -3175,6 +3267,16 @@ def employee_punch_upload(request):
                 office.decrypt(decrypted)
                 decrypted.seek(0)
             except Exception as e:
+                err_msg = str(e)
+                if '_cffi_backend' in err_msg or 'No module named' in err_msg and 'cffi' in err_msg.lower():
+                    return Response({
+                        'success': False,
+                        'error': (
+                            'الخادم يفتقد مكتبة فك التشفير (cffi/cryptography). '
+                            'على السيرفر داخل بيئة المشروع نفّذ: pip install --upgrade cffi cryptography '
+                            'ثم أعد تشغيل gunicorn/uwsgi. (لملف غير مشفر أرسل password=none في الطلب.)'
+                        ),
+                    }, status=status.HTTP_503_SERVICE_UNAVAILABLE)
                 return Response({'success': False, 'error': f'فشل فك تشفير الملف. تأكد من كلمة المرور: {e}'}, status=status.HTTP_400_BAD_REQUEST)
 
         xl = pd.ExcelFile(decrypted)
@@ -3185,17 +3287,17 @@ def employee_punch_upload(request):
         decrypted.seek(0)
         df = pd.read_excel(decrypted, sheet_name=sheet_name, header=None)
 
-        # Infer year from sheet name e.g. "Punch Time(20251201-20251229)" -> 2025
+        from collections import defaultdict
+
         year = 2025
-        import re
         m = re.search(r'20\d{2}', str(sheet_name))
         if m:
             year = int(m.group(0)[:4])
 
-        # Find header row: Person ID, Person Name, Department, 12-1, 12-2, ... (may be row 0 or 1)
         if df.shape[0] < 2:
             return Response({'success': False, 'error': 'الملف لا يحتوي على بيانات كافية'}, status=status.HTTP_400_BAD_REQUEST)
 
+        # شكل (أ): أعمدة تواريخ بصيغة شهر-يوم في الصف مثل 12-1, 12-2 …
         header_row_idx = None
         date_cols = []
         for row_idx in range(min(5, df.shape[0])):
@@ -3219,10 +3321,115 @@ def employee_punch_upload(request):
                 header_row_idx = row_idx
                 break
 
-        if not date_cols:
-            return Response({'success': False, 'error': 'لم يتم العثور على أعمدة التواريخ (مثل 12-1, 12-2)'}, status=status.HTTP_400_BAD_REQUEST)
+        def _norm_punch_hdr_cell(v):
+            if pd.isna(v):
+                return ''
+            return re.sub(r'\s+', ' ', str(v).strip().lower())
 
-        data_start_row = header_row_idx + 1
+        def _detect_long_punch_sheet(dfm):
+            """شكل (ب): Total Punches — عمود Date + Punch Records (14:08, 17:32, …)."""
+            ncols = dfm.shape[1]
+            for row_idx in range(min(30, dfm.shape[0])):
+                hdrs = [_norm_punch_hdr_cell(dfm.iloc[row_idx, c]) for c in range(ncols)]
+                if not any(('person' in h and 'id' in h) for h in hdrs):
+                    continue
+                col_pid = next((c for c, h in enumerate(hdrs) if 'person' in h and 'id' in h), None)
+                col_pname = next((c for c, h in enumerate(hdrs) if 'person' in h and 'name' in h), None)
+                col_dept = next((c for c, h in enumerate(hdrs) if 'department' in h), None)
+                col_date = None
+                for c in range(ncols):
+                    raw = str(dfm.iloc[row_idx, c]).strip()
+                    hl = raw.lower()
+                    if hl == 'date' or 'التاريخ' in raw:
+                        col_date = c
+                        break
+                col_records = next(
+                    (c for c, h in enumerate(hdrs) if ('punch' in h and 'record' in h)),
+                    None,
+                )
+                if col_pid is None or col_date is None or col_records is None:
+                    continue
+                if col_pname is None:
+                    col_pname = min(col_pid + 1, ncols - 1)
+                if col_dept is None:
+                    col_dept = min(col_pname + 1, ncols - 1)
+                return {
+                    'data_start': row_idx + 1,
+                    'col_pid': col_pid,
+                    'col_pname': col_pname,
+                    'col_dept': col_dept,
+                    'col_date': col_date,
+                    'col_records': col_records,
+                }
+            return None
+
+        def _parse_punch_sheet_work_date(val):
+            if val is None or (isinstance(val, float) and pd.isna(val)):
+                return None
+            if hasattr(val, 'strftime'):
+                try:
+                    return val.strftime('%Y-%m-%d')
+                except Exception:
+                    pass
+            ts = pd.to_datetime(val, errors='coerce')
+            if pd.notna(ts):
+                try:
+                    return pd.Timestamp(ts).strftime('%Y-%m-%d')
+                except Exception:
+                    pass
+            s = str(val).strip()
+            mm = re.search(r'(20\d{2}-\d{2}-\d{2})', s)
+            if mm:
+                return mm.group(1)
+            return None
+
+        long_meta = None
+        if not date_cols:
+            long_meta = _detect_long_punch_sheet(df)
+
+        if not date_cols and not long_meta:
+            return Response({
+                'success': False,
+                'error': (
+                    'لم يتم التعرف على شكل الملف. يدعم النظام: (1) أعمدة تواريخ مثل 12-1 و12-2، أو '
+                    '(2) جدول بأعمدة Date و Punch Records (مثل Total Punches).'
+                ),
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        data_start_row = (header_row_idx + 1) if date_cols else None
+
+        person_date_cells = defaultdict(lambda: defaultdict(list))
+
+        if date_cols:
+            for row_idx in range(data_start_row, df.shape[0]):
+                person_id = str(df.iloc[row_idx, 0]).strip() if not pd.isna(df.iloc[row_idx, 0]) else ''
+                person_name = str(df.iloc[row_idx, 1]).strip() if not pd.isna(df.iloc[row_idx, 1]) else ''
+                department = str(df.iloc[row_idx, 2]).strip() if not pd.isna(df.iloc[row_idx, 2]) else ''
+                if not person_name or str(person_name).lower() in ('person name', 'nan'):
+                    continue
+                key = (str(person_id).strip(), str(person_name).strip(), str(department).strip())
+                for col_idx, work_date in date_cols:
+                    person_date_cells[key][work_date].append(df.iloc[row_idx, col_idx])
+        else:
+            lm = long_meta
+            for row_idx in range(lm['data_start'], df.shape[0]):
+                person_id = str(df.iloc[row_idx, lm['col_pid']]).strip() if not pd.isna(df.iloc[row_idx, lm['col_pid']]) else ''
+                person_name = str(df.iloc[row_idx, lm['col_pname']]).strip() if not pd.isna(df.iloc[row_idx, lm['col_pname']]) else ''
+                department = str(df.iloc[row_idx, lm['col_dept']]).strip() if not pd.isna(df.iloc[row_idx, lm['col_dept']]) else ''
+                if not person_name or str(person_name).lower() in ('person name', 'nan', ''):
+                    continue
+                work_date = _parse_punch_sheet_work_date(df.iloc[row_idx, lm['col_date']])
+                if not work_date:
+                    continue
+                raw = df.iloc[row_idx, lm['col_records']]
+                key = (str(person_id).strip(), str(person_name).strip(), str(department).strip())
+                person_date_cells[key][work_date].append(raw)
+
+        all_period_dates = sorted({d for dm in person_date_cells.values() for d in dm})
+        if not all_period_dates:
+            return Response({'success': False, 'error': 'لا توجد أيام عمل في الملف'}, status=status.HTTP_400_BAD_REQUEST)
+        period_start = all_period_dates[0]
+        period_end = all_period_dates[-1]
 
         holiday_dates = set(EmployeeHoliday.objects.filter(is_weekly_off=False).values_list('holiday_date', flat=True))
         weekly_off_days = set(EmployeeHoliday.objects.filter(is_weekly_off=True).values_list('weekday', flat=True))
@@ -3242,15 +3449,19 @@ def employee_punch_upload(request):
             s = str(val).strip()
             if not s:
                 return None, None
-            parts = [p.strip() for p in s.replace('\n', '\n').split('\n') if p.strip()]
+            parts = []
+            for chunk in re.split(r'[\n\r,;]+', s):
+                chunk = chunk.strip()
+                if chunk:
+                    parts.append(chunk)
             times = []
-            for p in parts:
-                if ':' in p:
-                    t = p.split(':')
+            for part in parts:
+                if ':' in part:
+                    t = part.split(':')
                     if len(t) >= 2:
                         try:
-                            h, m = int(t[0]), int(t[1])
-                            times.append(h * 60 + m)
+                            hh, mm = int(t[0]), int(t[1])
+                            times.append(hh * 60 + mm)
                         except (ValueError, IndexError):
                             pass
             if not times:
@@ -3260,16 +3471,14 @@ def employee_punch_upload(request):
         def minutes_to_hhmm(m):
             if m is None:
                 return None
-            h, m = int(m) // 60, int(m) % 60
-            return f"{h:02d}:{m:02d}"
+            h, mm = int(m) // 60, int(m) % 60
+            return f"{h:02d}:{mm:02d}"
 
         results = []
         created_logs = []
 
-        for row_idx in range(data_start_row, df.shape[0]):
-            person_id = str(df.iloc[row_idx, 0]).strip() if not pd.isna(df.iloc[row_idx, 0]) else ''
-            person_name = str(df.iloc[row_idx, 1]).strip() if not pd.isna(df.iloc[row_idx, 1]) else ''
-            department = str(df.iloc[row_idx, 2]).strip() if not pd.isna(df.iloc[row_idx, 2]) else ''
+        for key, date_map in person_date_cells.items():
+            person_id, person_name, department = key
 
             if not person_name or str(person_name).lower() in ('person name', 'nan'):
                 continue
@@ -3290,11 +3499,14 @@ def employee_punch_upload(request):
             total_overtime_normal = 0
             total_overtime_holiday = 0
             absent_days = 0.0
-            day_details = []
 
-            for col_idx, work_date in date_cols:
-                cell_val = df.iloc[row_idx, col_idx]
-                in_min, out_min = parse_punch_cell(cell_val)
+            for work_date in sorted(date_map.keys()):
+                cells = date_map[work_date]
+                merged = ', '.join(
+                    str(c).strip() for c in cells
+                    if c is not None and not (isinstance(c, float) and pd.isna(c)) and str(c).strip()
+                )
+                in_min, out_min = parse_punch_cell(merged)
                 check_in = minutes_to_hhmm(in_min) if in_min is not None else None
                 check_out = minutes_to_hhmm(out_min) if out_min is not None else None
 
@@ -3343,8 +3555,6 @@ def employee_punch_upload(request):
             overtime_holiday_pay = (total_overtime_holiday / 60.0) * hourly * _safe_float(profile.get('overtime_holiday_multiplier'), 1.5)
 
             base_earned = (total_worked / 60.0) * hourly
-            period_start = date_cols[0][1]
-            period_end = date_cols[-1][1]
             # For comps: use full month (e.g. 12-01 to 12-31) so bonuses/deductions dated month-end are included
             try:
                 ps = datetime.strptime(period_start, "%Y-%m-%d").date()
@@ -3395,8 +3605,8 @@ def employee_punch_upload(request):
         return Response({
             'success': True,
             'results': results,
-            'period_start': date_cols[0][1],
-            'period_end': date_cols[-1][1],
+            'period_start': period_start,
+            'period_end': period_end,
             'saved_attendance_count': len(created_logs) if save_attendance else 0,
             'saved_logs': created_logs[:50] if save_attendance else [],
         })
@@ -3411,12 +3621,15 @@ def employee_punch_upload(request):
 
 def _treasury_tx_to_dict(rec):
     pm = (rec.payment_method or 'cash') if hasattr(rec, 'payment_method') else 'cash'
+    sec = (getattr(rec, 'section', None) or '').strip()
+    if not sec:
+        sec = _infer_treasury_section(getattr(rec, 'category', None), getattr(rec, 'notes', None), getattr(rec, 'transaction_type', None))
     return {
         'id': rec.id,
         'transaction_type': rec.transaction_type,
         'amount': _safe_float(rec.amount),
         'payment_method': pm,
-        'section': (getattr(rec, 'section', None) or '').strip(),
+        'section': sec,
         'category': rec.category or '',
         'notes': rec.notes or '',
         'transaction_date': rec.transaction_date or '',
@@ -3523,6 +3736,7 @@ def treasury_transactions(request):
                 Q(section__icontains=search) |
                 Q(category__icontains=search) |
                 Q(notes__icontains=search) |
+                Q(created_by_username__icontains=search) |
                 Q(transaction_date__icontains=search)
             )
         if limit_param.isdigit():
@@ -3605,15 +3819,17 @@ def treasury_transactions(request):
 @permission_classes([IsAuthenticated])
 def treasury_clear_transactions(request):
     """
-    Delete ALL treasury transactions + pending treasury requests.
-    Used for testing to reset the finances page.
+    Delete ALL treasury transactions + pending treasury requests + rejection log rows.
+    Used for testing to reset the finances page. Tables remain; only rows are removed.
     """
     try:
+        deleted_rej, _ = TreasuryRejectionLog.objects.all().delete()
         deleted_t, _ = TreasuryTransaction.objects.all().delete()
         deleted_pending, _ = PendingTreasuryRequest.objects.all().delete()
         return Response({
             'success': True,
             'deleted_counts': {
+                'treasury_rejection_log': deleted_rej,
                 'treasury_transactions': deleted_t,
                 'pending_treasury_requests': deleted_pending,
             },
@@ -3626,7 +3842,7 @@ def treasury_clear_transactions(request):
 
 def _pending_treasury_qs(branch_filter):
     qs = PendingTreasuryRequest.objects.all()
-    if branch_filter and branch_filter in ('tagamoa', 'giza'):
+    if branch_filter and branch_filter in VALID_DATA_BRANCH_SLUGS:
         qs = qs.filter(branch=branch_filter)
     return qs
 
@@ -3803,6 +4019,87 @@ def pending_treasury_approve(request, pk):
                 created_at=timezone.now(),
             )
             _update_source_paid_amount('marketing_order', rid_mo, approved_amt)
+        if tx_type == 'deposit':
+            lk_ph = (req.linked_module_key or '').strip()
+            rid_ph = str(req.linked_request_id or '').strip()
+            lookup_fin = MODULE_KEY_ALIASES.get(lk_ph, lk_ph)
+            if rid_ph and lookup_fin in ('pharmacy_licenses', 'legal_consultation'):
+                approved_amt = _safe_float(req.amount, 0)
+                if approved_amt <= 0:
+                    return Response({'success': False, 'error': 'المبلغ غير صالح'}, status=status.HTTP_400_BAD_REQUEST)
+                idx = FinanceRequestIndex.objects.filter(module_key=lookup_fin, request_id=rid_ph).first()
+                if not idx:
+                    _sync_finance_index()
+                    idx = FinanceRequestIndex.objects.filter(module_key=lookup_fin, request_id=rid_ph).first()
+                if not idx:
+                    return Response({'success': False, 'error': 'الطلب غير موجود في فهرس الماليات'}, status=status.HTTP_400_BAD_REQUEST)
+                new_paid = round(_safe_float(idx.paid_amount) + approved_amt, 2)
+                price = _safe_float(idx.price, 0)
+                remaining = max(0.0, round(price - new_paid, 2))
+                idx.paid_amount = new_paid
+                idx.remaining_amount = remaining
+                idx.status = 'paid' if remaining <= 0.001 else ('partial' if new_paid > 0.001 else 'unpaid')
+                idx.updated_at = timezone.now()
+                idx.save()
+                pm_req = (req.payment_method or 'cash').strip().lower()
+                method_display = 'فيزا' if pm_req in ('bank', 'فيزا', 'visa') else 'كاش'
+                pay_date = req.transaction_date or timezone.now().date().isoformat()
+                if hasattr(pay_date, 'isoformat'):
+                    pay_date = pay_date.isoformat()
+                pay_date = str(pay_date)[:20]
+                FinancePaymentTransaction.objects.create(
+                    id=str(uuid.uuid4()),
+                    module_key=lookup_fin,
+                    request_id=rid_ph,
+                    amount=approved_amt,
+                    payment_date=pay_date,
+                    method=method_display,
+                    notes=f'موافقة إيداع معلّق ترخيص/استشارة (طلب معلق {pk})',
+                    branch=branch_filter,
+                    created_by_user_id=uid,
+                    created_by_username=uname,
+                    created_at=timezone.now(),
+                )
+                _update_source_paid_amount(lookup_fin, rid_ph, new_paid)
+            lk_os = (req.linked_module_key or '').strip()
+            rid_os = str(req.linked_request_id or '').strip()
+            if rid_os and MODULE_KEY_ALIASES.get(lk_os, lk_os) == 'office_service':
+                approved_os = _safe_float(req.amount, 0)
+                if approved_os <= 0:
+                    return Response({'success': False, 'error': 'المبلغ غير صالح'}, status=status.HTTP_400_BAD_REQUEST)
+                idx_os = FinanceRequestIndex.objects.filter(module_key='office_service', request_id=rid_os).first()
+                if not idx_os:
+                    idx_os = FinanceRequestIndex.objects.filter(module_key=lk_os, request_id=rid_os).first()
+                if not idx_os:
+                    return Response({'success': False, 'error': 'الطلب غير موجود في فهرس الماليات'}, status=status.HTTP_400_BAD_REQUEST)
+                new_paid_os = round(_safe_float(idx_os.paid_amount) + approved_os, 2)
+                price_os = _safe_float(idx_os.price, 0)
+                remaining_os = max(0.0, round(price_os - new_paid_os, 2))
+                idx_os.paid_amount = new_paid_os
+                idx_os.remaining_amount = remaining_os
+                idx_os.status = 'paid' if remaining_os <= 0.001 else ('partial' if new_paid_os > 0.001 else 'unpaid')
+                idx_os.updated_at = timezone.now()
+                idx_os.save()
+                _promote_office_service_pending_daily_withholding(idx_os)
+                pm_os = (req.payment_method or 'cash').strip().lower()
+                method_os = 'فيزا' if pm_os in ('bank', 'فيزا', 'visa') else 'كاش'
+                pay_date_os = req.transaction_date or timezone.now().date().isoformat()
+                if hasattr(pay_date_os, 'isoformat'):
+                    pay_date_os = pay_date_os.isoformat()
+                pay_date_os = str(pay_date_os)[:20]
+                FinancePaymentTransaction.objects.create(
+                    id=str(uuid.uuid4()),
+                    module_key='office_service',
+                    request_id=rid_os,
+                    amount=approved_os,
+                    payment_date=pay_date_os,
+                    method=method_os,
+                    notes=f'موافقة إيداع معلّق خدمة مكتبية (طلب معلق {pk})',
+                    branch=branch_filter,
+                    created_by_user_id=uid,
+                    created_by_username=uname,
+                    created_at=timezone.now(),
+                )
         amt = _safe_float(req.amount, 0)
         tx_date = req.transaction_date or timezone.now().date().isoformat()
         if hasattr(tx_date, 'isoformat'):
@@ -3889,6 +4186,8 @@ def _reverse_linked_finance_on_pending_deposit_reject(req):
     idx.status = 'paid' if remaining <= 0.001 else ('partial' if new_paid > 0.001 else 'unpaid')
     idx.updated_at = timezone.now()
     idx.save()
+    if lookup_key == 'office_service':
+        _clear_office_service_daily_withholding_on_pending_cancel(idx)
     _update_source_paid_amount(lookup_key, rid, new_paid)
 
     rid_s = str(rid)
@@ -4029,7 +4328,7 @@ def treasury_rejections_list(request):
     qs = TreasuryRejectionLog.objects.all().order_by('-rejected_at')
     if from_page:
         qs = qs.filter(from_page=from_page)
-    if branch and branch in ('tagamoa', 'giza'):
+    if branch and branch in VALID_DATA_BRANCH_SLUGS:
         qs = qs.filter(Q(branch=branch) | Q(branch__isnull=True) | Q(branch=''))
     limit = min(max(int(request.query_params.get('limit') or 80), 1), 200)
     return Response({'items': [_rejection_log_to_dict(r) for r in qs[:limit]]})
@@ -4170,6 +4469,24 @@ FINANCE_MODULES = {
 }
 
 
+def _finance_index_paid_from_approved_payments(module_key, request_id):
+    """
+    لترخيص الصيدلية والاستشارة القانونية: المدفوع في فهرس الماليات = مجموع سجلات السداد المعتمدة فقط.
+    لا نستخدم عمود المصدر (amount_paid / paid_amount) لأنه يعكس «ما تم إدخاله» قبل اعتماد الماليات فيُصفر فرق الإيداع المعلّق.
+    """
+    rid = str(request_id)
+    if module_key == 'pharmacy_licenses':
+        qs = FinancePaymentTransaction.objects.filter(
+            request_id=rid,
+            module_key__in=('pharmacy_licenses', 'pharmacy_license'),
+        )
+    elif module_key == 'legal_consultation':
+        qs = FinancePaymentTransaction.objects.filter(request_id=rid, module_key='legal_consultation')
+    else:
+        return 0.0
+    return _safe_float(qs.aggregate(v=Sum('amount'))['v'] or 0, 0)
+
+
 def _upsert_finance_index_for_record(module_key, rec):
     """تحديث أو إنشاء صف في فهرس الماليات لسجل مصدر واحد (مثلاً بعد حفظ طلب تسويق)."""
     cfg = FINANCE_MODULES.get(module_key)
@@ -4180,6 +4497,8 @@ def _upsert_finance_index_for_record(module_key, rec):
     paid_field = cfg['paid_field']
     price_val = _safe_float(getattr(rec, price_field, 0), 0)
     paid_val = _safe_float(getattr(rec, paid_field, 0), 0)
+    if module_key in ('pharmacy_licenses', 'legal_consultation'):
+        paid_val = _finance_index_paid_from_approved_payments(module_key, rec.id)
     if module_key == 'marketing_order' and price_val <= 0 and paid_val <= 0:
         FinanceRequestIndex.objects.filter(module_key=module_key, request_id=rec.id).delete()
         return
@@ -4252,9 +4571,14 @@ def _finance_idx_to_dict(rec):
 
 
 def _finance_request_total_expenses(module_key, request_id):
-    return _safe_float(
-        FinanceExpenseTransaction.objects.filter(module_key=module_key, request_id=request_id).aggregate(v=Sum('amount'))['v'] or 0
+    rid = str(request_id or '').strip()
+    db_sum = _safe_float(
+        FinanceExpenseTransaction.objects.filter(module_key=module_key, request_id=rid).aggregate(v=Sum('amount'))['v'] or 0
     )
+    lu = MODULE_KEY_ALIASES.get(module_key, module_key)
+    if lu == 'office_service':
+        return round(db_sum + _service_expenses_on_request_row('office_service', rid), 2)
+    return round(db_sum, 2)
 
 
 def _finance_payment_to_dict(rec):
@@ -4440,6 +4764,8 @@ def finance_request_upsert(request):
     now = timezone.now()
     price = _safe_float(data.get('price', 0), 0)
     paid_amount = _safe_float(data.get('paid_amount', 0), 0)
+    if module_key in ('pharmacy_licenses', 'legal_consultation'):
+        paid_amount = _finance_index_paid_from_approved_payments(module_key, request_id)
     remaining = max(price - paid_amount, 0)
     branch = _branch_from_data(data)
     created_by_user_id = (data.get('created_by_user_id') or '').strip() or None
@@ -4479,7 +4805,8 @@ def finance_request_upsert(request):
             rec.extra_payload = extra_payload_val
         rec.updated_at = now
         rec.save()
-        _update_source_paid_amount(module_key, request_id, paid_amount)
+        if module_key not in ('pharmacy_licenses', 'legal_consultation'):
+            _update_source_paid_amount(module_key, request_id, paid_amount)
         final_extra_str = (extra_payload_val if 'extra_payload' in data else old_extra_str) or ''
         new_net = _treasury_net_from_paid_and_extra(paid_amount, final_extra_str)
         old_net = _treasury_net_from_paid_and_extra(old_paid, old_extra_str)
@@ -4539,7 +4866,8 @@ def finance_request_upsert(request):
             updated_at=now,
             extra_payload=extra_payload_val,
         )
-        _update_source_paid_amount(module_key, request_id, paid_amount)
+        if module_key not in ('pharmacy_licenses', 'legal_consultation'):
+            _update_source_paid_amount(module_key, request_id, paid_amount)
         td = _treasury_net_from_paid_and_extra(paid_amount, (extra_payload_val or '') or '')
         if td > 0.001:
             pm = 'cash'
@@ -4703,17 +5031,39 @@ def finance_add_expense(request, module_key, request_id):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def finance_request_transactions(request, module_key, request_id):
-    payments = FinancePaymentTransaction.objects.filter(module_key=module_key, request_id=request_id).order_by('-payment_date', '-created_at')
-    expenses = FinanceExpenseTransaction.objects.filter(module_key=module_key, request_id=request_id).order_by('-expense_date', '-created_at')
+    lookup_key = MODULE_KEY_ALIASES.get(module_key, module_key)
+    rid = str(request_id or '').strip()
+    payments = FinancePaymentTransaction.objects.filter(module_key=module_key, request_id=rid).order_by('-payment_date', '-created_at')
+    expenses = FinanceExpenseTransaction.objects.filter(module_key=module_key, request_id=rid).order_by('-expense_date', '-created_at')
     total_payments = _safe_float(payments.aggregate(v=Sum('amount'))['v'] or 0)
     total_expenses = _safe_float(expenses.aggregate(v=Sum('amount'))['v'] or 0)
+    expense_list = [_finance_expense_to_dict(x) for x in expenses]
+    if lookup_key == 'office_service':
+        se = _service_expenses_on_request_row('office_service', rid)
+        if se > 0.001:
+            idx0 = FinanceRequestIndex.objects.filter(module_key='office_service', request_id=rid).first()
+            ed = ''
+            if idx0 and getattr(idx0, 'updated_at', None):
+                u = idx0.updated_at
+                ed = u.date().isoformat() if hasattr(u, 'date') else str(u)[:10]
+            expense_list.insert(0, {
+                'id': f'office-service-expense-budget:{rid}',
+                'module_key': 'office_service',
+                'request_id': rid,
+                'amount': round(_safe_float(se), 2),
+                'expense_item': 'مصاريف الخدمة (من تسجيل الطلب)',
+                'notes': '',
+                'expense_date': ed,
+                'created_at': None,
+            })
+            total_expenses = round(total_expenses + _safe_float(se), 2)
     return Response({
         'payments': [_finance_payment_to_dict(x) for x in payments],
-        'expenses': [_finance_expense_to_dict(x) for x in expenses],
+        'expenses': expense_list,
         'totals': {
             'total_payments': total_payments,
             'total_expenses': total_expenses,
-            'client_money_remaining_with_us': total_payments - total_expenses,
+            'client_money_remaining_with_us': round(total_payments - total_expenses, 2),
         },
     })
 
@@ -4790,6 +5140,62 @@ def _section_for_request(module_key, title):
     return 'طلبات'
 
 
+def _infer_treasury_section(category, notes, transaction_type):
+    """
+    يملأ عمود القسم للعرض عندما يكون section فارغاً في قاعدة البيانات:
+    يستخرج module_key من notes (سداد طلب / صافي خزنة / إلغاء سداد) أو من (من صفحة ...).
+    """
+    cat = (category or '').strip()
+    note = (notes or '').strip()
+    tx = (transaction_type or '').strip().lower()
+    patterns = (
+        r'صاف[ٍي]\s*خزنة\s+(\S+?)/([a-f0-9-]{36})',
+        r'سداد\s+طلب\s+(\S+?)/([a-f0-9-]{36})',
+        r'إلغاء\s+سداد\s+طلب\s+(\S+?)/([a-f0-9-]{36})',
+    )
+    for pat in patterns:
+        m = re.search(pat, note, re.IGNORECASE)
+        if m:
+            mk_raw, _rid = m.group(1), m.group(2)
+            mk = MODULE_KEY_ALIASES.get(mk_raw, mk_raw)
+            title_guess = ''
+            if mk == 'marketing_order':
+                title_guess = re.sub(r'^\s*سداد\s+طلب\s*[-–]\s*', '', cat, flags=re.IGNORECASE).strip()
+                title_guess = re.sub(r'^\s*إلغاء\s+سداد\s*[-–]\s*', '', title_guess, flags=re.IGNORECASE).strip()
+                title_guess = re.sub(r'^\s*تصحيح\s+سداد\s*[-–]\s*', '', title_guess, flags=re.IGNORECASE).strip()
+                title_guess = re.sub(r'^\s*إلغاء\s+جزء\s+من\s+سداد\s*[-–]\s*', '', title_guess, flags=re.IGNORECASE).strip()
+            return _section_for_request(mk, title_guess or cat)
+    mfp = re.search(r'\(\s*من\s+صفحة\s+([^)]+)\)', note)
+    if mfp:
+        fp = (mfp.group(1) or '').strip()
+        low = fp.lower()
+        if 'خدمات' in fp and 'مكتب' in fp:
+            return 'خدمات مكتبية'
+        if 'منتج' in fp or 'مخزن' in fp or fp == 'إدارة المنتجات':
+            return 'ادارة المنتجات'
+        if 'تسويق' in fp or 'marketing' in low or 'order' in low:
+            return 'طلبات'
+        if 'pharmacy' in low or 'ترخيص' in fp or 'صيدل' in fp:
+            return 'تراخيص واستشارات قانونية'
+        if 'قانون' in fp or 'استشارة' in fp or 'legal' in low:
+            return 'تراخيص واستشارات قانونية'
+        if 'ماليات' in fp or 'finance' in low:
+            return 'الشركة'
+    if tx == 'transfer':
+        return 'الشركة'
+    if 'موافقة إيداع معل' in note or 'موافقة إيداع معلّق' in note:
+        if 'ترخيص' in note or 'استشارة' in note:
+            return 'تراخيص واستشارات قانونية'
+        if 'مكتبية' in note or 'خدمة مكتبية' in note:
+            return 'خدمات مكتبية'
+        if 'تسويق' in note or 'طلب تسويق' in note:
+            return 'طلبات'
+    cat_low = cat.lower()
+    if 'بيع مخزن' in cat or 'inventory' in cat_low:
+        return 'ادارة المنتجات'
+    return ''
+
+
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def finance_sections_accounts(request):
@@ -4826,12 +5232,24 @@ def finance_sections_accounts(request):
         tt[t] = int(tt.get(t, 0) or 0) + 1
 
     paid_map = {s: 0.0 for s in all_sections}
+    paid_cash_map = {s: 0.0 for s in all_sections}
+    paid_bank_map = {s: 0.0 for s in all_sections}
+    def _finance_method_bucket(method):
+        m = (method or '').strip().lower()
+        if (not m) or 'cash' in m or 'كاش' in m or 'نقد' in m:
+            return 'cash'
+        return 'bank'
     for p in pay_qs:
         d = (p.payment_date or '')[:10]
         if d and (d < date_from or d > date_to):
             continue
         sec = _section_for_request(getattr(p, 'module_key', ''), '')
-        paid_map[sec] = paid_map.get(sec, 0.0) + _safe_float(p.amount)
+        amt = _safe_float(p.amount)
+        paid_map[sec] = paid_map.get(sec, 0.0) + amt
+        if _finance_method_bucket(getattr(p, 'method', '')) == 'bank':
+            paid_bank_map[sec] = paid_bank_map.get(sec, 0.0) + amt
+        else:
+            paid_cash_map[sec] = paid_cash_map.get(sec, 0.0) + amt
 
     exp_map = {s: 0.0 for s in all_sections}
     for x in exp_qs:
@@ -4839,9 +5257,38 @@ def finance_sections_accounts(request):
         if d and (d < date_from or d > date_to):
             continue
         sec = _section_for_request(getattr(x, 'module_key', ''), '')
-        exp_map[sec] = exp_map.get(sec, 0.0) + _safe_float(x.amount)
+        if sec in exp_map:
+            exp_map[sec] = exp_map.get(sec, 0.0) + _safe_float(x.amount)
+
+    # مصاريف الخدمة من حقول الطلب (وليس فقط من finance_expense_transactions)
+    service_exp_map = {s: 0.0 for s in all_sections}
+    for s in all_sections:
+        for mk, rid in req_ids_by_section.get(s, set()):
+            service_exp_map[s] += _service_expenses_on_request_row(mk, rid)
+
+    # مصروفات الخزنة (حركات expense) — توزيع القسم من section أو من استنتاج الملاحظات
+    treasury_exp_map = {s: 0.0 for s in all_sections}
+    trexp_qs = TreasuryTransaction.objects.filter(transaction_type='expense')
+    if branch:
+        trexp_qs = trexp_qs.filter(Q(branch=branch) | Q(branch__isnull=True) | Q(branch=''))
+    if date_from:
+        trexp_qs = trexp_qs.filter(transaction_date__gte=date_from)
+    if date_to:
+        trexp_qs = trexp_qs.filter(transaction_date__lte=date_to)
+    for tx in trexp_qs:
+        sec_tx = (getattr(tx, 'section', None) or '').strip()
+        if not sec_tx:
+            sec_tx = _infer_treasury_section(
+                getattr(tx, 'category', None),
+                getattr(tx, 'notes', None),
+                getattr(tx, 'transaction_type', None),
+            )
+        if sec_tx in treasury_exp_map:
+            treasury_exp_map[sec_tx] += _safe_float(tx.amount)
 
     dep_map = {s: 0.0 for s in all_sections}
+    dep_cash_map = {s: 0.0 for s in all_sections}
+    dep_bank_map = {s: 0.0 for s in all_sections}
     dep_qs = TreasuryTransaction.objects.filter(transaction_type='deposit')
     if branch:
         dep_qs = dep_qs.filter(Q(branch=branch) | Q(branch__isnull=True) | Q(branch=''))
@@ -4852,15 +5299,28 @@ def finance_sections_accounts(request):
     for d in dep_qs:
         sec = (getattr(d, 'section', None) or '').strip()
         if sec in dep_map:
-            dep_map[sec] = dep_map.get(sec, 0.0) + _safe_float(d.amount)
+            amt = _safe_float(d.amount)
+            dep_map[sec] = dep_map.get(sec, 0.0) + amt
+            pm = (getattr(d, 'payment_method', None) or 'cash').strip().lower()
+            if pm == 'bank':
+                dep_bank_map[sec] = dep_bank_map.get(sec, 0.0) + amt
+            else:
+                dep_cash_map[sec] = dep_cash_map.get(sec, 0.0) + amt
 
     rows = []
     for s in selected_sections:
         requests_count = len(req_ids_by_section.get(s, set()))
         paid_total = round(_safe_float(paid_map.get(s, 0)), 2)
         deposits_total = round(_safe_float(dep_map.get(s, 0)), 2)
+        cash_total = round(_safe_float(paid_cash_map.get(s, 0)) + _safe_float(dep_cash_map.get(s, 0)), 2)
+        bank_total = round(_safe_float(paid_bank_map.get(s, 0)) + _safe_float(dep_bank_map.get(s, 0)), 2)
         paid_plus_deposits = round(paid_total + deposits_total, 2)
-        expenses_total = round(_safe_float(exp_map.get(s, 0)), 2)
+        expenses_total = round(
+            _safe_float(exp_map.get(s, 0))
+            + _safe_float(service_exp_map.get(s, 0))
+            + _safe_float(treasury_exp_map.get(s, 0)),
+            2,
+        )
         types_dict = req_types_by_section.get(s, {}) or {}
         top_types = sorted(types_dict.items(), key=lambda x: (-int(x[1] or 0), x[0]))[:3]
         types_summary = ' | '.join([f'{name} ({count})' for name, count in top_types])
@@ -4869,6 +5329,8 @@ def finance_sections_accounts(request):
             'requests_count': requests_count,
             'paid_total': paid_total,
             'deposits_total': deposits_total,
+            'cash_total': cash_total,
+            'bank_total': bank_total,
             'paid_plus_deposits': paid_plus_deposits,
             'expenses_total': expenses_total,
             'request_types_summary': types_summary,
@@ -4879,6 +5341,8 @@ def finance_sections_accounts(request):
         'requests_count': sum(r['requests_count'] for r in rows),
         'paid_total': round(sum(r['paid_total'] for r in rows), 2),
         'deposits_total': round(sum(r.get('deposits_total', 0) for r in rows), 2),
+        'cash_total': round(sum(r.get('cash_total', 0) for r in rows), 2),
+        'bank_total': round(sum(r.get('bank_total', 0) for r in rows), 2),
         'paid_plus_deposits': round(sum(r.get('paid_plus_deposits', 0) for r in rows), 2),
         'expenses_total': round(sum(r['expenses_total'] for r in rows), 2),
     }
@@ -5045,11 +5509,23 @@ def finance_employee_closing_report(request):
         return s if s else '— بدون اسم مستخدم —'
 
     by_pay = defaultdict(float)
+    by_pay_cash = defaultdict(float)
+    by_pay_bank = defaultdict(float)
     by_exp = defaultdict(float)
     by_req = defaultdict(set)
+    def payment_bucket(method):
+        m = (method or '').strip().lower()
+        if (not m) or 'cash' in m or 'كاش' in m or 'نقد' in m:
+            return 'cash'
+        return 'bank'
     for p in payments_e:
         u = norm_user(p.get('created_by_username'))
-        by_pay[u] += float(p['amount'] or 0)
+        amt = float(p['amount'] or 0)
+        by_pay[u] += amt
+        if payment_bucket(p.get('method')) == 'bank':
+            by_pay_bank[u] += amt
+        else:
+            by_pay_cash[u] += amt
         by_req[u].add((p['module_key'], p['request_id']))
     for e in expenses_e:
         u = norm_user(e.get('created_by_username'))
@@ -5079,11 +5555,15 @@ def finance_employee_closing_report(request):
             'username': u,
             'distinct_requests_count': len(by_req[u]),
             'payments_total': pt,
+            'payments_cash_total': round(float(by_pay_cash[u]), 2),
+            'payments_bank_total': round(float(by_pay_bank[u]), 2),
             'expenses_total': et,
             'net_handover': round(pt - et, 2),
         })
 
     total_pay = round(sum(by_pay.values()), 2)
+    total_pay_cash = round(sum(by_pay_cash.values()), 2)
+    total_pay_bank = round(sum(by_pay_bank.values()), 2)
     total_exp = round(sum(float(service_map.get(k, 0) or 0) for k in pay_keys), 2)
 
     selected = None
@@ -5093,6 +5573,8 @@ def finance_employee_closing_report(request):
         sel_e = [x for x in expenses_e if norm_user(x.get('created_by_username')) == uf]
         req_set = {(x['module_key'], x['request_id']) for x in sel_p}
         pt = round(sum(float(x['amount'] or 0) for x in sel_p), 2)
+        pt_cash = round(sum(float(x['amount'] or 0) for x in sel_p if payment_bucket(x.get('method')) == 'cash'), 2)
+        pt_bank = round(sum(float(x['amount'] or 0) for x in sel_p if payment_bucket(x.get('method')) == 'bank'), 2)
         svc_rows = []
         svc_sum = 0.0
         for mk, rid in sorted(req_set, key=lambda t: (t[0] or '', t[1] or '')):
@@ -5115,6 +5597,8 @@ def finance_employee_closing_report(request):
             'service_expense_breakdown': svc_rows,
             'distinct_requests_count': len(req_set),
             'payments_total': pt,
+            'payments_cash_total': pt_cash,
+            'payments_bank_total': pt_bank,
             'expenses_total': et,
             'finance_expenses_logged_total': finance_logged,
             'net_handover': round(pt - et, 2),
@@ -5128,6 +5612,8 @@ def finance_employee_closing_report(request):
         'by_employee': by_employee,
         'totals': {
             'payments_total': total_pay,
+            'payments_cash_total': total_pay_cash,
+            'payments_bank_total': total_pay_bank,
             'expenses_total': total_exp,
             'net_profit': round(total_pay - total_exp, 2),
         },

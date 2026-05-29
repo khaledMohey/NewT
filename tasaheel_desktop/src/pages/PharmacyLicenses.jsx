@@ -1530,13 +1530,17 @@ const PharmacyLicenses = () => {
       })
       const result = await dataApi.createPharmacyLicense(data)
       if (result?.success) {
-        await dataApi.syncFinanceRequestRecord({
+        const finUp = await dataApi.syncFinancePharmacyLegalAwaitingTreasury({
           moduleKey: 'pharmacy_license',
           requestId: data.id,
           title: data.license_type || 'ترخيص',
-          payload: { price: data.net_amount, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
+          syncPayload: dataApi.pharmacyLicenseFinanceSyncPayload(data),
+          treasuryFromPage: 'pharmacy_licenses',
+          treasuryCategory: 'سداد عميل — ترخيص صيدلية',
         })
-        showToast('تم التسجيل بنجاح', 'success')
+        if (finUp?.syncRes?.success === false) showToast(finUp.syncRes.error || 'تم الحفظ لكن فشل تسجيل الماليات', 'error')
+        else if (finUp?.pendRes?.success === false && (finUp?.delta || 0) > 0) showToast(finUp.pendRes.error || 'تم الحفظ لكن فشل إرسال المبلغ لاعتماد الماليات', 'warning')
+        else showToast('تم التسجيل بنجاح', 'success')
         setFormData(initialFormData)
         setLocationNotesDraft('')
         setLocationData(initialLocationData)
@@ -1664,13 +1668,17 @@ const PharmacyLicenses = () => {
       const result = await dataApi.createPharmacyLicense(data)
       if (result?.success) {
         const transferTitle = isWarehouseTransfer ? 'نقل الملكية - مخزن' : 'نقل الملكية - صيدلية'
-        await dataApi.syncFinanceRequestRecord({
+        const finUp = await dataApi.syncFinancePharmacyLegalAwaitingTreasury({
           moduleKey: 'pharmacy_license',
           requestId: data.id,
           title: transferTitle,
-          payload: { price: data.net_amount, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
+          syncPayload: dataApi.pharmacyLicenseFinanceSyncPayload(data),
+          treasuryFromPage: 'pharmacy_licenses',
+          treasuryCategory: 'سداد عميل — نقل ملكية',
         })
-        showToast('تم التسجيل بنجاح', 'success')
+        if (finUp?.syncRes?.success === false) showToast(finUp.syncRes.error || 'تم الحفظ لكن فشل تسجيل الماليات', 'error')
+        else if (finUp?.pendRes?.success === false && (finUp?.delta || 0) > 0) showToast(finUp.pendRes.error || 'تم الحفظ لكن فشل إرسال المبلغ لاعتماد الماليات', 'warning')
+        else showToast('تم التسجيل بنجاح', 'success')
         if (isWarehouseTransfer) {
           setTransferWarehouseNotesDraft('')
           setTransferWarehouseLocationNotesDraft('')
@@ -1729,13 +1737,17 @@ const PharmacyLicenses = () => {
           setTransferNotesDraft('')
           setTransferData(mergedPharmacy)
         }
-        await dataApi.syncFinanceRequestRecord({
+        const finUp = await dataApi.syncFinancePharmacyLegalAwaitingTreasury({
           moduleKey: 'pharmacy_license',
           requestId: selectedLicense.id,
           title: isWarehouseTransfer ? 'نقل الملكية - مخزن' : 'نقل الملكية - صيدلية',
-          payload: { price: data.net_amount, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
+          syncPayload: dataApi.pharmacyLicenseFinanceSyncPayload(data),
+          treasuryFromPage: 'pharmacy_licenses',
+          treasuryCategory: 'سداد عميل — نقل ملكية',
         })
-        showToast('تم تحديث البيانات بنجاح', 'success')
+        if (finUp?.syncRes?.success === false) showToast(finUp.syncRes.error || 'تم الحفظ لكن فشل تسجيل الماليات', 'error')
+        else if (finUp?.pendRes?.success === false && (finUp?.delta || 0) > 0) showToast(finUp.pendRes.error || 'تم الحفظ لكن فشل إرسال المبلغ لاعتماد الماليات', 'warning')
+        else showToast('تم تحديث البيانات بنجاح', 'success')
         fetchSavedRecords(recordsSearch)
         refreshFollowUpRecords()
       } else {
@@ -1889,13 +1901,17 @@ const PharmacyLicenses = () => {
       })
       const result = await dataApi.createPharmacyLicense(data)
       if (result?.success) {
-        await dataApi.syncFinanceRequestRecord({
+        const finUp = await dataApi.syncFinancePharmacyLegalAwaitingTreasury({
           moduleKey: 'pharmacy_license',
           requestId: data.id,
           title: 'تجديد مدة سريان مخزن',
-          payload: { price: data.net_amount, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
+          syncPayload: dataApi.pharmacyLicenseFinanceSyncPayload(data),
+          treasuryFromPage: 'pharmacy_licenses',
+          treasuryCategory: 'سداد عميل — تجديد مخزن',
         })
-        showToast('تم التسجيل بنجاح', 'success')
+        if (finUp?.syncRes?.success === false) showToast(finUp.syncRes.error || 'تم الحفظ لكن فشل تسجيل الماليات', 'error')
+        else if (finUp?.pendRes?.success === false && (finUp?.delta || 0) > 0) showToast(finUp.pendRes.error || 'تم الحفظ لكن فشل إرسال المبلغ لاعتماد الماليات', 'warning')
+        else showToast('تم التسجيل بنجاح', 'success')
         setRenewalNotesDraft('')
         setRenewalLocationNotesDraft('')
         setRenewalWarehouseData(initialRenewalWarehouseData)
@@ -1923,13 +1939,17 @@ const PharmacyLicenses = () => {
         setRenewalNotesDraft('')
         setRenewalLocationNotesDraft('')
         setRenewalWarehouseData(rw)
-        await dataApi.syncFinanceRequestRecord({
+        const finUp = await dataApi.syncFinancePharmacyLegalAwaitingTreasury({
           moduleKey: 'pharmacy_license',
           requestId: selectedLicense.id,
           title: 'تجديد مدة سريان مخزن',
-          payload: { price: data.net_amount, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
+          syncPayload: dataApi.pharmacyLicenseFinanceSyncPayload(data),
+          treasuryFromPage: 'pharmacy_licenses',
+          treasuryCategory: 'سداد عميل — تجديد مخزن',
         })
-        showToast('تم تحديث البيانات بنجاح', 'success')
+        if (finUp?.syncRes?.success === false) showToast(finUp.syncRes.error || 'تم الحفظ لكن فشل تسجيل الماليات', 'error')
+        else if (finUp?.pendRes?.success === false && (finUp?.delta || 0) > 0) showToast(finUp.pendRes.error || 'تم الحفظ لكن فشل إرسال المبلغ لاعتماد الماليات', 'warning')
+        else showToast('تم تحديث البيانات بنجاح', 'success')
         fetchSavedRecords(recordsSearch)
         refreshFollowUpRecords()
       } else {
@@ -2012,13 +2032,17 @@ const PharmacyLicenses = () => {
       if (result?.success) {
         setLocationNotesDraft('')
         setLocationData(locFinal)
-        await dataApi.syncFinanceRequestRecord({
+        const finUp = await dataApi.syncFinancePharmacyLegalAwaitingTreasury({
           moduleKey: 'pharmacy_license',
           requestId: selectedLicense.id,
           title: data.license_type || selectedLicense.license_type || 'تحديث ترخيص',
-          payload: { price: data.net_amount, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } },
+          syncPayload: dataApi.pharmacyLicenseFinanceSyncPayload(data),
+          treasuryFromPage: 'pharmacy_licenses',
+          treasuryCategory: 'سداد عميل — ترخيص صيدلية',
         })
-        showToast('تم تحديث البيانات بنجاح', 'success')
+        if (finUp?.syncRes?.success === false) showToast(finUp.syncRes.error || 'تم الحفظ لكن فشل تسجيل الماليات', 'error')
+        else if (finUp?.pendRes?.success === false && (finUp?.delta || 0) > 0) showToast(finUp.pendRes.error || 'تم الحفظ لكن فشل إرسال المبلغ لاعتماد الماليات', 'warning')
+        else showToast('تم تحديث البيانات بنجاح', 'success')
         fetchSavedRecords(recordsSearch)
         refreshFollowUpRecords()
       } else {
@@ -2129,19 +2153,21 @@ const PharmacyLicenses = () => {
       })
       const result = await dataApi.createPharmacyLicense(data)
       if (result?.success) {
-        await dataApi.syncFinanceRequestRecord({
+        const syncPayload = dataApi.pharmacyLicenseFinanceSyncPayload(data, {
+          daily_withholding: areasFinal.daily_withholding,
+          daily_withholding_reason: areasFinal.daily_withholding_reason,
+        })
+        const finUp = await dataApi.syncFinancePharmacyLegalAwaitingTreasury({
           moduleKey: 'pharmacy_license',
           requestId: data.id,
           title: data.license_type,
-          payload: {
-            price: data.net_amount,
-            paid_amount: data.amount_paid,
-            client_data: { client_name: data.client_name },
-            daily_withholding: areasFinal.daily_withholding,
-            daily_withholding_reason: areasFinal.daily_withholding_reason,
-          },
+          syncPayload,
+          treasuryFromPage: 'pharmacy_licenses',
+          treasuryCategory: 'سداد عميل — تعديل رسم هندسي',
         })
-        showToast('تم التسجيل بنجاح', 'success')
+        if (finUp?.syncRes?.success === false) showToast(finUp.syncRes.error || 'تم الحفظ لكن فشل تسجيل الماليات', 'error')
+        else if (finUp?.pendRes?.success === false && (finUp?.delta || 0) > 0) showToast(finUp.pendRes.error || 'تم الحفظ لكن فشل إرسال المبلغ لاعتماد الماليات', 'warning')
+        else showToast('تم التسجيل بنجاح', 'success')
         setAreasNotesDraft('')
         setAreasData(initialAreasData)
         fetchSavedRecords(recordsSearch)
@@ -2185,19 +2211,21 @@ const PharmacyLicenses = () => {
       if (result?.success) {
         setAreasNotesDraft('')
         setAreasData(areasFinal)
-        await dataApi.syncFinanceRequestRecord({
+        const syncPayload = dataApi.pharmacyLicenseFinanceSyncPayload(data, {
+          daily_withholding: areasFinal.daily_withholding,
+          daily_withholding_reason: areasFinal.daily_withholding_reason,
+        })
+        const finUp = await dataApi.syncFinancePharmacyLegalAwaitingTreasury({
           moduleKey: 'pharmacy_license',
           requestId: selectedLicense.id,
           title: data.license_type || selectedLicense.license_type || 'تحديث ترخيص',
-          payload: {
-            price: data.net_amount,
-            paid_amount: data.amount_paid,
-            client_data: { client_name: data.client_name },
-            daily_withholding: areasFinal.daily_withholding,
-            daily_withholding_reason: areasFinal.daily_withholding_reason,
-          },
+          syncPayload,
+          treasuryFromPage: 'pharmacy_licenses',
+          treasuryCategory: 'سداد عميل — تعديل رسم هندسي',
         })
-        showToast('تم تحديث البيانات بنجاح', 'success')
+        if (finUp?.syncRes?.success === false) showToast(finUp.syncRes.error || 'تم الحفظ لكن فشل تسجيل الماليات', 'error')
+        else if (finUp?.pendRes?.success === false && (finUp?.delta || 0) > 0) showToast(finUp.pendRes.error || 'تم الحفظ لكن فشل إرسال المبلغ لاعتماد الماليات', 'warning')
+        else showToast('تم تحديث البيانات بنجاح', 'success')
         fetchSavedRecords(recordsSearch)
         refreshFollowUpRecords()
       } else {
@@ -2256,8 +2284,17 @@ const PharmacyLicenses = () => {
       }
       const result = await dataApi.createPharmacyLicense(data)
       if (result?.success) {
-        await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: data.id, title: 'استخراج بدل فاقد', payload: { price: data.net_amount, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
-        showToast('تم التسجيل بنجاح', 'success')
+        const finUp = await dataApi.syncFinancePharmacyLegalAwaitingTreasury({
+          moduleKey: 'pharmacy_license',
+          requestId: data.id,
+          title: 'استخراج بدل فاقد',
+          syncPayload: dataApi.pharmacyLicenseFinanceSyncPayload(data),
+          treasuryFromPage: 'pharmacy_licenses',
+          treasuryCategory: 'سداد عميل — بدل فاقد',
+        })
+        if (finUp?.syncRes?.success === false) showToast(finUp.syncRes.error || 'تم الحفظ لكن فشل تسجيل الماليات', 'error')
+        else if (finUp?.pendRes?.success === false && (finUp?.delta || 0) > 0) showToast(finUp.pendRes.error || 'تم الحفظ لكن فشل إرسال المبلغ لاعتماد الماليات', 'warning')
+        else showToast('تم التسجيل بنجاح', 'success')
         setExtractReplaceData(initialExtractReplaceData)
         fetchSavedRecords(recordsSearch)
       } else {
@@ -2294,19 +2331,21 @@ const PharmacyLicenses = () => {
       }
       const result = await dataApi.createPharmacyLicense(data)
       if (result?.success) {
-        await dataApi.syncFinanceRequestRecord({
+        const syncPayload = dataApi.pharmacyLicenseFinanceSyncPayload(data, {
+          daily_withholding: engineeringData.daily_withholding,
+          daily_withholding_reason: engineeringData.daily_withholding_reason,
+        })
+        const finUp = await dataApi.syncFinancePharmacyLegalAwaitingTreasury({
           moduleKey: 'pharmacy_license',
           requestId: data.id,
           title: 'تعديل رسم هندسي',
-          payload: {
-            price: data.net_amount,
-            paid_amount: data.amount_paid,
-            client_data: { client_name: data.client_name },
-            daily_withholding: engineeringData.daily_withholding,
-            daily_withholding_reason: engineeringData.daily_withholding_reason,
-          },
+          syncPayload,
+          treasuryFromPage: 'pharmacy_licenses',
+          treasuryCategory: 'سداد عميل — رسم هندسي',
         })
-        showToast('تم التسجيل بنجاح', 'success')
+        if (finUp?.syncRes?.success === false) showToast(finUp.syncRes.error || 'تم الحفظ لكن فشل تسجيل الماليات', 'error')
+        else if (finUp?.pendRes?.success === false && (finUp?.delta || 0) > 0) showToast(finUp.pendRes.error || 'تم الحفظ لكن فشل إرسال المبلغ لاعتماد الماليات', 'warning')
+        else showToast('تم التسجيل بنجاح', 'success')
         setEngineeringData(initialEngineeringData)
         fetchSavedRecords(recordsSearch)
       } else {
@@ -2343,8 +2382,17 @@ const PharmacyLicenses = () => {
       }
       const result = await dataApi.createPharmacyLicense(data)
       if (result?.success) {
-        await dataApi.syncFinanceRequestRecord({ moduleKey: 'pharmacy_license', requestId: data.id, title: 'إلغاء ترخيص', payload: { price: data.net_amount, paid_amount: data.amount_paid, client_data: { client_name: data.client_name } } })
-        showToast('تم التسجيل بنجاح', 'success')
+        const finUp = await dataApi.syncFinancePharmacyLegalAwaitingTreasury({
+          moduleKey: 'pharmacy_license',
+          requestId: data.id,
+          title: 'إلغاء ترخيص',
+          syncPayload: dataApi.pharmacyLicenseFinanceSyncPayload(data),
+          treasuryFromPage: 'pharmacy_licenses',
+          treasuryCategory: 'سداد عميل — إلغاء ترخيص',
+        })
+        if (finUp?.syncRes?.success === false) showToast(finUp.syncRes.error || 'تم الحفظ لكن فشل تسجيل الماليات', 'error')
+        else if (finUp?.pendRes?.success === false && (finUp?.delta || 0) > 0) showToast(finUp.pendRes.error || 'تم الحفظ لكن فشل إرسال المبلغ لاعتماد الماليات', 'warning')
+        else showToast('تم التسجيل بنجاح', 'success')
         setCancelLicenseData(initialCancelLicenseData)
         fetchSavedRecords(recordsSearch)
       } else {

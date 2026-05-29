@@ -34,6 +34,7 @@ const IconStar = () => <svg className="w-4 h-4" fill="currentColor" viewBox="0 0
 const IconChevronDown = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" /></svg>
 const IconChevronLeft = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" /></svg>
 const IconSync = () => <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" /></svg>
+const IconTrash = () => <svg className="w-7 h-7" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" /></svg>
 
 const getTimeGreeting = (t) => {
   const h = new Date().getHours()
@@ -153,6 +154,7 @@ const sections = [
     title: 'الإدارة',
     items: [
       { id: 'employees', title: 'تسجيل الموظفين', Icon: IconUsers, path: '/employees', description: 'إدارة وتسجيل الموظفين', gradient: 'from-cyan-500 to-blue-600' },
+      { id: 'admin-data-reset', title: 'تصفير البيانات', Icon: IconTrash, path: '/admin/data-reset', description: 'مسح صفوف الجداول عبر السيرفر (مدير فقط)', gradient: 'from-red-600 to-rose-800' },
       { id: 'monthly-targets', title: 'التارجت الشهري', Icon: IconTrend, path: '/monthly-targets', description: 'إدارة تارجت الصفحات الشهري', gradient: 'from-fuchsia-500 to-violet-600' },
       { id: 'alerts', title: 'التنبيهات', Icon: IconBell, path: '/alerts', description: 'طلبات قريبة من موعد الإنجاز', gradient: 'from-amber-500 to-orange-600' },
       { id: 'reports', title: 'تقارير', Icon: IconChart, path: '/reports', description: 'عرض التقارير', gradient: 'from-cyan-500 to-blue-600' },
@@ -256,7 +258,7 @@ const Dashboard = () => {
   const visibleSections = useMemo(() => {
     return filteredSections.map((section) => {
       const visibleItems = section.items.filter((page) =>
-        page.id === 'employees' || page.id === 'monthly-targets' ? user?.role === 'Admin'
+        page.id === 'employees' || page.id === 'monthly-targets' || page.id === 'admin-data-reset' ? user?.role === 'Admin'
         : page.id === 'alerts' ? true
         : page.id === 'product-management' ? (hasPermission('product-management') || hasPermission('finances'))
         : hasPermission(page.id)
@@ -267,7 +269,7 @@ const Dashboard = () => {
 
   const recentFiltered = useMemo(() => {
     return recentItems.filter((r) => {
-      if ((r.id === 'employees' || r.id === 'monthly-targets') && user?.role !== 'Admin') return false
+      if ((r.id === 'employees' || r.id === 'monthly-targets' || r.id === 'admin-data-reset') && user?.role !== 'Admin') return false
       if (r.id === 'product-management') return hasPermission('product-management') || hasPermission('finances')
       if (r.id !== 'employees' && r.id !== 'alerts' && !hasPermission(r.id)) return false
       return true
@@ -286,10 +288,11 @@ const Dashboard = () => {
 
   const Card = ({ page, badge, showPin = true }) => {
     const isPinned = pinnedIds.includes(page.id)
-    const canShow = (page.id === 'employees' || page.id === 'monthly-targets') ? user?.role === 'Admin' : page.id === 'alerts' ? true : page.id === 'product-management' ? (hasPermission('product-management') || hasPermission('finances')) : hasPermission(page.id)
+    const canShow = (page.id === 'employees' || page.id === 'monthly-targets' || page.id === 'admin-data-reset') ? user?.role === 'Admin' : page.id === 'alerts' ? true : page.id === 'product-management' ? (hasPermission('product-management') || hasPermission('finances')) : hasPermission(page.id)
     if (!canShow) return null
     return (
       <div
+        data-app-route={page.path}
         onClick={(e) => handleNavigate(page, e)}
         className="group cursor-pointer animate-[slide-up_0.5s_ease-out] h-full"
       >
@@ -414,6 +417,7 @@ const Dashboard = () => {
               )}
               {alertsCount > 0 && (
                 <div
+                  data-app-route="/alerts"
                   onClick={() => navigate('/alerts')}
                   className="flex items-center gap-3 px-4 py-2 rounded-xl bg-amber-500/15 border border-amber-500/30 cursor-pointer hover:bg-amber-500/25 transition-colors"
                 >
@@ -426,32 +430,25 @@ const Dashboard = () => {
                   </div>
                 </div>
               )}
-              {user?.role === 'Admin' ? (
-                <button
-                  type="button"
-                  onClick={() => navigate('/monthly-targets')}
-                  title={t('dashboard.monthlyTargetsOpen')}
-                  className="flex items-center gap-3 px-4 py-2 rounded-xl bg-cyan-500/10 border border-cyan-500/20 cursor-pointer hover:bg-cyan-500/20 hover:border-cyan-500/40 transition-colors text-right"
-                >
-                  <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center shrink-0">
-                    <IconUsers />
+              <button
+                type="button"
+                data-app-route="/profile"
+                onClick={() => navigate('/profile')}
+                title="البروفايل الشخصي"
+                className="flex items-center gap-3 px-4 py-2 rounded-xl bg-cyan-500/10 border border-cyan-500/20 cursor-pointer hover:bg-cyan-500/20 hover:border-cyan-500/40 transition-colors text-right"
+              >
+                {user?.profile_photo_url ? (
+                  <img src={user.profile_photo_url} alt={user?.username || 'profile'} className="w-10 h-10 rounded-lg object-cover border border-cyan-500/30 shrink-0" />
+                ) : (
+                  <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center shrink-0 text-white font-bold">
+                    {(user?.username || 'U').slice(0, 1).toUpperCase()}
                   </div>
-                  <div className="text-right">
-                    <p className="text-xs text-slate-400">{t('dashboard.role')}</p>
-                    <p className="text-sm font-semibold text-cyan-300">{t('navbar.admin')}</p>
-                  </div>
-                </button>
-              ) : (
-                <div className="flex items-center gap-3 px-4 py-2 rounded-xl bg-cyan-500/10 border border-cyan-500/20">
-                  <div className="w-10 h-10 rounded-lg bg-gradient-to-br from-cyan-500 to-blue-600 flex items-center justify-center">
-                    <IconUsers />
-                  </div>
-                  <div className="text-right">
-                    <p className="text-xs text-slate-400">{t('dashboard.role')}</p>
-                    <p className="text-sm font-semibold text-cyan-300">{t('navbar.employee')}</p>
-                  </div>
+                )}
+                <div className="text-right">
+                  <p className="text-xs text-slate-400">{t('dashboard.role')}</p>
+                  <p className="text-sm font-semibold text-cyan-300">{user?.role === 'Admin' ? t('navbar.admin') : t('navbar.employee')}</p>
                 </div>
-              )}
+              </button>
             </div>
           </div>
         </div>
@@ -501,6 +498,8 @@ const Dashboard = () => {
                 return (
                   <button
                     key={page.id}
+                    type="button"
+                    data-app-route={page.path}
                     onClick={() => handleNavigate(page)}
                     className="flex items-center gap-2 px-4 py-2 rounded-xl bg-slate-700/50 hover:bg-cyan-500/20 border border-slate-600/50 hover:border-cyan-500/40 text-white text-sm font-medium transition-all"
                   >

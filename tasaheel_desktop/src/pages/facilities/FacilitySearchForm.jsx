@@ -252,7 +252,7 @@ const FacilitySearchForm = () => {
       <div className="bg-blue-900/80 border-b border-white/10 py-4 px-6">
         <div className="max-w-7xl mx-auto flex items-center justify-between flex-wrap gap-4">
           <div className="flex items-center gap-4">
-            <button onClick={handleBack} className="p-2 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 text-white">
+            <button type="button" data-app-route="/facilities" onClick={handleBack} className="p-2 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 text-white">
               ← رجوع
             </button>
             <LogoImg className="h-12 w-auto object-contain" alt="تساهيل" />

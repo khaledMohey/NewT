@@ -31,7 +31,7 @@ const Pharmacists = () => {
       <div className="bg-blue-900/80 border-b border-white/10 py-4 px-6">
         <div className="max-w-7xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-4">
-            <button onClick={() => navigate('/dashboard')} className="p-2 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 text-white">
+            <button type="button" data-app-route="/dashboard" onClick={() => navigate('/dashboard')} className="p-2 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 text-white">
               ← رجوع
             </button>
             <LogoImg className="h-16 w-auto object-contain" alt="تساهيل" />
@@ -72,6 +72,8 @@ const Pharmacists = () => {
               buttons.map((btn) => (
                 <button
                   key={btn.id}
+                  type="button"
+                  data-app-route={btn.path}
                   onClick={getOnClick(btn)}
                   className="tasaheel-card w-full text-right p-4 rounded-xl bg-slate-700/30 hover:bg-slate-700/50 hover:border-cyan-500/30 border border-transparent transition-all duration-200"
                 >

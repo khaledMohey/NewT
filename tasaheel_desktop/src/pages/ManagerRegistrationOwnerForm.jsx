@@ -188,6 +188,7 @@ export default function ManagerRegistrationOwnerForm() {
           <div className="flex items-center gap-4">
             <button
               type="button"
+              data-app-route="/manager-registration"
               onClick={() => navigate('/manager-registration')}
               className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white transition-colors"
               aria-label="رجوع"
@@ -381,6 +382,7 @@ export default function ManagerRegistrationOwnerForm() {
             </button>
             <button
               type="button"
+              data-app-route="/manager-registration"
               onClick={() => navigate('/manager-registration')}
               className="px-6 py-2.5 rounded-xl bg-slate-600/50 hover:bg-slate-500/50 text-white font-medium transition-colors"
             >

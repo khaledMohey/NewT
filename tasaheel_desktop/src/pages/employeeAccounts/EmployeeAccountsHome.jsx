@@ -24,7 +24,7 @@ const EmployeeAccountsHome = () => {
       <div className="bg-blue-900/80 border-b border-white/10 py-4 px-6">
         <div className="max-w-7xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-4">
-            <button onClick={() => navigate('/dashboard')} className="p-2 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 text-white">← رجوع</button>
+            <button type="button" data-app-route="/dashboard" onClick={() => navigate('/dashboard')} className="p-2 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 text-white">← رجوع</button>
             <LogoImg className="h-16 w-auto object-contain" alt="تساهيل" />
             <div>
               <h1 className="text-2xl font-bold text-white">حسابات الموظفين</h1>
@@ -48,7 +48,7 @@ const EmployeeAccountsHome = () => {
           <h2 className="text-lg font-bold text-slate-300 mb-4">اختيار العملية</h2>
           <div className="grid gap-3">
             {modules.map((m) => (
-              <button key={m.id} onClick={() => navigate(m.path)} className="tasaheel-card w-full text-right p-4 rounded-xl bg-slate-700/30 hover:bg-slate-700/50 border border-transparent hover:border-cyan-500/30 transition-all">
+              <button key={m.id} type="button" data-app-route={m.path} onClick={() => navigate(m.path)} className="tasaheel-card w-full text-right p-4 rounded-xl bg-slate-700/30 hover:bg-slate-700/50 border border-transparent hover:border-cyan-500/30 transition-all">
                 <span className="block font-bold text-white">{m.title}</span>
                 <span className="block text-slate-400 text-sm mt-1">{m.sub}</span>
               </button>

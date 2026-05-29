@@ -6,6 +6,9 @@ and also clears treasury + finance index/transactions used by the finances page.
 
 Run: python manage.py wipe_requests_only --confirm
 
+لمسح جزئي (تراخيص + قانوني + طلبات/عروض تسويق + خدمات مكتبية فقط، دون باقي الطلبات ودون تصفير الخزنة بالكامل):
+  python manage.py clear_licenses_legal_orders_offers_office --confirm
+
 IMPORTANT: Close the backend server and desktop app first to avoid "too many clients" and locks.
 """
 

@@ -2,6 +2,9 @@
 Delete all finance requests (finance_request_index + related payment/expense transactions).
 Run: python manage.py clear_finance_requests
 Add --confirm to skip confirmation.
+
+للمسح الكامل لصفحة الماليات (الخزنة والطلبات المعلقة وسجل الرفض أيضاً):
+  python manage.py clear_finances_page_data --confirm
 """
 from django.core.management.base import BaseCommand
 from core.models import FinanceRequestIndex, FinancePaymentTransaction, FinanceExpenseTransaction

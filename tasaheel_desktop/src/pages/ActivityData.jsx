@@ -490,6 +490,7 @@ const ActivityData = () => {
               <BranchFilter value={branchFilter} onChange={setBranchFilter} />
               <button
                 type="button"
+                data-app-route="/alerts"
                 onClick={() => navigate('/alerts')}
                 className="px-4 py-2 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 text-amber-200"
               >

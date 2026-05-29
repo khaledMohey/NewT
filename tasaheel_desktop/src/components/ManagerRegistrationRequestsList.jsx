@@ -1,5 +1,6 @@
 import { useEffect, useState, useCallback, useMemo } from 'react'
-import { getManagerRegistrationPharmacies } from '../api/dataApi'
+import { getManagerRegistrationPharmacies, deleteManagerRegistrationPharmacy } from '../api/dataApi'
+import { useToast } from '../contexts/ToastContext'
 
 export const MANAGER_REGISTRATION_CHANGED_EVENT = 'manager-registration-changed'
 
@@ -70,9 +71,13 @@ export default function ManagerRegistrationRequestsList({
   listMode = 'unified',
   onRowSelect,
   selectedRequestId = null,
+  /** عند true و listMode=pharmacist_only: زر حذف لكل صف (يعيد الصيدلية المرتبطة للجدول المتاح). */
+  allowDelete = false,
 }) {
+  const { showToast } = useToast()
   const [rows, setRows] = useState([])
   const [loading, setLoading] = useState(true)
+  const [deletingId, setDeletingId] = useState(null)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -136,6 +141,7 @@ export default function ManagerRegistrationRequestsList({
   const pharmacyOnly = listMode === 'pharmacy_only'
   const ownerOnly = listMode === 'owner_only'
   const pharmacistOnly = listMode === 'pharmacist_only'
+  const showDeleteColumn = allowDelete && pharmacistOnly
   const twoColumnLayout = pharmacyOnly || ownerOnly || pharmacistOnly
   const rowInteractive = typeof onRowSelect === 'function'
   const rowCursor = rowInteractive
@@ -149,6 +155,27 @@ export default function ManagerRegistrationRequestsList({
         ? 'bg-cyan-50'
         : 'bg-cyan-500/15'
       : ''
+
+  const handleDeleteRow = async (e, recId) => {
+    e.stopPropagation()
+    if (!recId || deletingId) return
+    if (!window.confirm('حذف هذا الطلب؟ إن وُجدت صيدلية مرتبطة ستعود للظهور في «الصيدليات المتاحة».')) return
+    setDeletingId(recId)
+    try {
+      const res = await deleteManagerRegistrationPharmacy(recId)
+      if (res?.success === false) {
+        showToast(res?.error || 'فشل الحذف', 'error')
+        return
+      }
+      showToast('تم حذف الطلب.', 'success')
+      notifyManagerRegistrationChanged()
+      await load()
+    } catch (err) {
+      showToast(err?.message || 'فشل الحذف', 'error')
+    } finally {
+      setDeletingId(null)
+    }
+  }
 
   return (
     <section className="mt-8" dir="rtl">
@@ -186,7 +213,7 @@ export default function ManagerRegistrationRequestsList({
           </p>
         ) : (
           <div className="mt-4 overflow-x-auto rounded-xl border border-slate-200/20">
-            <table className={`w-full text-sm text-right ${twoColumnLayout ? 'min-w-[640px]' : 'min-w-[520px]'}`}>
+            <table className={`w-full text-sm text-right ${twoColumnLayout ? 'min-w-[640px]' : 'min-w-[520px]'} ${showDeleteColumn ? 'min-w-[720px]' : ''}`}>
               <thead>
                 <tr className={`border-b ${isLight ? 'border-slate-200' : 'border-white/10'}`}>
                   {!twoColumnLayout && <th className={`py-3 px-3 font-medium ${thClass}`}>النوع</th>}
@@ -202,6 +229,9 @@ export default function ManagerRegistrationRequestsList({
                   )}
                   <th className={`py-3 px-3 font-medium ${thClass}`}>تاريخ الحاجة للمدير</th>
                   <th className={`py-3 px-3 font-medium ${thClass}`}>تاريخ التسجيل</th>
+                  {showDeleteColumn ? (
+                    <th className={`py-3 px-3 font-medium ${thClass} w-24`}>حذف</th>
+                  ) : null}
                 </tr>
               </thead>
               <tbody>
@@ -247,6 +277,22 @@ export default function ManagerRegistrationRequestsList({
                       )}
                       <td className={`py-3 px-3 ${tdMuted}`}>{formatDateShort(rec.manager_needed_date)}</td>
                       <td className={`py-3 px-3 ${tdMuted}`}>{formatDateShort(rec.created_at)}</td>
+                      {showDeleteColumn ? (
+                        <td className="py-3 px-3">
+                          <button
+                            type="button"
+                            onClick={(e) => handleDeleteRow(e, rec.id)}
+                            disabled={deletingId === rec.id}
+                            className={`px-2 py-1 rounded-lg text-xs font-medium border transition-colors ${
+                              isLight
+                                ? 'border-red-200 text-red-700 hover:bg-red-50 disabled:opacity-50'
+                                : 'border-red-500/40 text-red-200 hover:bg-red-500/10 disabled:opacity-50'
+                            }`}
+                          >
+                            {deletingId === rec.id ? '…' : 'حذف'}
+                          </button>
+                        </td>
+                      ) : null}
                     </tr>
                   )
                 })}

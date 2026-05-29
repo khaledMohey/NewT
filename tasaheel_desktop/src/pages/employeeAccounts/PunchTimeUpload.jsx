@@ -42,7 +42,7 @@ const PunchTimeUpload = () => {
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900">
       <div className="bg-blue-900/80 border-b border-white/10 py-4 px-6">
         <div className="max-w-7xl mx-auto flex items-center gap-4">
-          <button onClick={() => navigate('/employee-accounts')} className="p-2 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 text-white">← رجوع</button>
+          <button type="button" data-app-route="/employee-accounts" onClick={() => navigate('/employee-accounts')} className="p-2 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 text-white">← رجوع</button>
           <div>
             <h1 className="text-xl font-bold text-white">رفع ملف البصمة</h1>
             <p className="text-slate-400 text-sm">رفع Excel البصمة — يحسب الساعات والتأخير والخصم والراتب. يستخدم الإجازات والمكافآت والخصومات والسلف من ملف الموظف المالي</p>

@@ -26,6 +26,8 @@ const Navbar = () => {
           <div className="flex items-center gap-4">
             {!isDashboard && (
               <button
+                type="button"
+                data-app-route="/dashboard"
                 onClick={() => navigate('/dashboard')}
                 className="flex items-center gap-2 px-4 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 
                   text-slate-300 hover:text-white transition-all duration-300 text-sm font-medium"
@@ -76,10 +78,24 @@ const Navbar = () => {
                 </svg>
               )}
             </button>
-            <div className="hidden sm:block text-left px-4 py-2 rounded-xl bg-white/5 border border-white/5">
-              <p className="text-sm font-semibold text-white">{user?.username}</p>
-              <p className="text-xs text-cyan-400/90">{user?.role === 'Admin' ? t('navbar.admin') : t('navbar.employee')}</p>
-            </div>
+            <button
+              type="button"
+              onClick={() => navigate('/profile')}
+              title="البروفايل الشخصي"
+              className="hidden sm:flex items-center gap-3 text-left px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/5 hover:border-cyan-500/30 transition-all"
+            >
+              {user?.profile_photo_url ? (
+                <img src={user.profile_photo_url} alt={user?.username || 'profile'} className="w-10 h-10 rounded-xl object-cover border border-cyan-500/30" />
+              ) : (
+                <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-500 to-blue-700 flex items-center justify-center text-white font-bold">
+                  {(user?.username || 'U').slice(0, 1).toUpperCase()}
+                </div>
+              )}
+              <div>
+                <p className="text-sm font-semibold text-white">{user?.username}</p>
+                <p className="text-xs text-cyan-400/90">{user?.role === 'Admin' ? t('navbar.admin') : t('navbar.employee')}</p>
+              </div>
+            </button>
             <button
               onClick={logout}
               className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-red-500/20 hover:bg-red-500/30 

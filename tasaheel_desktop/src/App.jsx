@@ -1,4 +1,4 @@
-import { HashRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom'
+import { HashRouter as Router, Routes, Route, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { useEffect, useState } from 'react'
 import { AuthProvider } from './contexts/AuthContext'
 import { useAuth } from './contexts/AuthContext'
@@ -9,6 +9,7 @@ import ProtectedRoute from './components/ProtectedRoute'
 import Navbar from './components/Navbar'
 import Login from './pages/Login'
 import EmployeeRegistration from './pages/EmployeeRegistration'
+import EmployeeProfile from './pages/EmployeeProfile'
 import SyncStatus from './components/SyncStatus'
 import CustomersList from './pages/CustomersList'
 import EstablishmentsList from './pages/EstablishmentsList'
@@ -51,6 +52,7 @@ import PayrollRun from './pages/employeeAccounts/PayrollRun'
 import EmployeeLedger from './pages/employeeAccounts/EmployeeLedger'
 import Dashboard from './pages/Dashboard'
 import MonthlyTargetsAdmin from './pages/MonthlyTargetsAdmin'
+import AdminDataReset from './pages/AdminDataReset'
 import LogoImg from './components/LogoImg'
 import i18n from './i18n'
 
@@ -108,11 +110,14 @@ function App() {
           {/* خلفية اللوجو - طبقة blur */}
           <LogoBackground />
           <div className="relative z-10">
+          <GlobalNavigationShortcuts />
           <ConditionalLayout electronAPI={window.electronAPI} />
           <Routes>
             <Route path="/login" element={<Login />} />
+            <Route path="/profile" element={<ProtectedRoute><EmployeeProfile /></ProtectedRoute>} />
             <Route path="/employees" element={<ProtectedRoute adminOnly><EmployeeRegistration /></ProtectedRoute>} />
             <Route path="/monthly-targets" element={<ProtectedRoute adminOnly><MonthlyTargetsAdmin /></ProtectedRoute>} />
+            <Route path="/admin/data-reset" element={<ProtectedRoute adminOnly><AdminDataReset /></ProtectedRoute>} />
             <Route path="/customers" element={<ProtectedRoute permission="customers"><CustomersList /></ProtectedRoute>} />
             <Route path="/establishments" element={<ProtectedRoute permission="establishments"><EstablishmentsList /></ProtectedRoute>} />
             <Route path="/pharmacy-licenses" element={<ProtectedRoute permission="pharmacy-licenses"><PharmacyLicenses /></ProtectedRoute>} />
@@ -243,6 +248,105 @@ function ConditionalLayout({ electronAPI }) {
         </div>
       </div>
     </>
+  )
+}
+
+function buildHashAppUrl(hashPath) {
+  const base = String(window.location.href || '').split('#')[0] || window.location.origin + window.location.pathname
+  const p = String(hashPath || '/').trim() || '/'
+  const path = p.startsWith('/') ? p : `/${p}`
+  return `${base}#${path}`
+}
+
+/** رابط تبويب جديد: رابط `<a>`، أو عنصر فيه `data-app-route`، وإلا الصفحة الحالية (HashRouter). */
+function resolveOpenInNewTabUrl(target, reactLocation) {
+  const anchor = target?.closest?.('a[href]')
+  const raw = anchor?.getAttribute?.('href')?.trim()
+  if (raw && !/^javascript:/i.test(raw)) {
+    if (/^https?:\/\//i.test(raw) || raw.startsWith('//')) return raw
+    if (/^mailto:/i.test(raw) || /^tel:/i.test(raw)) return raw
+    if (raw.startsWith('#')) return buildHashAppUrl(raw.slice(1))
+    if (raw.startsWith('/')) return buildHashAppUrl(raw)
+    return buildHashAppUrl(`/${raw}`)
+  }
+  if (!target?.closest?.('[data-pin]')) {
+    const routed = target?.closest?.('[data-app-route]')
+    const routeAttr = routed?.getAttribute?.('data-app-route')?.trim()
+    if (routeAttr && !/^javascript:/i.test(routeAttr)) {
+      const r = routeAttr.startsWith('/') ? routeAttr : `/${routeAttr}`
+      return buildHashAppUrl(r)
+    }
+  }
+  const path = `${reactLocation.pathname || '/'}${reactLocation.search || ''}`
+  return buildHashAppUrl(path)
+}
+
+function GlobalNavigationShortcuts() {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const [ctxMenu, setCtxMenu] = useState({ open: false, x: 0, y: 0, urlToOpen: '' })
+
+  useEffect(() => {
+    const isEditableTarget = (t) => {
+      if (!t || !(t instanceof HTMLElement)) return false
+      const tag = (t.tagName || '').toLowerCase()
+      if (tag === 'input' || tag === 'textarea' || tag === 'select') return true
+      if (t.isContentEditable) return true
+      return false
+    }
+
+    const onKeyDown = (e) => {
+      if (e.key !== 'Backspace') return
+      if (isEditableTarget(e.target)) return
+      e.preventDefault()
+      navigate(-1)
+    }
+
+    const onContextMenu = (e) => {
+      e.preventDefault()
+      const urlToOpen = resolveOpenInNewTabUrl(e.target, location)
+      setCtxMenu({ open: true, x: e.clientX, y: e.clientY, urlToOpen })
+    }
+
+    const close = () => setCtxMenu((m) => (m.open ? { ...m, open: false } : m))
+
+    window.addEventListener('keydown', onKeyDown)
+    window.addEventListener('contextmenu', onContextMenu)
+    window.addEventListener('click', close)
+    window.addEventListener('scroll', close, true)
+    window.addEventListener('resize', close)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('contextmenu', onContextMenu)
+      window.removeEventListener('click', close)
+      window.removeEventListener('scroll', close, true)
+      window.removeEventListener('resize', close)
+    }
+  }, [navigate, location])
+
+  const openCurrentInNewTab = () => {
+    const url = ctxMenu.urlToOpen || resolveOpenInNewTabUrl(document.body, location)
+    window.open(url, '_blank', 'noopener,noreferrer')
+    setCtxMenu((m) => ({ ...m, open: false }))
+  }
+
+  if (!ctxMenu.open) return null
+
+  return (
+    <div
+      className="fixed z-[9999] min-w-[170px] rounded-lg border border-slate-600/70 bg-slate-900/95 shadow-xl overflow-hidden"
+      style={{ left: `${ctxMenu.x}px`, top: `${ctxMenu.y}px` }}
+      role="menu"
+      onMouseDown={(e) => e.stopPropagation()}
+    >
+      <button
+        type="button"
+        onClick={openCurrentInNewTab}
+        className="w-full text-left px-3 py-2 text-sm text-slate-100 hover:bg-cyan-600/30"
+      >
+        Open in new tab
+      </button>
+    </div>
   )
 }
 

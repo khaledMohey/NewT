@@ -261,7 +261,7 @@ export default function MarketingOffersFollowUp() {
       <div className="print-hide bg-blue-900/80 border-b border-white/10 py-4 px-6">
         <div className="max-w-7xl mx-auto flex items-center justify-between">
           <div className="flex items-center gap-4">
-            <button onClick={() => navigate('/marketing-offers')} className="p-2 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 text-white">
+            <button type="button" data-app-route="/marketing-offers" onClick={() => navigate('/marketing-offers')} className="p-2 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 text-white">
               ← رجوع
             </button>
             <LogoImg className="h-12 w-auto object-contain" alt="تساهيل" />
@@ -397,6 +397,7 @@ export default function MarketingOffersFollowUp() {
                     <div className="flex gap-2">
                       <button
                         type="button"
+                        data-app-route={ROUTES[item.typeKey]}
                         onClick={(e) => { e.stopPropagation(); handleOpenOrder(item) }}
                         className="px-3 py-1.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-sm"
                       >
@@ -446,6 +447,7 @@ export default function MarketingOffersFollowUp() {
                   {filtered.map((item) => (
                     <tr
                       key={`${item.typeKey}-${item.id}`}
+                      data-app-route={ROUTES[item.typeKey]}
                       onClick={() => handleOpenOrder(item)}
                       className="border-b border-white/5 hover:bg-slate-700/30 cursor-pointer"
                     >

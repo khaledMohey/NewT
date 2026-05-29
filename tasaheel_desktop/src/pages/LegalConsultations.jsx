@@ -448,17 +448,18 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
       const financeTitle = `استشارات قانونية - ${consultationLabel}`
       const res = await dataApi.updateLegalConsultation(selectedRecord.id, payload)
       if (res?.success) {
-        await dataApi.syncFinanceRequestRecord({
+        const syncPayload = dataApi.legalConsultationFinanceSyncPayload(payload.net_amount, payload.paid_amount, clientPayload)
+        const finUp = await dataApi.syncFinancePharmacyLegalAwaitingTreasury({
           moduleKey: 'legal_consultation',
           requestId: selectedRecord.id,
           title: financeTitle,
-          payload: {
-            price: payload.net_amount,
-            paid_amount: payload.paid_amount,
-            client_data: { client_name: clientPayload.client_name },
-          },
+          syncPayload,
+          treasuryFromPage: 'legal_consultations',
+          treasuryCategory: 'سداد عميل — استشارة قانونية',
         })
-        setSuccess('تم حذف الملاحظة')
+        if (finUp?.syncRes?.success === false) setError(finUp.syncRes.error || 'تم الحفظ لكن فشل تسجيل الماليات')
+        else if (finUp?.pendRes?.success === false && (finUp?.delta || 0) > 0) setError(finUp.pendRes.error || 'تم الحفظ لكن فشل إرسال المبلغ لاعتماد الماليات')
+        else setSuccess('تم حذف الملاحظة')
         fetchSavedRecords(recordsSearch)
       } else {
         setError(res?.error || 'فشل حفظ حذف الملاحظة')
@@ -564,17 +565,18 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
         if (res?.success) {
           setClientNotesDraft('')
           setClientData(workingClient)
-          await dataApi.syncFinanceRequestRecord({
+          const syncPayload = dataApi.legalConsultationFinanceSyncPayload(payload.net_amount, payload.paid_amount, clientPayload)
+          const finUp = await dataApi.syncFinancePharmacyLegalAwaitingTreasury({
             moduleKey: 'legal_consultation',
             requestId: selectedRecord.id,
             title: financeTitle,
-            payload: {
-              price: payload.net_amount,
-              paid_amount: payload.paid_amount,
-              client_data: { client_name: clientPayload.client_name },
-            },
+            syncPayload,
+            treasuryFromPage: 'legal_consultations',
+            treasuryCategory: 'سداد عميل — استشارة قانونية',
           })
-          setSuccess('تم تحديث البيانات بنجاح')
+          if (finUp?.syncRes?.success === false) setError(finUp.syncRes.error || 'تم الحفظ لكن فشل تسجيل الماليات')
+          else if (finUp?.pendRes?.success === false && (finUp?.delta || 0) > 0) setError(finUp.pendRes.error || 'تم الحفظ لكن فشل إرسال المبلغ لاعتماد الماليات')
+          else setSuccess('تم تحديث البيانات بنجاح')
           fetchSavedRecords(recordsSearch)
         } else { setError(res?.error || 'فشل في التحديث') }
       } else {
@@ -582,17 +584,18 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
         if (res?.success) {
           setClientNotesDraft('')
           setClientData(workingClient)
-          await dataApi.syncFinanceRequestRecord({
+          const syncPayload = dataApi.legalConsultationFinanceSyncPayload(payload.net_amount, payload.paid_amount, clientPayload)
+          const finUp = await dataApi.syncFinancePharmacyLegalAwaitingTreasury({
             moduleKey: 'legal_consultation',
             requestId: res.id,
             title: financeTitle,
-            payload: {
-              price: payload.net_amount,
-              paid_amount: payload.paid_amount,
-              client_data: { client_name: clientPayload.client_name },
-            },
+            syncPayload,
+            treasuryFromPage: 'legal_consultations',
+            treasuryCategory: 'سداد عميل — استشارة قانونية',
           })
-          setSuccess('تم الحفظ بنجاح')
+          if (finUp?.syncRes?.success === false) setError(finUp.syncRes.error || 'تم الحفظ لكن فشل تسجيل الماليات')
+          else if (finUp?.pendRes?.success === false && (finUp?.delta || 0) > 0) setError(finUp.pendRes.error || 'تم الحفظ لكن فشل إرسال المبلغ لاعتماد الماليات')
+          else setSuccess('تم الحفظ بنجاح')
           setSelectedRecord({ id: res.id })
           fetchSavedRecords(recordsSearch)
         } else { setError(res?.error || 'فشل في الحفظ') }

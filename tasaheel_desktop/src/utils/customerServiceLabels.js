@@ -62,7 +62,11 @@ export const formatHistoryDisplayLabel = (moduleKey, title) => {
       return finalizeHistoryLabel(moduleKey, a.length > 2 ? a : base, base)
     }
   }
-  if (moduleKey && t.startsWith(moduleKey)) return base || t
-  if (t.length < 120) return finalizeHistoryLabel(moduleKey, base && t !== moduleKey ? `${base} (${t})` : t, base)
+  if (moduleKey && t.toLowerCase().startsWith(String(moduleKey).toLowerCase())) {
+    const rest = t.slice(String(moduleKey).length).replace(/^[-–:\s]+/u, '').trim()
+    if (rest) return finalizeHistoryLabel(moduleKey, rest, base)
+    return base || t
+  }
+  if (t.length < 120) return finalizeHistoryLabel(moduleKey, t, base)
   return base || t
 }

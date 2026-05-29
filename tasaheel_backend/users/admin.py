@@ -23,7 +23,8 @@ class UserAdmin(BaseUserAdmin):
     
     fieldsets = (
         (None, {'fields': ('username', 'password')}),
-        ('المعلومات الشخصية', {'fields': ('role',)}),
+        ('المعلومات الشخصية', {'fields': ('role', 'profile_photo')}),
+        ('مستندات الموظف', {'fields': ('id_card_image', 'graduation_certificate', 'criminal_record', 'birth_certificate', 'cv_pdf')}),
         ('الأذونات', {'fields': ('is_active',)}),
         ('معلومات مهمة', {'fields': ('created_at', 'updated_at')}),
     )

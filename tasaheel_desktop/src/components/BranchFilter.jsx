@@ -1,11 +1,9 @@
 /**
- * فلتر الفرع - يعرض قائمة منسدلة لاختيار الفرع (التجمع / الجيزة / الكل)
+ * فلتر الفرع - يعرض قائمة منسدلة لاختيار الفرع (التجمع / الجيزة / نقابة الجيزة / الكل)
  */
-const BRANCH_OPTIONS = [
-  { value: '', label: 'الكل' },
-  { value: 'tagamoa', label: 'فرع التجمع' },
-  { value: 'giza', label: 'فرع الجيزة' },
-]
+import { BRANCH_FILTER_OPTIONS } from '../utils/branchLabels'
+
+const BRANCH_OPTIONS = BRANCH_FILTER_OPTIONS
 
 const BranchFilter = ({ value, onChange, className = '', inline }) => {
   return (

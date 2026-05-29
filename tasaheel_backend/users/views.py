@@ -1,8 +1,10 @@
 import json
+import os
 from datetime import datetime
 from rest_framework import status, generics
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, parser_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework.response import Response
 from rest_framework_simplejwt.views import TokenObtainPairView
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -11,6 +13,47 @@ from .models import User, SystemSetting, ActiveSession, SystemSetting, ActiveSes
 from .serializers import UserSerializer, UserCreateSerializer, UserListSerializer, UserUpdateSerializer
 from permissions.models import UserPermission
 from permissions.decorators import require_permission
+
+
+EMPLOYEE_DOCUMENT_FIELDS = {
+    'id_card_image': {'label': 'صورة البطاقة', 'extensions': {'.jpg', '.jpeg', '.png', '.webp', '.pdf'}},
+    'graduation_certificate': {'label': 'شهادة التخرج', 'extensions': {'.jpg', '.jpeg', '.png', '.webp', '.pdf'}},
+    'criminal_record': {'label': 'فيش وتشبيه', 'extensions': {'.jpg', '.jpeg', '.png', '.webp', '.pdf'}},
+    'birth_certificate': {'label': 'شهادة الميلاد', 'extensions': {'.jpg', '.jpeg', '.png', '.webp', '.pdf'}},
+    'cv_pdf': {'label': 'CV PDF', 'extensions': {'.pdf'}},
+}
+PROFILE_FILE_FIELDS = {'profile_photo': {'label': 'صورة البروفايل', 'extensions': {'.jpg', '.jpeg', '.png', '.webp'}}}
+ALL_PROFILE_FILE_FIELDS = {**PROFILE_FILE_FIELDS, **EMPLOYEE_DOCUMENT_FIELDS}
+
+
+def _validate_uploaded_file(field, file_obj):
+    if not file_obj:
+        return None
+    cfg = ALL_PROFILE_FILE_FIELDS.get(field)
+    if not cfg:
+        return 'حقل ملف غير صحيح'
+    ext = os.path.splitext(file_obj.name or '')[1].lower()
+    if ext not in cfg['extensions']:
+        allowed = ', '.join(sorted(cfg['extensions']))
+        return f"{cfg['label']} يجب أن يكون من الأنواع: {allowed}"
+    max_size = 10 * 1024 * 1024 if field == 'cv_pdf' else 6 * 1024 * 1024
+    if getattr(file_obj, 'size', 0) > max_size:
+        return f"{cfg['label']} حجمه أكبر من المسموح"
+    return None
+
+
+def _replace_file(user, field, file_obj):
+    old_file = getattr(user, field, None)
+    if old_file:
+        try:
+            old_file.delete(save=False)
+        except Exception:
+            pass
+    setattr(user, field, file_obj)
+
+
+def _serialize_user(user, request):
+    return UserSerializer(user, context={'request': request}).data
 
 
 def _get_max_devices():
@@ -115,7 +158,7 @@ class LoginView(TokenObtainPairView):
             ActiveSession.objects.create(user=user, device_id=device_id)
         
         refresh = RefreshToken.for_user(user)
-        user_serializer = UserSerializer(user)
+        user_serializer = UserSerializer(user, context={'request': request})
         
         # Get user permissions
         user_permissions = UserPermission.objects.filter(user=user)
@@ -180,7 +223,7 @@ class EmployeeCreateView(generics.CreateAPIView):
         try:
             user = serializer.save()
             return Response(
-                UserSerializer(user).data,
+                UserSerializer(user, context={'request': request}).data,
                 status=status.HTTP_201_CREATED
             )
         except Exception as e:
@@ -216,7 +259,7 @@ class EmployeeUpdateView(generics.UpdateAPIView):
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
         serializer.save()
-        return Response(UserSerializer(instance).data)
+        return Response(UserSerializer(instance, context={'request': request}).data)
 
 
 class EmployeeDeleteView(generics.DestroyAPIView):
@@ -256,6 +299,99 @@ def change_employee_password_view(request, pk):
     return Response({'success': True})
 
 
+@api_view(['GET', 'POST', 'PATCH', 'DELETE'])
+@permission_classes([IsAuthenticated])
+@parser_classes([MultiPartParser, FormParser, JSONParser])
+def profile_view(request):
+    """بروفايل المستخدم الحالي: عرض، تغيير كلمة المرور، ورفع الملفات الذاتية."""
+    user = request.user
+    if request.method == 'GET':
+        return Response(_serialize_user(user, request))
+
+    if request.method == 'DELETE':
+        if not user.is_admin:
+            return Response({'error': 'حذف الملفات متاح للأدمن فقط'}, status=status.HTTP_403_FORBIDDEN)
+        field = (request.data.get('field') or request.query_params.get('field') or '').strip()
+        if field not in ALL_PROFILE_FILE_FIELDS:
+            return Response({'error': 'حقل الملف غير صحيح'}, status=status.HTTP_400_BAD_REQUEST)
+        file_obj = getattr(user, field, None)
+        if file_obj:
+            file_obj.delete(save=False)
+            setattr(user, field, None)
+            user.save()
+        return Response({'success': True, 'user': _serialize_user(user, request)})
+
+    old_password = request.data.get('old_password')
+    new_password = request.data.get('new_password')
+    password_confirm = request.data.get('password_confirm')
+    if new_password:
+        if not old_password:
+            return Response({'error': 'كلمة المرور الحالية مطلوبة'}, status=status.HTTP_400_BAD_REQUEST)
+        if not user.check_password(old_password):
+            return Response({'error': 'كلمة المرور الحالية غير صحيحة'}, status=status.HTTP_400_BAD_REQUEST)
+        if len(new_password) < 6:
+            return Response({'error': 'كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل'}, status=status.HTTP_400_BAD_REQUEST)
+        if new_password != password_confirm:
+            return Response({'error': 'كلمات المرور الجديدة غير متطابقة'}, status=status.HTTP_400_BAD_REQUEST)
+        user.set_password(new_password)
+
+    for field in ALL_PROFILE_FILE_FIELDS:
+        file_obj = request.FILES.get(field)
+        if not file_obj:
+            continue
+        err = _validate_uploaded_file(field, file_obj)
+        if err:
+            return Response({'error': err}, status=status.HTTP_400_BAD_REQUEST)
+        if field in EMPLOYEE_DOCUMENT_FIELDS and getattr(user, field, None) and not user.is_admin:
+            return Response({'error': f"{EMPLOYEE_DOCUMENT_FIELDS[field]['label']} تم رفعه من قبل ولا يمكن تعديله إلا بواسطة الأدمن"}, status=status.HTTP_400_BAD_REQUEST)
+        if field == 'profile_photo' or getattr(user, field, None):
+            _replace_file(user, field, file_obj)
+        else:
+            setattr(user, field, file_obj)
+
+    user.save()
+    return Response({'success': True, 'user': _serialize_user(user, request)})
+
+
+@api_view(['GET', 'POST', 'PATCH', 'DELETE'])
+@permission_classes([IsAuthenticated])
+@parser_classes([MultiPartParser, FormParser, JSONParser])
+def employee_profile_admin_view(request, pk):
+    """الأدمن يعرض/يستبدل/يحذف ملفات بروفايل موظف."""
+    if not request.user.is_admin:
+        return Response({'error': 'غير مصرح'}, status=status.HTTP_403_FORBIDDEN)
+    try:
+        employee = User.objects.get(pk=pk, role='Employee')
+    except User.DoesNotExist:
+        return Response({'error': 'الموظف غير موجود'}, status=status.HTTP_404_NOT_FOUND)
+
+    if request.method == 'GET':
+        return Response(_serialize_user(employee, request))
+
+    if request.method == 'DELETE':
+        field = (request.data.get('field') or request.query_params.get('field') or '').strip()
+        if field not in ALL_PROFILE_FILE_FIELDS:
+            return Response({'error': 'حقل الملف غير صحيح'}, status=status.HTTP_400_BAD_REQUEST)
+        file_obj = getattr(employee, field, None)
+        if file_obj:
+            file_obj.delete(save=False)
+            setattr(employee, field, None)
+            employee.save()
+        return Response({'success': True, 'user': _serialize_user(employee, request)})
+
+    for field in ALL_PROFILE_FILE_FIELDS:
+        file_obj = request.FILES.get(field)
+        if not file_obj:
+            continue
+        err = _validate_uploaded_file(field, file_obj)
+        if err:
+            return Response({'error': err}, status=status.HTTP_400_BAD_REQUEST)
+        _replace_file(employee, field, file_obj)
+
+    employee.save()
+    return Response({'success': True, 'user': _serialize_user(employee, request)})
+
+
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def update_manager_profile_view(request):
@@ -292,7 +428,7 @@ def update_manager_profile_view(request):
     if branch is not None:
         if branch in ('', None):
             request.user.branch = None
-        elif branch in ('tagamoa', 'giza', 'both'):
+        elif branch in ('tagamoa', 'giza', 'syndicate_giza', 'both'):
             request.user.branch = branch
 
     if max_devices is not None:
@@ -312,7 +448,7 @@ def update_manager_profile_view(request):
         )
     
     request.user.save()
-    return Response({'success': True, 'user': UserSerializer(request.user).data})
+    return Response({'success': True, 'user': UserSerializer(request.user, context={'request': request}).data})
 
 
 @api_view(['GET'])

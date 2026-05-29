@@ -13,6 +13,7 @@ const cardStyle = {
 const OPTIONS = [
   {
     id: 'pharmacies',
+    path: '/manager-registration/pharmacies',
     title: 'للصيدليات',
     subtitle: 'تسجيل مدير للصيدليات',
     gradient: 'from-emerald-500 via-teal-500 to-cyan-600',
@@ -24,6 +25,7 @@ const OPTIONS = [
   },
   {
     id: 'owner',
+    path: '/manager-registration/owner',
     title: 'صاحب',
     subtitle: 'تسجيل صاحب المنشأة',
     gradient: 'from-violet-500 via-purple-500 to-fuchsia-600',
@@ -35,6 +37,7 @@ const OPTIONS = [
   },
   {
     id: 'pharmacists',
+    path: '/manager-registration/pharmacists',
     title: 'المديرين',
     subtitle: 'تسجيل المديرين',
     gradient: 'from-amber-500 via-orange-500 to-rose-500',
@@ -46,6 +49,7 @@ const OPTIONS = [
   },
   {
     id: 'alerts',
+    path: '/manager-registration/alerts',
     title: 'التنبيهات',
     subtitle: 'من التسجيل حتى موعد الحاجة للمدير',
     gradient: 'from-rose-500 via-red-500 to-orange-600',
@@ -128,6 +132,7 @@ export default function ManagerRegistration() {
           <div className="flex items-center gap-5">
             <button
               type="button"
+              data-app-route="/dashboard"
               onClick={() => navigate('/dashboard')}
               className="p-2 rounded-xl bg-white/5 hover:bg-white/10 text-slate-300 hover:text-white transition-colors"
               aria-label="العودة للوحة التحكم"
@@ -160,6 +165,7 @@ export default function ManagerRegistration() {
             <button
               key={option.id}
               type="button"
+              data-app-route={option.path}
               onClick={() => handleSelect(option)}
               className="group relative text-right rounded-2xl border border-white/10 overflow-hidden transition-all duration-300 hover:-translate-y-2 hover:shadow-2xl hover:shadow-violet-500/20 hover:border-white/20 focus:outline-none focus-visible:ring-2 focus-visible:ring-violet-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900"
               style={cardStyle}

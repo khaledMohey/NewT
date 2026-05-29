@@ -95,6 +95,9 @@ const MANAGER_PHARMACY_FORM_LABELS = {
   pharmacist_professional_license_number: 'رقم ترخيص مزاولة المهنة',
   pharmacy_name: 'اسم الصيدلية',
   pharmacy_address: 'عنوان الصيدلية',
+  pharmacy_owner_phone: 'هاتف صاحب الصيدلية',
+  source_pharmacy_request_id: 'مرجع طلب الصيدلية',
+  source_pharmacist_request_id: 'مرجع طلب المدير',
   service_type: 'نوع الخدمة',
   manager_needed_date: 'التاريخ المطلوب للمدير',
   available_register_date: 'متاح التسجيل إمتى',
@@ -420,6 +423,7 @@ const Alerts = () => {
                       </h2>
                       <button
                         type="button"
+                        data-app-route={cfg?.path || '/'}
                         onClick={() => navigate(cfg?.path || '/')}
                         className="text-sm text-cyan-400 hover:text-cyan-300"
                       >
@@ -615,6 +619,7 @@ const Alerts = () => {
                   )}
                   <button
                     type="button"
+                    data-app-route={MODULE_CONFIG[selectedItem.sectionKey]?.path || '/'}
                     onClick={() => navigate(MODULE_CONFIG[selectedItem.sectionKey]?.path || '/')}
                     className="px-4 py-2.5 rounded-xl bg-slate-700/50 border border-slate-600/50 text-slate-300 text-sm hover:bg-slate-600/50"
                   >

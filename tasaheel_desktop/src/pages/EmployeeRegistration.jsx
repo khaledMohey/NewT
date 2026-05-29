@@ -2,6 +2,8 @@ import { useState, useEffect } from 'react'
 import { useAuth } from '../contexts/AuthContext'
 import { DASHBOARD_PERMISSIONS } from '../config/dashboardPermissions'
 import axios from 'axios'
+import { branchUserLabelAr } from '../utils/branchLabels'
+import { deleteEmployeeProfileFileAdmin, getEmployeeProfileAdmin, updateEmployeeProfileAdmin } from '../api/dataApi'
 
 const api = () => {
   const base = import.meta.env.VITE_API_URL || 'http://localhost:8000'
@@ -11,6 +13,15 @@ const api = () => {
     headers: { 'Content-Type': 'application/json', ...(token ? { Authorization: `Bearer ${token}` } : {}) },
   })
 }
+
+const PROFILE_FILE_FIELDS = [
+  { key: 'profile_photo', label: 'صورة البروفايل', accept: 'image/*' },
+  { key: 'id_card_image', label: 'صورة البطاقة الشخصية', accept: 'image/*,.pdf' },
+  { key: 'graduation_certificate', label: 'شهادة التخرج', accept: 'image/*,.pdf' },
+  { key: 'criminal_record', label: 'فيش وتشبيه', accept: 'image/*,.pdf' },
+  { key: 'birth_certificate', label: 'شهادة الميلاد', accept: 'image/*,.pdf' },
+  { key: 'cv_pdf', label: 'CV PDF', accept: 'application/pdf,.pdf' },
+]
 
 const EmployeeRegistration = () => {
   const { user, logout } = useAuth()
@@ -29,6 +40,7 @@ const EmployeeRegistration = () => {
   })
   const [editModal, setEditModal] = useState(null)
   const [passwordModal, setPasswordModal] = useState(null)
+  const [profileModal, setProfileModal] = useState(null)
   const [deleteConfirm, setDeleteConfirm] = useState(null)
   const [managerModal, setManagerModal] = useState(false)
   const [managerForm, setManagerForm] = useState({
@@ -190,6 +202,61 @@ const EmployeeRegistration = () => {
     }
   }
 
+  const openProfileModal = async (emp) => {
+    if (window.electronAPI && !apiMode) {
+      setError('إدارة ملفات البروفايل متاحة عند الاتصال بالسيرفر فقط')
+      return
+    }
+    setError('')
+    setProfileModal({ employee: emp, profile: null, files: {}, loading: true })
+    const profile = await getEmployeeProfileAdmin(emp.id)
+    if (!profile) {
+      setError('فشل تحميل ملفات الموظف')
+      setProfileModal(null)
+      return
+    }
+    setProfileModal({ employee: emp, profile, files: {}, loading: false })
+  }
+
+  const setProfileFile = (field, file) => {
+    setProfileModal((m) => ({ ...m, files: { ...(m?.files || {}), [field]: file } }))
+  }
+
+  const handleAdminUploadProfileFile = async (field) => {
+    const file = profileModal?.files?.[field]
+    const employeeId = profileModal?.employee?.id
+    if (!file || !employeeId) return
+    setLoading(true)
+    setError('')
+    const res = await updateEmployeeProfileAdmin(employeeId, { [field]: file })
+    if (res?.success === false) {
+      setError(res.error || 'فشل رفع الملف')
+    } else {
+      const next = res.user || res
+      setProfileModal((m) => ({ ...m, profile: next, files: { ...(m?.files || {}), [field]: null } }))
+      setEmployees((prev) => prev.map((e) => (String(e.id) === String(employeeId) ? { ...e, ...next } : e)))
+      setSuccess('تم حفظ الملف')
+    }
+    setLoading(false)
+  }
+
+  const handleAdminDeleteProfileFile = async (field) => {
+    const employeeId = profileModal?.employee?.id
+    if (!employeeId || !window.confirm('حذف هذا الملف من بروفايل الموظف؟')) return
+    setLoading(true)
+    setError('')
+    const res = await deleteEmployeeProfileFileAdmin(employeeId, field)
+    if (res?.success === false) {
+      setError(res.error || 'فشل حذف الملف')
+    } else {
+      const next = res.user || res
+      setProfileModal((m) => ({ ...m, profile: next }))
+      setEmployees((prev) => prev.map((e) => (String(e.id) === String(employeeId) ? { ...e, ...next } : e)))
+      setSuccess('تم حذف الملف')
+    }
+    setLoading(false)
+  }
+
   const handleDeleteEmployee = async () => {
     if (!deleteConfirm) return
     setError('')
@@ -297,6 +364,7 @@ const EmployeeRegistration = () => {
                 <select value={formData.branch} onChange={e => setFormData(p => ({ ...p, branch: e.target.value }))} required className="w-full px-4 py-3 bg-slate-800/50 border border-slate-600/50 rounded-xl text-white focus:outline-none focus:border-cyan-500 focus:ring-2 focus:ring-cyan-500/30">
                   <option value="tagamoa">فرع التجمع</option>
                   <option value="giza">فرع الجيزة</option>
+                  <option value="syndicate_giza">نقابة الجيزة</option>
                   <option value="both">الفرعين (الجيزة + التجمع)</option>
                 </select>
               </div>
@@ -341,10 +409,14 @@ const EmployeeRegistration = () => {
                     <div className="flex justify-between items-start gap-4">
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-3">
-                          <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-500/30 to-blue-600/30 flex items-center justify-center text-cyan-300 font-bold">{emp.username.charAt(0)}</div>
+                          {emp.profile_photo_url ? (
+                            <img src={emp.profile_photo_url} alt={emp.username} className="w-10 h-10 rounded-xl object-cover border border-cyan-500/30" />
+                          ) : (
+                            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-cyan-500/30 to-blue-600/30 flex items-center justify-center text-cyan-300 font-bold">{emp.username.charAt(0)}</div>
+                          )}
                           <div>
                             <h3 className="font-semibold text-white">{emp.username}</h3>
-                            <p className="text-sm text-slate-400">{emp.role === 'Admin' ? 'مدير' : 'موظف'} {emp.branch ? `• ${emp.branch === 'tagamoa' ? 'فرع التجمع' : emp.branch === 'giza' ? 'فرع الجيزة' : emp.branch === 'both' ? 'فرع التجمع + الجيزة' : emp.branch}` : ''}</p>
+                            <p className="text-sm text-slate-400">{emp.role === 'Admin' ? 'مدير' : 'موظف'} {emp.branch ? `• ${branchUserLabelAr(emp.branch)}` : ''}</p>
                           </div>
                         </div>
                         {Array.isArray(emp.permissions) && emp.permissions.length > 0 && (
@@ -356,9 +428,10 @@ const EmployeeRegistration = () => {
                       </span>
                     </div>
                     {emp.role === 'Employee' && (
-                      <div className="mt-4 flex gap-2">
+                      <div className="mt-4 flex flex-wrap gap-2">
                         <button onClick={() => setEditModal({ ...emp, permissions: emp.permissions || [] })} className="flex-1 py-2 px-3 rounded-lg bg-blue-500/20 text-blue-300 border border-blue-500/30 hover:bg-blue-500/30 text-sm font-medium transition-all">تعديل</button>
                         <button onClick={() => setPasswordModal({ id: emp.id, username: emp.username })} className="flex-1 py-2 px-3 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/30 hover:bg-amber-500/30 text-sm font-medium transition-all">كلمة المرور</button>
+                        <button onClick={() => openProfileModal(emp)} className="flex-1 py-2 px-3 rounded-lg bg-cyan-500/20 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/30 text-sm font-medium transition-all">الملفات</button>
                         <button onClick={() => setDeleteConfirm(emp)} className="flex-1 py-2 px-3 rounded-lg bg-red-500/20 text-red-300 border border-red-500/30 hover:bg-red-500/30 text-sm font-medium transition-all">حذف</button>
                       </div>
                     )}
@@ -386,6 +459,7 @@ const EmployeeRegistration = () => {
                   <option value="">-- اختر الفرع --</option>
                   <option value="tagamoa">فرع التجمع</option>
                   <option value="giza">فرع الجيزة</option>
+                  <option value="syndicate_giza">نقابة الجيزة</option>
                   <option value="both">الفرعين (الجيزة + التجمع)</option>
                 </select>
               </div>
@@ -448,6 +522,71 @@ const EmployeeRegistration = () => {
         </div>
       )}
 
+      {/* Profile Files Modal */}
+      {profileModal && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+          <div className="rounded-2xl max-w-4xl w-full max-h-[90vh] overflow-y-auto p-6 border border-white/10" style={{ background: 'linear-gradient(135deg, rgba(30, 41, 59, 0.98) 0%, rgba(15, 23, 42, 0.98) 100%)', boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.5)' }}>
+            <div className="flex items-start justify-between gap-4 mb-5">
+              <div>
+                <h3 className="text-lg font-bold text-white">ملفات الموظف: {profileModal.employee?.username}</h3>
+                <p className="text-sm text-slate-400">الأدمن يمكنه استبدال أو حذف أي ملف.</p>
+              </div>
+              <button type="button" onClick={() => setProfileModal(null)} className="px-3 py-1.5 rounded-lg bg-slate-700/70 text-slate-200 hover:bg-slate-600/70">إغلاق</button>
+            </div>
+
+            {profileModal.loading ? (
+              <div className="text-center py-12 text-slate-400">جاري التحميل...</div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {PROFILE_FILE_FIELDS.map((field) => {
+                  const isPhoto = field.key === 'profile_photo'
+                  const doc = isPhoto
+                    ? { uploaded: Boolean(profileModal.profile?.profile_photo_url), url: profileModal.profile?.profile_photo_url }
+                    : (profileModal.profile?.documents?.[field.key] || {})
+                  return (
+                    <div key={field.key} className="rounded-xl border border-white/10 bg-slate-800/50 p-4">
+                      <div className="flex items-center justify-between gap-3 mb-3">
+                        <h4 className="font-semibold text-white">{field.label}</h4>
+                        {doc.uploaded || doc.url ? <span className="text-xs text-emerald-300">مرفوع</span> : <span className="text-xs text-slate-500">غير مرفوع</span>}
+                      </div>
+                      {doc.url ? (
+                        <a href={doc.url} target="_blank" rel="noreferrer" className="mb-3 inline-block text-sm text-cyan-300 hover:text-cyan-200">عرض الملف</a>
+                      ) : null}
+                      <input
+                        type="file"
+                        accept={field.accept}
+                        onChange={(e) => setProfileFile(field.key, e.target.files?.[0] || null)}
+                        className="mb-3 w-full text-sm text-slate-300 file:ml-3 file:rounded-lg file:border-0 file:bg-slate-700 file:px-3 file:py-2 file:text-white"
+                      />
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={!profileModal.files?.[field.key] || loading}
+                          onClick={() => handleAdminUploadProfileFile(field.key)}
+                          className="flex-1 rounded-lg bg-cyan-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                        >
+                          {doc.uploaded || doc.url ? 'استبدال' : 'رفع'}
+                        </button>
+                        {(doc.uploaded || doc.url) && (
+                          <button
+                            type="button"
+                            disabled={loading}
+                            onClick={() => handleAdminDeleteProfileFile(field.key)}
+                            className="rounded-lg bg-red-600 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+                          >
+                            حذف
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Delete Confirm */}
       {deleteConfirm && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm flex items-center justify-center z-50 p-4">
@@ -483,6 +622,7 @@ const EmployeeRegistration = () => {
                   <option value="">بدون فرع</option>
                   <option value="tagamoa">فرع التجمع</option>
                   <option value="giza">فرع الجيزة</option>
+                  <option value="syndicate_giza">نقابة الجيزة</option>
                   <option value="both">الفرعين (الجيزة + التجمع)</option>
                 </select>
               </div>

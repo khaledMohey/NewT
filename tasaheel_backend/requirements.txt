@@ -1,4 +1,7 @@
 Django==4.2.7
+# مكوّنات ثنائية مطلوبة لفك تشفير Excel (ملفات البصمة) — بدونها: No module named '_cffi_backend'
+cffi>=1.15.1
+cryptography>=42.0.0
 msoffcrypto-tool>=6.0.0
 openpyxl>=3.1.0
 pandas>=2.0.0

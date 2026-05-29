@@ -4,7 +4,9 @@ import { useAuth } from '../contexts/AuthContext'
 import LoadingSpinner from '../components/LoadingSpinner'
 import DataTable from '../components/DataTable'
 import BranchFilter from '../components/BranchFilter'
+import { branchLabelShortAr } from '../utils/branchLabels'
 import EmployeeClosingTab from '../components/EmployeeClosingTab'
+import DailyClosingTab from '../components/DailyClosingTab'
 import {
   addFinanceExpense,
   addFinancePayment,
@@ -306,9 +308,7 @@ const treasuryTypeLabelAr = (v) => {
 const branchLabelArTreasury = (b) => {
   const s = String(b || '').trim()
   if (!s) return '—'
-  if (s === 'tagamoa') return 'التجمع'
-  if (s === 'giza') return 'الجيزة'
-  return s
+  return branchLabelShortAr(s) || s
 }
 
 const formatTreasuryDateTime = (v) => {
@@ -473,6 +473,7 @@ const buildSectionsAccountsHtmlDocument = (thermal, filter, data) => {
 *{box-sizing:border-box}body{margin:0;padding:0;background:#fff;font-family:${thermal ? "'Consolas','Courier New',Tahoma,sans-serif" : "'Segoe UI','Tahoma',sans-serif"};direction:rtl;color:#111}
 .sheet{width:${thermal ? '72mm' : '100%'};max-width:${thermal ? '100%' : '980px'};margin:0 auto;padding:${thermal ? '6mm 4mm' : '0'}}
 .brand{text-align:center;font-size:${thermal ? '16px' : '24px'};font-weight:800}.meta{text-align:center;font-size:${thermal ? '10px' : '13px'};margin:6px 0 10px}
+.cashbank{display:grid;grid-template-columns:${thermal ? '1fr' : 'repeat(3,1fr)'};gap:${thermal ? '4px' : '8px'};margin:8px 0 12px}.cashbank div{border:1px solid #aaa;background:#f8fafc;padding:${thermal ? '4px' : '8px'};font-weight:700}.cashbank span{display:block;color:#475569;font-size:${thermal ? '8px' : '11px'};font-weight:600;margin-bottom:2px}
 table{width:100%;border-collapse:collapse;font-size:${thermal ? '10px' : '13px'}}th,td{border:1px solid #aaa;padding:${thermal ? '4px 3px' : '8px 6px'};text-align:right;vertical-align:top}
 thead th{background:#f1f5f9}tfoot td{font-weight:700;background:#f8fafc}
 .foot{text-align:center;font-size:${thermal ? '8px' : '11px'};margin-top:8px;color:#555}
@@ -491,11 +492,19 @@ thead th{background:#f1f5f9}tfoot td{font-weight:700;background:#f8fafc}
     </tr>
   `).join('')
   const t = data?.totals || {}
+  const cash = Number(t.cash_total || 0)
+  const bank = Number(t.bank_total || 0)
+  const totalPeriod = Number(t.paid_plus_deposits ?? (cash + bank) ?? 0)
   const printedAt = escReceipt(new Date().toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' }))
   const inner = `
 <div class="sheet">
   <div class="brand">${escReceipt(RECEIPT_COMPANY)} - حسابات الأقسام</div>
   <div class="meta">القسم: ${escReceipt(filter?.section || 'الكل')} | من: ${escReceipt(filter?.date_from || '')} | إلى: ${escReceipt(filter?.date_to || '')}</div>
+  <div class="cashbank">
+    <div><span>تحصيل كاش الفترة</span>${formatMoney(cash)}</div>
+    <div><span>تحصيل بنك / فيزا الفترة</span>${formatMoney(bank)}</div>
+    <div><span>إجمالي تحصيل الفترة</span>${formatMoney(totalPeriod)}</div>
+  </div>
   <table>
     <thead><tr><th>القسم</th><th>عدد الطلبات</th><th>المدفوع فعليًا</th><th>الإيداعات للقسم</th><th>المدفوع + الإيداعات</th><th>المصاريف</th><th>الربح</th><th>أنواع الطلبات (مختصر)</th></tr></thead>
     <tbody>${rowsHtml || '<tr><td colspan="8">لا توجد بيانات</td></tr>'}</tbody>
@@ -579,6 +588,43 @@ const parseFinanceExtraPayload = (row) => {
     return { amount: null, reason: '' }
   }
 }
+
+const getOfficeServiceExpenseBudget = (row) => {
+  if ((row?.module_key || '') !== 'office_service') return 0
+  try {
+    const raw = row?.extra_payload
+    const o = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : {}
+    const v = Number(o?.service_expenses || 0)
+    return Number.isNaN(v) || v < 0 ? 0 : v
+  } catch {
+    return 0
+  }
+}
+
+const getFinanceDisplayAmounts = (row) => {
+  const price = Math.max(0, Number(row?.price || 0))
+  let paid = Math.max(0, Number(row?.paid_amount || 0))
+  if ((row?.module_key || '') === 'office_service') {
+    try {
+      const raw = row?.extra_payload
+      const extra = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : {}
+      const submitted = Math.max(0, Number(extra?.submitted_paid_amount || 0))
+      // لا نجمع مع paid_amount: بعد الاعتماد غالباً يتساويان — الجمع كان يضاعف المدفوع ويُصفّر المتبقي (مثل CustomersList.jsx).
+      if (submitted > paid) paid = submitted
+    } catch {
+      // ignore malformed extra payload
+    }
+  }
+  const remaining = Math.max(0, price - paid)
+  return { price, paid, remaining }
+}
+
+/** ميزانية مصروفات الخدمة من extra_payload — نأخذ الأعلى بين صف القائمة وصف التفاصيل إن وُجد فرق (نقص حقل في أحد الاستجابات). */
+const getOfficeServiceExpenseBudgetMerged = (detailsRow, listRow) =>
+  Math.max(
+    getOfficeServiceExpenseBudget(detailsRow || {}),
+    getOfficeServiceExpenseBudget(listRow || {}),
+  )
 
 const normArTitle = (s) => {
   try {
@@ -1282,7 +1328,7 @@ const Finances = () => {
   const debtors = useMemo(() => {
     const map = new Map()
     filteredRequests.forEach((r) => {
-      const remaining = Number(r.remaining_amount || 0)
+      const { remaining } = getFinanceDisplayAmounts(r)
       const name = (r.customer_name || '').trim()
       if (!name || !(remaining > 0)) return
       const key = name.toLowerCase()
@@ -1426,10 +1472,11 @@ const Finances = () => {
     filteredRequests.forEach((r) => {
       const key = toArabicTitle(r.title, r.module_key)
       if (!map[key]) map[key] = { title: key, count: 0, total_price: 0, total_paid: 0, total_remaining: 0 }
+      const { price, paid, remaining } = getFinanceDisplayAmounts(r)
       map[key].count += 1
-      map[key].total_price += Number(r.price || 0)
-      map[key].total_paid += Number(r.paid_amount || 0)
-      map[key].total_remaining += Number(r.remaining_amount || 0)
+      map[key].total_price += price
+      map[key].total_paid += paid
+      map[key].total_remaining += remaining
     })
     return Object.values(map).sort((a, b) => b.count - a.count)
   }, [filteredRequests, selectedServiceCategory])
@@ -1443,9 +1490,9 @@ const Finances = () => {
       if (treasuryDateTo && d > treasuryDateTo) return false
       return true
     })
-    const total_price = list.reduce((s, r) => s + Number(r.price || 0), 0)
-    const total_paid = list.reduce((s, r) => s + Number(r.paid_amount || 0), 0)
-    const total_remaining = list.reduce((s, r) => s + Number(r.remaining_amount || 0), 0)
+    const total_price = list.reduce((s, r) => s + getFinanceDisplayAmounts(r).price, 0)
+    const total_paid = list.reduce((s, r) => s + getFinanceDisplayAmounts(r).paid, 0)
+    const total_remaining = list.reduce((s, r) => s + getFinanceDisplayAmounts(r).remaining, 0)
     return {
       ...financeSummary,
       total_requests: list.length,
@@ -1458,10 +1505,11 @@ const Finances = () => {
   const categoryTotals = useMemo(() => {
     if (!selectedServiceCategory) return null
     return filteredRequests.reduce((acc, r) => {
+      const { price, paid, remaining } = getFinanceDisplayAmounts(r)
       acc.count += 1
-      acc.total_price += Number(r.price || 0)
-      acc.total_paid += Number(r.paid_amount || 0)
-      acc.total_remaining += Number(r.remaining_amount || 0)
+      acc.total_price += price
+      acc.total_paid += paid
+      acc.total_remaining += remaining
       return acc
     }, { count: 0, total_price: 0, total_paid: 0, total_remaining: 0 })
   }, [filteredRequests, selectedServiceCategory])
@@ -2073,10 +2121,21 @@ const Finances = () => {
             >
               تقفيل الموظفين
             </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('daily_closing')}
+              className={`px-4 py-2 rounded-xl font-medium ${activeTab === 'daily_closing' ? 'bg-cyan-600 text-white' : 'bg-slate-700/50 text-slate-300'}`}
+            >
+              تقفيل اليوم
+            </button>
           </div>
 
           {activeTab === 'employee_closing' && (
             <EmployeeClosingTab branchFilter={branchFilter} showToast={showToast} />
+          )}
+
+          {activeTab === 'daily_closing' && (
+            <DailyClosingTab branchFilter={branchFilter} showToast={showToast} />
           )}
 
           {activeTab === 'treasury' && (
@@ -2650,7 +2709,7 @@ const Finances = () => {
                 <input
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  placeholder="بحث (نوع الحركة، القسم، البند، التاريخ، الملاحظات، المبلغ...)"
+                  placeholder="بحث (نوع الحركة، القسم، البند، اسم الموظف، التاريخ، الملاحظات، المبلغ...)"
                   className="flex-1 border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2"
                 />
                 <button className="rounded-lg bg-slate-700 hover:bg-slate-800 text-white px-4">بحث</button>
@@ -3092,7 +3151,12 @@ const Finances = () => {
                       >
                         <p className="text-white font-semibold">{toArabicTitle(r.title, r.module_key)}</p>
                         <p className="text-slate-400 text-xs">{r.customer_name || '-'}</p>
-                        <p className="text-slate-300 text-xs mt-1">السعر: {formatMoney(r.price)} | المدفوع: {formatMoney(r.paid_amount)} | المتبقي: {formatMoney(r.remaining_amount)}</p>
+                        <p className="text-slate-300 text-xs mt-1">
+                          {(() => {
+                            const a = getFinanceDisplayAmounts(r)
+                            return `السعر: ${formatMoney(a.price)} | المدفوع: ${formatMoney(a.paid)} | المتبقي: ${formatMoney(a.remaining)}`
+                          })()}
+                        </p>
                       </button>
                     ))}
                     {!loading && filteredRequests.length === 0 && <p className="text-center text-slate-500 py-8">لا توجد طلبات مالية مرتبطة بعد</p>}
@@ -3133,12 +3197,31 @@ const Finances = () => {
                       <div className="rounded-lg bg-slate-800/50 p-3 border border-slate-700">
                         <p className="text-white font-semibold">{toArabicTitle(selectedDetails?.title || selectedRequest.title, selectedRequest.module_key)}</p>
                         <p className="text-slate-400 text-sm">العميل: {selectedDetails?.customer_name || '-'}</p>
-                        <p className="text-slate-300 text-sm">السعر: {Number(selectedDetails?.price || 0).toFixed(2)} | المدفوع: {Number(selectedDetails?.paid_amount || 0).toFixed(2)} | المتبقي: {Number(selectedDetails?.remaining_amount || 0).toFixed(2)}</p>
-                        <p className="text-cyan-300 text-sm mt-1">
-                          إجمالي اللي متبقي معايا من فلوس العميل: {Number(selectedDetails?.client_money_remaining_with_us ?? requestTransactions?.totals?.client_money_remaining_with_us ?? 0).toFixed(2)}
+                        <p className="text-slate-300 text-sm">
+                          {(() => {
+                            const merged = { ...(selectedRequest || {}), ...(selectedDetails || {}) }
+                            const a = getFinanceDisplayAmounts(merged)
+                            return `السعر: ${Number(a.price || 0).toFixed(2)} | المدفوع: ${Number(a.paid || 0).toFixed(2)} | المتبقي: ${Number(a.remaining || 0).toFixed(2)}`
+                          })()}
                         </p>
+                        <p className="text-cyan-300 text-sm mt-1">
+                          إجمالي المتبقي معايا من فلوس تكلفة الخدمة للعميل (المدفوع - المصروف منها):{' '}
+                          {(() => {
+                            const merged = { ...(selectedRequest || {}), ...(selectedDetails || {}) }
+                            const paid = Number(getFinanceDisplayAmounts(merged).paid || 0)
+                            const spent = Number(requestTransactions?.totals?.total_expenses || 0)
+                            const rem = Math.max(0, paid - spent)
+                            return rem.toFixed(2)
+                          })()}
+                        </p>
+                        {((selectedDetails?.module_key || selectedRequest?.module_key || '') === 'office_service') && (
+                          <p className="text-slate-400 text-xs mt-1">
+                            تكلفة الخدمة المسجلة: {getOfficeServiceExpenseBudgetMerged(selectedDetails, selectedRequest).toFixed(2)} — المصروف منها: {Number(requestTransactions?.totals?.total_expenses || 0).toFixed(2)}
+                          </p>
+                        )}
                         {(() => {
-                          const { amount, reason } = parseFinanceExtraPayload(selectedDetails)
+                          const merged = { ...(selectedRequest || {}), ...(selectedDetails || {}) }
+                          const { amount, reason } = parseFinanceExtraPayload(merged)
                           if (amount == null) return null
                           return (
                             <div className="mt-2 space-y-1">
@@ -3361,7 +3444,17 @@ const Finances = () => {
                           >
                             <p className="text-white font-semibold">{toArabicTitle(r.title, r.module_key)}</p>
                             <p className="text-slate-400 text-xs">{r.updated_at || r.created_at || '-'}</p>
-                            <p className="text-slate-300 text-xs mt-1">السعر: {formatMoney(r.price)} | المدفوع: {formatMoney(r.paid_amount)} | المتبقي: <span className="text-amber-300">{formatMoney(r.remaining_amount)}</span></p>
+                            <p className="text-slate-300 text-xs mt-1">
+                              {(() => {
+                                const a = getFinanceDisplayAmounts(r)
+                                return (
+                                  <>
+                                    السعر: {formatMoney(a.price)} | المدفوع: {formatMoney(a.paid)} | المتبقي:{' '}
+                                    <span className="text-amber-300">{formatMoney(a.remaining)}</span>
+                                  </>
+                                )
+                              })()}
+                            </p>
                           </button>
                         ))}
                       {!selectedDebtor.requests.length && <p className="text-center text-slate-500 py-8">لا توجد طلبات مستحقة لهذا العميل</p>}
@@ -3923,6 +4016,20 @@ const Finances = () => {
               <div className="text-slate-300 text-sm">جاري التحميل...</div>
             ) : (
               <>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
+                  <div className="rounded-xl border border-emerald-500/40 bg-emerald-100/90 p-4">
+                    <p className="text-xs font-semibold text-emerald-800">تحصيل كاش الفترة</p>
+                    <p className="text-2xl font-bold text-emerald-900">{formatMoney(sectionsAccountsData.totals?.cash_total || 0)}</p>
+                  </div>
+                  <div className="rounded-xl border border-sky-500/40 bg-sky-100/90 p-4">
+                    <p className="text-xs font-semibold text-sky-800">تحصيل بنك / فيزا الفترة</p>
+                    <p className="text-2xl font-bold text-sky-900">{formatMoney(sectionsAccountsData.totals?.bank_total || 0)}</p>
+                  </div>
+                  <div className="rounded-xl border border-violet-500/40 bg-violet-100/90 p-4">
+                    <p className="text-xs font-semibold text-violet-800">إجمالي تحصيل الفترة</p>
+                    <p className="text-2xl font-bold text-violet-900">{formatMoney(sectionsAccountsData.totals?.paid_plus_deposits || 0)}</p>
+                  </div>
+                </div>
                 <div className="overflow-x-auto border border-slate-700 rounded-xl">
                   <table className="w-full text-sm text-slate-200">
                     <thead className="bg-slate-800 text-slate-300">
@@ -3932,6 +4039,8 @@ const Finances = () => {
                         <th className="text-right px-3 py-2">أنواع الطلبات (مختصر)</th>
                         <th className="text-right px-3 py-2">المدفوع فعليًا</th>
                         <th className="text-right px-3 py-2">الإيداعات للقسم</th>
+                        <th className="text-right px-3 py-2">كاش الفترة</th>
+                        <th className="text-right px-3 py-2">بنك / فيزا الفترة</th>
                         <th className="text-right px-3 py-2">المدفوع + الإيداعات</th>
                         <th className="text-right px-3 py-2">المصاريف</th>
                         <th className="text-right px-3 py-2">الربح</th>
@@ -3945,6 +4054,8 @@ const Finances = () => {
                           <td className="px-3 py-2 text-xs text-slate-300">{r.request_types_summary || '—'}</td>
                           <td className="px-3 py-2">{formatMoney(r.paid_total || 0)}</td>
                           <td className="px-3 py-2">{formatMoney(r.deposits_total || 0)}</td>
+                          <td className="px-3 py-2">{formatMoney(r.cash_total || 0)}</td>
+                          <td className="px-3 py-2">{formatMoney(r.bank_total || 0)}</td>
                           <td className="px-3 py-2">{formatMoney(r.paid_plus_deposits || 0)}</td>
                           <td className="px-3 py-2">{formatMoney(r.expenses_total || 0)}</td>
                           <td className="px-3 py-2 font-semibold">{formatMoney(r.profit || 0)}</td>
@@ -3958,6 +4069,8 @@ const Finances = () => {
                         <td className="px-3 py-2 font-bold">—</td>
                         <td className="px-3 py-2 font-bold">{formatMoney(sectionsAccountsData.totals?.paid_total || 0)}</td>
                         <td className="px-3 py-2 font-bold">{formatMoney(sectionsAccountsData.totals?.deposits_total || 0)}</td>
+                        <td className="px-3 py-2 font-bold">{formatMoney(sectionsAccountsData.totals?.cash_total || 0)}</td>
+                        <td className="px-3 py-2 font-bold">{formatMoney(sectionsAccountsData.totals?.bank_total || 0)}</td>
                         <td className="px-3 py-2 font-bold">{formatMoney(sectionsAccountsData.totals?.paid_plus_deposits || 0)}</td>
                         <td className="px-3 py-2 font-bold">{formatMoney(sectionsAccountsData.totals?.expenses_total || 0)}</td>
                         <td className="px-3 py-2 font-bold">{formatMoney(sectionsAccountsData.totals?.profit || 0)}</td>

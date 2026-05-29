@@ -3120,8 +3120,8 @@ class Database {
       const params = []
       if (search && search.trim()) {
         const p = `%${search.trim()}%`
-        conditions.push('(transaction_type LIKE ? OR section LIKE ? OR category LIKE ? OR notes LIKE ? OR transaction_date LIKE ? OR CAST(amount AS TEXT) LIKE ?)')
-        params.push(p, p, p, p, p, p)
+        conditions.push('(transaction_type LIKE ? OR section LIKE ? OR category LIKE ? OR notes LIKE ? OR created_by_username LIKE ? OR transaction_date LIKE ? OR CAST(amount AS TEXT) LIKE ?)')
+        params.push(p, p, p, p, p, p, p)
       }
       this._addBranchFilter(conditions, params, branchFilter, false)
       const where = conditions.length ? ' WHERE ' + conditions.join(' AND ') : ''
@@ -3519,7 +3519,11 @@ class Database {
       if (!rows[0]) return null
       const r = rows[0]
       const { rows: eRows } = await this._pgQuery('SELECT COALESCE(SUM(amount),0) AS total_expenses FROM finance_expense_transactions WHERE module_key=$1 AND request_id=$2', [moduleKey, requestId])
-      const requestTotalExpenses = Math.round(parseFloat((eRows[0] || {}).total_expenses || 0) * 100) / 100
+      let requestTotalExpenses = Math.round(parseFloat((eRows[0] || {}).total_expenses || 0) * 100) / 100
+      if (String(moduleKey || '').trim() === 'office_service') {
+        const se = await this._resolveServiceExpensesFromRequestPg('office_service', requestId)
+        requestTotalExpenses = Math.round((requestTotalExpenses + se) * 100) / 100
+      }
       const paidAmount = Math.round(parseFloat(r.paid_amount || 0) * 100) / 100
       return {
         ...r,
@@ -3534,7 +3538,11 @@ class Database {
       const r = this._sqlGet('SELECT * FROM finance_request_index WHERE module_key = ? AND request_id = ? LIMIT 1', [moduleKey, requestId])
       if (!r) return null
       const eRow = this._sqlGet('SELECT IFNULL(SUM(amount),0) AS total_expenses FROM finance_expense_transactions WHERE module_key=? AND request_id=?', [moduleKey, requestId]) || {}
-      const requestTotalExpenses = Math.round(parseFloat(eRow.total_expenses || 0) * 100) / 100
+      let requestTotalExpenses = Math.round(parseFloat(eRow.total_expenses || 0) * 100) / 100
+      if (String(moduleKey || '').trim() === 'office_service') {
+        const se = this._resolveServiceExpensesFromRequestSqlite('office_service', requestId)
+        requestTotalExpenses = Math.round((requestTotalExpenses + se) * 100) / 100
+      }
       const paidAmount = Math.round(parseFloat(r.paid_amount || 0) * 100) / 100
       return {
         ...r,
@@ -3622,12 +3630,45 @@ class Database {
     return { success: true }
   }
 
-  async getFinanceRequestTransactions(moduleKey, requestId) {
+  async _appendOfficeServiceExpenseBudgetForTransactions(moduleKey, requestId, expenses) {
+    const mk = String(moduleKey || '').trim()
+    const rid = String(requestId || '').trim()
+    if (mk !== 'office_service' || !rid) return expenses
+    let se = 0
+    let expenseDate = ''
     if (this.isOnline && this.pool) {
-      const { rows: pRows } = await this._pgQuery('SELECT * FROM finance_payment_transactions WHERE module_key=$1 AND request_id=$2 ORDER BY payment_date DESC, created_at DESC', [moduleKey, requestId])
-      const { rows: eRows } = await this._pgQuery('SELECT * FROM finance_expense_transactions WHERE module_key=$1 AND request_id=$2 ORDER BY expense_date DESC, created_at DESC', [moduleKey, requestId])
+      se = await this._resolveServiceExpensesFromRequestPg(mk, rid)
+      const { rows } = await this._pgQuery('SELECT updated_at FROM finance_request_index WHERE module_key=$1 AND request_id=$2 LIMIT 1', [mk, rid])
+      const u = rows?.[0]?.updated_at
+      expenseDate = u ? String(u).slice(0, 10) : ''
+    } else if (this.sqlite) {
+      se = this._resolveServiceExpensesFromRequestSqlite(mk, rid)
+      const row = this._sqlGet('SELECT updated_at FROM finance_request_index WHERE module_key=? AND request_id=?', [mk, rid])
+      expenseDate = String(row?.updated_at || '').slice(0, 10)
+    }
+    if (!(se > 0)) return expenses
+    const line = {
+      id: `office-service-expense-budget:${rid}`,
+      module_key: mk,
+      request_id: rid,
+      amount: se,
+      expense_item: 'مصاريف الخدمة (من تسجيل الطلب)',
+      notes: '',
+      expense_date: expenseDate,
+      created_at: null,
+    }
+    return [line, ...expenses]
+  }
+
+  async getFinanceRequestTransactions(moduleKey, requestId) {
+    const mk = String(moduleKey || '').trim()
+    const rid = String(requestId || '').trim()
+    if (this.isOnline && this.pool) {
+      const { rows: pRows } = await this._pgQuery('SELECT * FROM finance_payment_transactions WHERE module_key=$1 AND request_id=$2 ORDER BY payment_date DESC, created_at DESC', [mk, rid])
+      const { rows: eRows } = await this._pgQuery('SELECT * FROM finance_expense_transactions WHERE module_key=$1 AND request_id=$2 ORDER BY expense_date DESC, created_at DESC', [mk, rid])
       const payments = pRows.map((r) => ({ ...r, amount: Math.round(parseFloat(r.amount || 0) * 100) / 100 }))
-      const expenses = eRows.map((r) => ({ ...r, amount: Math.round(parseFloat(r.amount || 0) * 100) / 100 }))
+      let expenses = eRows.map((r) => ({ ...r, amount: Math.round(parseFloat(r.amount || 0) * 100) / 100 }))
+      expenses = await this._appendOfficeServiceExpenseBudgetForTransactions(mk, rid, expenses)
       const totalPayments = Math.round(payments.reduce((s, x) => s + x.amount, 0) * 100) / 100
       const totalExpenses = Math.round(expenses.reduce((s, x) => s + x.amount, 0) * 100) / 100
       return {
@@ -3641,10 +3682,11 @@ class Database {
       }
     }
     if (this.sqlite) {
-      const pRows = this._sqlAll('SELECT * FROM finance_payment_transactions WHERE module_key=? AND request_id=? ORDER BY payment_date DESC, created_at DESC', [moduleKey, requestId])
-      const eRows = this._sqlAll('SELECT * FROM finance_expense_transactions WHERE module_key=? AND request_id=? ORDER BY expense_date DESC, created_at DESC', [moduleKey, requestId])
+      const pRows = this._sqlAll('SELECT * FROM finance_payment_transactions WHERE module_key=? AND request_id=? ORDER BY payment_date DESC, created_at DESC', [mk, rid])
+      const eRows = this._sqlAll('SELECT * FROM finance_expense_transactions WHERE module_key=? AND request_id=? ORDER BY expense_date DESC, created_at DESC', [mk, rid])
       const payments = pRows.map((r) => ({ ...r, amount: Math.round(parseFloat(r.amount || 0) * 100) / 100 }))
-      const expenses = eRows.map((r) => ({ ...r, amount: Math.round(parseFloat(r.amount || 0) * 100) / 100 }))
+      let expenses = eRows.map((r) => ({ ...r, amount: Math.round(parseFloat(r.amount || 0) * 100) / 100 }))
+      expenses = await this._appendOfficeServiceExpenseBudgetForTransactions(mk, rid, expenses)
       const totalPayments = Math.round(payments.reduce((s, x) => s + x.amount, 0) * 100) / 100
       const totalExpenses = Math.round(expenses.reduce((s, x) => s + x.amount, 0) * 100) / 100
       return {
@@ -3799,8 +3841,15 @@ class Database {
     })
 
     const byPay = {}
+    const byPayCash = {}
+    const byPayBank = {}
     const byExp = {}
     const byReq = {}
+    const methodBucket = (method) => {
+      const m = String(method || '').trim().toLowerCase()
+      if (!m || m.includes('cash') || m.includes('كاش') || m.includes('نقد')) return 'cash'
+      return 'bank'
+    }
     const addReq = (u, mk, rid) => {
       if (!byReq[u]) byReq[u] = new Set()
       byReq[u].add(`${mk}\t${rid}`)
@@ -3808,6 +3857,8 @@ class Database {
     for (const p of payments_e) {
       const u = norm(p.created_by_username)
       byPay[u] = (byPay[u] || 0) + p.amount
+      if (methodBucket(p.method) === 'bank') byPayBank[u] = (byPayBank[u] || 0) + p.amount
+      else byPayCash[u] = (byPayCash[u] || 0) + p.amount
       addReq(u, p.module_key, p.request_id)
     }
     for (const e of expenses_e) {
@@ -3834,12 +3885,16 @@ class Database {
           username: u,
           distinct_requests_count: (byReq[u] || new Set()).size,
           payments_total: pt,
+          payments_cash_total: Math.round((byPayCash[u] || 0) * 100) / 100,
+          payments_bank_total: Math.round((byPayBank[u] || 0) * 100) / 100,
           expenses_total: et,
           net_handover: Math.round((pt - et) * 100) / 100,
         }
       })
 
     const totalPay = Math.round(Object.values(byPay).reduce((s, x) => s + x, 0) * 100) / 100
+    const totalPayCash = Math.round(Object.values(byPayCash).reduce((s, x) => s + x, 0) * 100) / 100
+    const totalPayBank = Math.round(Object.values(byPayBank).reduce((s, x) => s + x, 0) * 100) / 100
     const globalKeys = new Set((payments_e || []).map((p) => `${p.module_key}\t${p.request_id}`))
     let totalSvc = 0
     for (const k of globalKeys) {
@@ -3854,6 +3909,8 @@ class Database {
       const selE = expenses_e.filter((x) => norm(x.created_by_username) === uf)
       const reqSet = new Set(selP.map((x) => `${x.module_key}\t${x.request_id}`))
       const pt = Math.round(selP.reduce((s, x) => s + x.amount, 0) * 100) / 100
+      const ptCash = Math.round(selP.filter((x) => methodBucket(x.method) === 'cash').reduce((s, x) => s + x.amount, 0) * 100) / 100
+      const ptBank = Math.round(selP.filter((x) => methodBucket(x.method) === 'bank').reduce((s, x) => s + x.amount, 0) * 100) / 100
       let svcSel = 0
       const service_expense_breakdown = []
       for (const k of reqSet) {
@@ -3881,6 +3938,8 @@ class Database {
         service_expense_breakdown,
         distinct_requests_count: reqSet.size,
         payments_total: pt,
+        payments_cash_total: ptCash,
+        payments_bank_total: ptBank,
         expenses_total: et,
         finance_expenses_logged_total: financeExpLogged,
         net_handover: Math.round((pt - et) * 100) / 100,
@@ -3897,6 +3956,8 @@ class Database {
       by_employee,
       totals: {
         payments_total: totalPay,
+        payments_cash_total: totalPayCash,
+        payments_bank_total: totalPayBank,
         expenses_total: totalExp,
         net_profit: Math.round((totalPay - totalExp) * 100) / 100,
       },
@@ -4215,8 +4276,9 @@ class Database {
     this._sqlRun('DELETE FROM finance_request_index')
     this._sqlRun('DELETE FROM finance_payment_transactions')
     this._sqlRun('DELETE FROM finance_expense_transactions')
-    // Finance sync queue uses finance_request_index as the trigger table.
-    this._sqlRun("DELETE FROM sync_queue WHERE tbl='finance_request_index'")
+    this._sqlRun(
+      "DELETE FROM sync_queue WHERE tbl IN ('finance_request_index','finance_payment_transactions','finance_expense_transactions')",
+    )
     this._saveSqlite()
     return { success: true }
   }

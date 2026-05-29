@@ -4,6 +4,8 @@
  */
 import axios from 'axios'
 import { formatHistoryDisplayLabel } from '../utils/customerServiceLabels'
+import { inferTreasurySection } from '../utils/treasurySectionInfer'
+import { isDataBranchSlug } from '../utils/branchLabels'
 
 // In dev with Vite, use relative URL so /api is proxied to backend (avoids CORS + wrong host)
 const getApiUrl = () => {
@@ -75,6 +77,73 @@ const withUserContext = (payload = {}) => {
 
 export const isElectron = () => !!window.electronAPI
 
+const appendProfileFormData = (payload = {}) => {
+  const fd = new FormData()
+  Object.entries(payload || {}).forEach(([key, value]) => {
+    if (value === undefined || value === null || value === '') return
+    fd.append(key, value)
+  })
+  return fd
+}
+
+export const getMyProfile = async () => {
+  try {
+    const { data } = await api().get('/api/profile/')
+    return data || null
+  } catch (err) {
+    return null
+  }
+}
+
+export const updateMyProfile = async (payload = {}) => {
+  try {
+    const { data } = await api().patch('/api/profile/', appendProfileFormData(payload), {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+    return data || { success: true }
+  } catch (err) {
+    return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
+  }
+}
+
+export const deleteMyProfileFile = async (field) => {
+  try {
+    const { data } = await api().delete('/api/profile/', { data: { field } })
+    return data || { success: true }
+  } catch (err) {
+    return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
+  }
+}
+
+export const getEmployeeProfileAdmin = async (employeeId) => {
+  try {
+    const { data } = await api().get(`/api/employees/${employeeId}/profile/`)
+    return data || null
+  } catch (err) {
+    return null
+  }
+}
+
+export const updateEmployeeProfileAdmin = async (employeeId, payload = {}) => {
+  try {
+    const { data } = await api().patch(`/api/employees/${employeeId}/profile/`, appendProfileFormData(payload), {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    })
+    return data || { success: true }
+  } catch (err) {
+    return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
+  }
+}
+
+export const deleteEmployeeProfileFileAdmin = async (employeeId, field) => {
+  try {
+    const { data } = await api().delete(`/api/employees/${employeeId}/profile/`, { data: { field } })
+    return data || { success: true }
+  } catch (err) {
+    return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
+  }
+}
+
 /** يوحّد شكل النص (NFC) ليطابق أسماء مخزّنة بشكل مختلف في قاعدة البيانات — مهم للعربية في البحث الجزئي. */
 export const normalizeSearchQuery = (s) => {
   if (s == null || typeof s !== 'string') return ''
@@ -89,7 +158,8 @@ export const normalizeSearchQuery = (s) => {
 
 const PREFER_API_KEY = 'prefer_api_for_data'
 let _useApiCache = null
-const useApiForData = async () => {
+/** للواجهات التي تحتاج معرفة مصدر البيانات (محلي مقابل API). */
+export const useApiForData = async () => {
   if (!isElectron()) return true
   if (typeof localStorage !== 'undefined' && localStorage.getItem(PREFER_API_KEY) === '1') return true
   if (_useApiCache !== null) return _useApiCache
@@ -115,6 +185,39 @@ const extractFinanceCustomerName = (payload = {}, moduleKey = '') => {
     return payload?.client_name || payload?.client_data?.client_name || ''
   }
   return payload?.client_data?.client_name || payload?.client_data?.name || ''
+}
+
+/**
+ * حمولة مزامنة فهرس الماليات لسجل ترخيص/مخزن — تملأ الاسم والتليفون والرقم القومي
+ * حتى يظهر الطلب في «الخدمات السابقة للعميل» عند البحث بأي منها.
+ */
+export const legalConsultationFinanceSyncPayload = (netAmount, paidAmount, clientPayload = {}) => ({
+  price: netAmount,
+  paid_amount: paidAmount,
+  client_data: {
+    client_name: clientPayload.client_name || '',
+    client_phone: clientPayload.client_phone || clientPayload.phone || '',
+    national_id: clientPayload.national_id || '',
+    client_address: clientPayload.client_address || '',
+  },
+})
+
+export const pharmacyLicenseFinanceSyncPayload = (row = {}, extra = {}) => {
+  const base = {
+    price: row.net_amount,
+    paid_amount: row.amount_paid,
+    client_name: row.client_name || '',
+    client_mobile: row.client_mobile || '',
+    client_national_id: row.client_national_id || '',
+    client_address: row.client_address || '',
+    client_data: {
+      client_name: row.client_name || '',
+      client_phone: row.client_mobile || '',
+      national_id: row.client_national_id || '',
+      client_address: row.client_address || '',
+    },
+  }
+  return { ...base, ...extra }
 }
 
 const extractFinanceContact = (payload = {}, moduleKey = '') => {
@@ -169,6 +272,9 @@ export const syncFinanceRequestRecord = async ({ moduleKey, requestId, title = '
       service_expenses: expenses,
       net_amount: net,
     }
+    if (payload.service_date) {
+      ep.service_date = String(payload.service_date).slice(0, 10)
+    }
     if (payload.submitted_paid_amount != null && String(payload.submitted_paid_amount).trim() !== '') {
       ep.submitted_paid_amount = Math.round(Number(payload.submitted_paid_amount) * 100) / 100
     }
@@ -177,13 +283,37 @@ export const syncFinanceRequestRecord = async ({ moduleKey, requestId, title = '
       if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
         const n = Number(raw)
         if (!Number.isNaN(n) && n >= 0) {
-          ep.daily_withholding = Math.round(n * 100) / 100
+          const withholdingKey = payload.daily_withholding_pending ? 'pending_daily_withholding' : 'daily_withholding'
+          const reasonKey = payload.daily_withholding_pending ? 'pending_daily_withholding_reason' : 'daily_withholding_reason'
+          ep[withholdingKey] = Math.round(n * 100) / 100
           const reason = String(payload.daily_withholding_reason || '').trim()
-          if (reason) ep.daily_withholding_reason = reason
+          if (reason) ep[reasonKey] = reason
         }
       }
     }
     upsertPayload.extra_payload = JSON.stringify(ep)
+  } else if (
+    moduleKey === 'pharmacy_license' ||
+    moduleKey === 'pharmacy_licenses' ||
+    moduleKey === 'legal_consultation'
+  ) {
+    const extras = {}
+    if (payload?.submitted_paid_amount != null && String(payload.submitted_paid_amount).trim() !== '') {
+      const sp = Number(payload.submitted_paid_amount)
+      if (!Number.isNaN(sp)) extras.submitted_paid_amount = Math.round(sp * 100) / 100
+    }
+    if (Object.prototype.hasOwnProperty.call(payload, 'daily_withholding')) {
+      const raw = payload.daily_withholding
+      if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+        const n = Number(raw)
+        if (!Number.isNaN(n) && n >= 0) {
+          extras.daily_withholding = Math.round(n * 100) / 100
+          const reason = String(payload.daily_withholding_reason || '').trim()
+          if (reason) extras.daily_withholding_reason = reason
+        }
+      }
+    }
+    if (Object.keys(extras).length) upsertPayload.extra_payload = JSON.stringify(extras)
   } else if (Object.prototype.hasOwnProperty.call(payload, 'daily_withholding')) {
     const raw = payload.daily_withholding
     if (raw === undefined || raw === null || String(raw).trim() === '') {
@@ -199,6 +329,59 @@ export const syncFinanceRequestRecord = async ({ moduleKey, requestId, title = '
     }
   }
   return await upsertFinanceRequest(upsertPayload)
+}
+
+/**
+ * ترخيص صيدلية / استشارة قانونية: يحدّث فهرس الماليات (المبلغ المدفوع المعتمد = ما وافقت عليه الماليات سابقاً)
+ * ويرسل فرق المدفوع الجديد كطلب إيداع معلّق للخزنة حتى الموافقة (مثل خدمات المكتب).
+ */
+export async function syncFinancePharmacyLegalAwaitingTreasury({
+  moduleKey,
+  requestId,
+  title,
+  syncPayload,
+  treasuryFromPage = 'pharmacy_licenses',
+  treasuryCategory = 'سداد عميل — ترخيص / استشارة',
+}) {
+  const rid = String(requestId || '').trim()
+  const targetPaid = Math.round(Number(syncPayload?.paid_amount ?? 0) * 100) / 100
+  const net = Math.round(Number(syncPayload?.price ?? 0) * 100) / 100
+  let alreadyApproved = 0
+  try {
+    const d = await getFinanceRequestDetails(moduleKey, rid)
+    alreadyApproved = Math.round(Number(d?.paid_amount ?? 0) * 100) / 100
+  } catch (_) {}
+  const delta = Math.max(0, Math.round((targetPaid - alreadyApproved) * 100) / 100)
+  const payload = {
+    ...syncPayload,
+    price: net,
+    paid_amount: alreadyApproved,
+    submitted_paid_amount: targetPaid,
+  }
+  const syncRes = await syncFinanceRequestRecord({ moduleKey, requestId: rid, title, payload })
+  let pendRes = null
+  if (delta > 0.001 && syncRes?.success !== false) {
+    const pendingId =
+      typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : `pt-${Date.now()}`
+    const nameHint =
+      syncPayload?.client_data?.client_name ||
+      syncPayload?.client_name ||
+      syncPayload?.client_mobile ||
+      rid
+    pendRes = await createPendingTreasuryRequest({
+      id: pendingId,
+      type: 'deposit',
+      amount: delta,
+      category: treasuryCategory,
+      payment_method: syncPayload?.payment_method || 'cash',
+      transaction_date: new Date().toISOString().slice(0, 10),
+      notes: `${(title || '').trim()} — ${String(nameHint).trim()}`.trim(),
+      from_page: treasuryFromPage,
+      linked_module_key: moduleKey,
+      linked_request_id: rid,
+    })
+  }
+  return { syncRes, pendRes, delta, targetPaid, alreadyApproved }
 }
 
 /** تحديث أو إلغاء مستقطعات يومية على طلب مالي موجود (يُحدّث extra_payload عبر نفس مسار التسجيل). */
@@ -222,6 +405,7 @@ export const setFinanceRequestDailyWithholding = async (moduleKey, requestId, am
   if (moduleKey === 'office_service') {
     payload.service_gross = extra.service_gross ?? d.price ?? 0
     payload.service_expenses = extra.service_expenses ?? 0
+    if (extra.service_date) payload.service_date = extra.service_date
     if (extra.submitted_paid_amount != null) payload.submitted_paid_amount = extra.submitted_paid_amount
   }
   const n = amount == null || amount === '' ? NaN : Number(amount)
@@ -265,9 +449,9 @@ export const getCustomers = async (search = '', byName = false, branchFilter = n
 
 /** ملخص خدمات سابقة للعميل من فهرس المالية (ويب أو سطح المكتب المحلي). */
 export const getCustomerServiceHistory = async ({ name, phone, nationalId, branch } = {}) => {
-  const n = (name || '').trim()
+  const n = normalizeSearchQuery((name || '').trim())
   const p = (phone || '').trim()
-  const nid = (nationalId || '').trim()
+  const nid = normalizeSearchQuery((nationalId || '').trim())
   const pDigits = p.replace(/\D/g, '')
   if (n.length < 2 && pDigits.length < 5 && nid.length < 3) {
     return { has_prior_services: false, items: [], summary: [] }
@@ -283,9 +467,9 @@ export const getCustomerServiceHistory = async ({ name, phone, nationalId, branc
     // حتى تظهر طلبات قديمة كانت مُفهرسة بالاسم فقط دون تليفون/قومي في الفهرس.
     const filtered = rows.filter((r) => {
       let hit = false
-      if (n.length >= 2 && norm(r.customer_name || '').includes(nNorm)) hit = true
+      if (n.length >= 2 && norm(normalizeSearchQuery(r.customer_name || '')).includes(nNorm)) hit = true
       if (pNorm.length >= 5 && normPhone(r.customer_phone || '').includes(pNorm)) hit = true
-      if (nidNorm.length >= 3 && String(r.customer_national_id || '').includes(nidNorm)) hit = true
+      if (nidNorm.length >= 3 && norm(normalizeSearchQuery(String(r.customer_national_id || ''))).includes(nidNorm)) hit = true
       return hit
     })
     const seen = new Set()
@@ -320,11 +504,10 @@ export const getCustomerServiceHistory = async ({ name, phone, nationalId, branc
   }
 
   if (isElectron() && !(await useApiForData())) {
-    const searchToken =
-      n.length >= 2 ? n : pDigits.length >= 5 ? pDigits : nid.length >= 3 ? nid : ''
-    if (!searchToken) return { has_prior_services: false, items: [], summary: [] }
     try {
-      const rows = await window.electronAPI.dbGetFinanceRequests(searchToken, '', '', branch || null)
+      // نجلب كل صفوف فهرس المالية محلياً ثم نفلترها هنا
+      // لتفادي سقوط تطابقات عربية بسبب بحث SQL الجزئي.
+      const rows = await window.electronAPI.dbGetFinanceRequests('', '', '', branch || null)
       return shapeLocalRows(Array.isArray(rows) ? rows : [])
     } catch {
       return { has_prior_services: false, items: [], summary: [] }
@@ -663,6 +846,15 @@ export const updateManagerRegistrationPharmacy = async (id, payload) => {
   const data = withUserContext(payload)
   try {
     const { data: res } = await api().patch(`/api/core/manager-registration-pharmacy/${encodeURIComponent(id)}/`, data)
+    return res || { success: true }
+  } catch (err) {
+    return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
+  }
+}
+
+export const deleteManagerRegistrationPharmacy = async (id) => {
+  try {
+    const { data: res } = await api().delete(`/api/core/manager-registration-pharmacy/${encodeURIComponent(id)}/`)
     return res || { success: true }
   } catch (err) {
     return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
@@ -1362,15 +1554,22 @@ export const getTreasurySummary = async (branchFilter = null) => {
 }
 
 export const getTreasuryTransactions = async (search = '', branchFilter = null) => {
+  let rows = []
   if (isElectron() && !(await useApiForData())) {
-    return await window.electronAPI.dbGetTreasuryTransactions(search, branchFilter)
+    rows = await window.electronAPI.dbGetTreasuryTransactions(search, branchFilter)
+  } else {
+    try {
+      const { data } = await api().get('/api/core/treasury/transactions/', { params: { search, branch: branchFilter || '' } })
+      rows = data || []
+    } catch (err) {
+      rows = []
+    }
   }
-  try {
-    const { data } = await api().get('/api/core/treasury/transactions/', { params: { search, branch: branchFilter || '' } })
-    return data || []
-  } catch (err) {
-    return []
-  }
+  return (rows || []).map((r) => {
+    const inferred = inferTreasurySection(r)
+    const section = String(r?.section || '').trim() || inferred
+    return { ...r, section }
+  })
 }
 
 export const createTreasuryTransaction = async (payload) => {
@@ -1635,6 +1834,7 @@ export const createPendingTreasuryRequest = async (payload) => {
     const type = (payload.type || payload.request_type || '').toLowerCase()
     const key = type === 'deposit' ? 'pending_treasury_deposits' : 'pending_treasury_withdrawals'
     const list = JSON.parse(localStorage.getItem(key) || '[]')
+    const uctx = withUserContext({})
     const item = {
       id: payload.id || crypto.randomUUID?.() || `pt-${Date.now()}`,
       type,
@@ -1650,6 +1850,9 @@ export const createPendingTreasuryRequest = async (payload) => {
       expense_date: payload.expense_date || '',
       expense_notes: payload.expense_notes || '',
       created_at: new Date().toISOString(),
+      created_by_user_id: payload.created_by_user_id ?? uctx.created_by_user_id ?? null,
+      created_by_username: payload.created_by_username ?? uctx.created_by_username ?? null,
+      branch: payload.branch ?? uctx.branch ?? '',
     }
     list.push(item)
     localStorage.setItem(key, JSON.stringify(list))
@@ -1661,6 +1864,66 @@ export const createPendingTreasuryRequest = async (payload) => {
   } catch (err) {
     return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
   }
+}
+
+const parseFinanceExtraObject = (raw) => {
+  try {
+    if (!raw) return {}
+    const obj = typeof raw === 'string' ? JSON.parse(raw) : raw
+    return obj && typeof obj === 'object' && !Array.isArray(obj) ? { ...obj } : {}
+  } catch {
+    return {}
+  }
+}
+
+const updateFinanceExtraPayloadOnly = async (moduleKey, requestId, transformExtra) => {
+  const detail = await getFinanceRequestDetails(moduleKey, requestId)
+  if (!detail) return { success: false, error: 'الطلب غير موجود' }
+  const current = parseFinanceExtraObject(detail.extra_payload)
+  const next = transformExtra(current)
+  if (next == null) return { success: true }
+  const extraPayload = Object.keys(next).length ? JSON.stringify(next) : null
+  return await upsertFinanceRequest({
+    module_key: moduleKey,
+    request_id: requestId,
+    title: detail.title || '',
+    customer_name: detail.customer_name || '',
+    customer_phone: detail.customer_phone || '',
+    customer_national_id: detail.customer_national_id || '',
+    customer_address: detail.customer_address || '',
+    price: detail.price || 0,
+    paid_amount: detail.paid_amount || 0,
+    branch: detail.branch,
+    extra_payload: extraPayload,
+  })
+}
+
+const promoteOfficePendingDailyWithholding = async (moduleKey, requestId) => {
+  if (String(moduleKey || '').trim() !== 'office_service') return { success: true }
+  return await updateFinanceExtraPayloadOnly(moduleKey, requestId, (extra) => {
+    const pending = extra.pending_daily_withholding
+    if (pending === undefined || pending === null || pending === '') return null
+    extra.daily_withholding = pending
+    if (extra.pending_daily_withholding_reason) {
+      extra.daily_withholding_reason = extra.pending_daily_withholding_reason
+    }
+    delete extra.pending_daily_withholding
+    delete extra.pending_daily_withholding_reason
+    return extra
+  })
+}
+
+const clearOfficePendingDailyWithholding = async (moduleKey, requestId, clearApproved = false) => {
+  if (String(moduleKey || '').trim() !== 'office_service') return { success: true }
+  return await updateFinanceExtraPayloadOnly(moduleKey, requestId, (extra) => {
+    delete extra.pending_daily_withholding
+    delete extra.pending_daily_withholding_reason
+    if (clearApproved) {
+      delete extra.daily_withholding
+      delete extra.daily_withholding_reason
+    }
+    return extra
+  })
 }
 
 export const approvePendingTreasuryRequest = async (req, branchFilter = null) => {
@@ -1689,16 +1952,40 @@ export const approvePendingTreasuryRequest = async (req, branchFilter = null) =>
       })
       if (!acc?.success) return acc
     }
-    const txRes = await createTreasuryTransaction({
-      transaction_type: r.type === 'deposit' ? 'deposit' : 'expense',
-      amount: r.amount,
-      category: r.category || (r.type === 'deposit' ? 'إيداع معتمد' : 'سحب معتمد'),
-      payment_method: r.payment_method || 'cash',
-      notes: (r.notes || '') + (r.from_page ? ` (من صفحة ${r.from_page})` : ''),
-      transaction_date: r.transaction_date || new Date().toISOString().slice(0, 10),
-      branchFilter,
-    })
-    if (!txRes?.success) return txRes
+    const lkDep = String(r.linked_module_key || '').trim()
+    const ridDep = String(r.linked_request_id || '').trim()
+    if (
+      r.type === 'deposit' &&
+      ridDep &&
+      (['pharmacy_license', 'pharmacy_licenses', 'legal_consultation', 'office_service'].includes(lkDep)) &&
+      window.electronAPI?.dbAddFinancePayment
+    ) {
+      const payMk = lkDep === 'office_service' ? 'office_service' : lkDep
+      const payRes = await window.electronAPI.dbAddFinancePayment(payMk, ridDep, {
+        amount: Number(r.amount || 0),
+        payment_date: r.transaction_date || new Date().toISOString().slice(0, 10),
+        payment_method: r.payment_method || 'cash',
+        notes: `${r.notes || ''} (موافقة إيداع معلق)`.trim(),
+        branch: branchFilter || r.branch || null,
+        created_by_user_id: r.created_by_user_id ?? null,
+        created_by_username: r.created_by_username ?? null,
+      })
+      if (!payRes?.success) return payRes
+      if (payMk === 'office_service') {
+        await promoteOfficePendingDailyWithholding(payMk, ridDep)
+      }
+    } else {
+      const txRes = await createTreasuryTransaction({
+        transaction_type: r.type === 'deposit' ? 'deposit' : 'expense',
+        amount: r.amount,
+        category: r.category || (r.type === 'deposit' ? 'إيداع معتمد' : 'سحب معتمد'),
+        payment_method: r.payment_method || 'cash',
+        notes: (r.notes || '') + (r.from_page ? ` (من صفحة ${r.from_page})` : ''),
+        transaction_date: r.transaction_date || new Date().toISOString().slice(0, 10),
+        branchFilter,
+      })
+      if (!txRes?.success) return txRes
+    }
     const key = r.type === 'deposit' ? 'pending_treasury_deposits' : 'pending_treasury_withdrawals'
     const list = JSON.parse(localStorage.getItem(key) || '[]').filter((x) => x.id !== id)
     localStorage.setItem(key, JSON.stringify(list))
@@ -1777,6 +2064,7 @@ export const rejectPendingTreasuryRequest = async (req, options = {}) => {
             })
           }
         }
+        await clearOfficePendingDailyWithholding(mk, rid, true)
       }
     } catch (_) { /* فشل التعديل المحلي لا يمنع إتمام الرفض */ }
     return { success: true }
@@ -1795,7 +2083,7 @@ export const getTreasuryRejections = async (fromPage = '', branchFilter = null) 
     let list = JSON.parse(localStorage.getItem(TREASURY_REJECTION_LOG_KEY) || '[]')
     if (!Array.isArray(list)) list = []
     if (fromPage) list = list.filter((x) => (x.from_page || '') === fromPage)
-    if (branchFilter && ['tagamoa', 'giza'].includes(branchFilter)) {
+    if (branchFilter && isDataBranchSlug(branchFilter)) {
       list = list.filter((x) => !x.branch || x.branch === branchFilter)
     }
     list.sort((a, b) => String(b.rejected_at || '').localeCompare(String(a.rejected_at || '')))
@@ -1955,6 +2243,26 @@ export const updateMonthlyTargetsSettings = async (monthlyTargets) => {
   try {
     const { data } = await api().post('/api/manager/monthly-targets/update/', { monthly_targets: monthlyTargets })
     return data || { success: true }
+  } catch (err) {
+    return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
+  }
+}
+
+/** قائمة إجراءات تصفير البيانات (مدير فقط) — يُملأ من السيرفر. */
+export const getAdminDataResetActions = async () => {
+  try {
+    const { data } = await api().get('/api/core/admin/data-reset/')
+    return Array.isArray(data?.actions) ? data.actions : []
+  } catch {
+    return []
+  }
+}
+
+/** تنفيذ تصفير بيانات حسب معرّف الإجراء (مدير فقط). */
+export const postAdminDataReset = async (action) => {
+  try {
+    const { data } = await api().post('/api/core/admin/data-reset/', { action })
+    return data || { success: false, error: 'لا توجد استجابة من السيرفر' }
   } catch (err) {
     return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
   }

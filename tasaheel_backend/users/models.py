@@ -1,4 +1,5 @@
 import uuid
+import os
 from django.db import models
 from django.contrib.auth.models import AbstractBaseUser, BaseUserManager
 from django.utils import timezone
@@ -21,6 +22,11 @@ class UserManager(BaseUserManager):
         return self.create_user(username, password, **extra_fields)
 
 
+def employee_profile_upload_path(instance, filename):
+    ext = os.path.splitext(filename or '')[1].lower()
+    return f'employee_profiles/{instance.id}/{uuid.uuid4()}{ext}'
+
+
 class User(AbstractBaseUser):
     ROLE_CHOICES = [
         ('Admin', 'مدير'),
@@ -29,6 +35,7 @@ class User(AbstractBaseUser):
     BRANCH_CHOICES = [
         ('tagamoa', 'فرع التجمع'),
         ('giza', 'فرع الجيزة'),
+        ('syndicate_giza', 'نقابة الجيزة'),
         ('both', 'فرع التجمع + الجيزة'),
     ]
 
@@ -38,6 +45,12 @@ class User(AbstractBaseUser):
     branch = models.CharField(max_length=20, choices=BRANCH_CHOICES, blank=True, null=True, verbose_name='الفرع')
     is_active = models.BooleanField(default=True, verbose_name='نشط')
     sync_status = models.CharField(max_length=20, default='synced', verbose_name='حالة المزامنة', blank=True, null=True)
+    profile_photo = models.FileField(upload_to=employee_profile_upload_path, blank=True, null=True, verbose_name='صورة البروفايل')
+    id_card_image = models.FileField(upload_to=employee_profile_upload_path, blank=True, null=True, verbose_name='صورة البطاقة')
+    graduation_certificate = models.FileField(upload_to=employee_profile_upload_path, blank=True, null=True, verbose_name='شهادة التخرج')
+    criminal_record = models.FileField(upload_to=employee_profile_upload_path, blank=True, null=True, verbose_name='فيش وتشبيه')
+    birth_certificate = models.FileField(upload_to=employee_profile_upload_path, blank=True, null=True, verbose_name='شهادة الميلاد')
+    cv_pdf = models.FileField(upload_to=employee_profile_upload_path, blank=True, null=True, verbose_name='السيرة الذاتية PDF')
     created_at = models.DateTimeField(auto_now_add=True, verbose_name='تاريخ الإنشاء')
     updated_at = models.DateTimeField(auto_now=True, verbose_name='تاريخ التحديث')
 
