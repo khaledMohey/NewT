@@ -1,6 +1,7 @@
 const axios = require('axios')
 const { v4: uuidv4 } = require('uuid')
 const Store = require('electron-store')
+const { pushExtendedSync, pullExtendedSync } = require('./syncExtended')
 
 class SyncEngine {
   constructor(db) {
@@ -238,6 +239,26 @@ class SyncEngine {
       let lastError = null
       for (const row of pending) {
         try {
+          if (row.op === 'cancel') {
+            const payload = row.payload ? JSON.parse(row.payload) : {}
+            const mk = String(payload.module_key || '').trim()
+            const rid = String(payload.request_id || '').trim()
+            if (!mk || !rid) {
+              this.db.removeFromSyncQueue(row.id)
+              pushed++
+              continue
+            }
+            const url = `${this.apiUrl}/api/core/finance/requests/${encodeURIComponent(mk)}/${encodeURIComponent(rid)}/`
+            const res = await axios.delete(url, {
+              headers: { Authorization: `Bearer ${this.authToken}` },
+              timeout: 30000,
+            })
+            if (res.status === 200 || res.status === 204 || res.data?.success) {
+              this.db.removeFromSyncQueue(row.id)
+              pushed++
+            }
+            continue
+          }
           const payload = row.payload ? JSON.parse(row.payload) : {}
           const url = `${this.apiUrl}/api/core/finance/requests/upsert/`
           const res = await axios.post(url, payload, {
@@ -254,12 +275,42 @@ class SyncEngine {
             this.db.removeFromSyncQueue(row.id)
             pushed++
           }
+          if (row.op === 'cancel' && err?.response?.status === 404) {
+            this.db.removeFromSyncQueue(row.id)
+            pushed++
+          }
         }
       }
       return { success: true, pushed, lastError: pushed < pending.length ? lastError : null }
     } catch (error) {
       const errMsg = error?.response?.data?.error || error?.message || 'فشل مزامنة الطلبات المالية'
       return { success: false, error: errMsg }
+    }
+  }
+
+  async pushFinanceRequestCancel(moduleKey, requestId) {
+    if (!this.authToken || !this.db) return { success: false, error: 'لم يتم تسجيل الدخول' }
+    if (this.authToken === 'demo-offline') return { success: false, error: 'تسجيل دخول غير متصل' }
+    const mk = String(moduleKey || '').trim()
+    const rid = String(requestId || '').trim()
+    if (!mk || !rid) return { success: false, error: 'معرّف غير صالح' }
+    try {
+      const url = `${this.apiUrl}/api/core/finance/requests/${encodeURIComponent(mk)}/${encodeURIComponent(rid)}/`
+      const res = await axios.delete(url, {
+        headers: { Authorization: `Bearer ${this.authToken}` },
+        timeout: 30000,
+      })
+      if (res.status === 200 || res.status === 204 || res.data?.success) {
+        this.db._purgeFinanceRequestSyncQueue(mk, rid)
+        return { success: true }
+      }
+      return { success: false, error: res.data?.error || 'فشل إلغاء الطلب على السيرفر' }
+    } catch (err) {
+      if (err?.response?.status === 404) {
+        this.db._purgeFinanceRequestSyncQueue(mk, rid)
+        return { success: true }
+      }
+      return { success: false, error: err?.response?.data?.error || err?.message || 'فشل إلغاء الطلب على السيرفر' }
     }
   }
 
@@ -474,6 +525,51 @@ class SyncEngine {
     }
   }
 
+  /** مزامنة خطوة بخطوة مع إفساح المجال لحلقة الأحداث (لا تجمّد الواجهة). */
+  async syncStepByStep(onProgress) {
+    const yieldLoop = () => new Promise((r) => setImmediate(r))
+    const steps = [
+      { id: 'push_queue', label: 'رفع الطابور', run: () => this.push() },
+      { id: 'pull_queue', label: 'سحب التحديثات', run: () => this.pull() },
+      { id: 'push_finance', label: 'رفع طلبات المالية', run: () => this.pushFinanceRequestSync() },
+      { id: 'push_treasury', label: 'رفع الخزنة', run: () => this.pushTreasurySync() },
+      { id: 'pull_treasury', label: 'سحب الخزنة', run: () => this.pullTreasurySync(), treasury: true },
+      { id: 'push_core', label: 'رفع العملاء والمنشآت', run: () => this.pushCoreSync() },
+      { id: 'pull_core', label: 'سحب العملاء والمنشآت', run: () => this.pullCoreSync() },
+      { id: 'push_inventory', label: 'رفع المخزون', run: () => this.pushInventorySync() },
+      { id: 'pull_inventory', label: 'سحب المخزون', run: () => this.pullInventorySync() },
+      { id: 'push_extended', label: 'رفع السجلات الإضافية', run: () => pushExtendedSync(axios, this.apiUrl, this.authToken, this.db) },
+      { id: 'pull_extended', label: 'سحب السجلات الإضافية', run: () => pullExtendedSync(axios, this.apiUrl, this.authToken, this.db) },
+    ]
+    const results = {}
+    const total = steps.length
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i]
+      if (onProgress) {
+        onProgress({ phase: 'running', step: step.id, label: step.label, current: i + 1, total })
+      }
+      await yieldLoop()
+      try {
+        results[step.id] = await step.run()
+      } catch (err) {
+        results[step.id] = { success: false, error: err?.message || String(err) }
+      }
+      if (onProgress) {
+        onProgress({
+          phase: 'step_done',
+          step: step.id,
+          label: step.label,
+          current: i + 1,
+          total,
+          ok: results[step.id]?.success !== false,
+          treasury: !!step.treasury,
+        })
+      }
+      await yieldLoop()
+    }
+    return results
+  }
+
   async sync() {
     const pushResult = await this.push()
     const pullResult = await this.pull()
@@ -484,6 +580,8 @@ class SyncEngine {
     const corePull = await this.pullCoreSync()
     const inventoryPush = await this.pushInventorySync()
     const inventoryPull = await this.pullInventorySync()
+    const extendedPush = await pushExtendedSync(axios, this.apiUrl, this.authToken, this.db)
+    const extendedPull = await pullExtendedSync(axios, this.apiUrl, this.authToken, this.db)
 
     return {
       push: pushResult,
@@ -492,6 +590,7 @@ class SyncEngine {
       treasury: { push: treasuryPush, pull: treasuryPull },
       core: { push: corePush, pull: corePull },
       inventory: { push: inventoryPush, pull: inventoryPull },
+      extended: { push: extendedPush, pull: extendedPull },
     }
   }
 }

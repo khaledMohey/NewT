@@ -8,6 +8,8 @@ const DEFAULT = {
   orders: { enabled: false, target_amount: '', target_count: '' },
   offers: { enabled: false, target_amount: '', target_count: '' },
   efficiency: { enabled: false, target_amount: '', target_count: '' },
+  office_services: { enabled: false, target_amount: '', target_count: '' },
+  manager_registration: { enabled: false, target_amount: '', target_count: '' },
 }
 
 const LABELS = {
@@ -15,6 +17,8 @@ const LABELS = {
   orders: 'الطلبات',
   offers: 'العروض',
   efficiency: 'رفع كفاءة',
+  office_services: 'خدمات مكتبية',
+  manager_registration: 'تسجيل مدير',
 }
 
 export default function MonthlyTargetsAdmin() {

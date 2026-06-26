@@ -89,7 +89,7 @@ def _parse_setting_date(val):
 
 
 def _sanitize_monthly_targets(payload):
-    allowed_keys = ['licenses_legal', 'orders', 'offers', 'efficiency']
+    allowed_keys = ['licenses_legal', 'orders', 'offers', 'efficiency', 'office_services', 'manager_registration']
     out = {}
     if not isinstance(payload, dict):
         payload = {}

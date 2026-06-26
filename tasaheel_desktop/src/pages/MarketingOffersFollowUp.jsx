@@ -4,6 +4,7 @@ import * as dataApi from '../api/dataApi'
 import LogoImg from '../components/LogoImg'
 import BranchFilter from '../components/BranchFilter'
 import { triggerPrint } from '../utils/print'
+import { getRecordOrderClass, ORDER_CLASS_FILTER_OPTIONS } from '../utils/orderClass'
 
 const OFFER_TYPES = [
   { key: '', label: 'كل الأنواع' },
@@ -61,14 +62,16 @@ function getRequestedAmountNumber(typeKey, raw) {
 
 function formatOfferAmount(n) {
   if (n == null || !Number.isFinite(n)) return '—'
-  return n.toLocaleString('ar-EG', { minimumFractionDigits: 0, maximumFractionDigits: 2 })
+  return n.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })
 }
 
-const OFFER_CATEGORIES = [
-  { key: '', label: 'كل الفئات' },
-  { key: 'A', label: 'A' },
-  { key: 'B', label: 'B' },
-  { key: 'C', label: 'C' },
+const OFFER_CATEGORIES = ORDER_CLASS_FILTER_OPTIONS
+
+const LISTING_TYPE_FILTERS = [
+  { key: '', label: 'كل أنواع العرض' },
+  { key: 'sale', label: 'بيع' },
+  { key: 'rent', label: 'إيجار' },
+  { key: 'license_sale', label: 'بيع رخصة' },
 ]
 
 const FETCHERS = [
@@ -110,8 +113,7 @@ function normalizeRecord(r, typeKey, typeLabel) {
   const subtype = getSubtypeLabel(typeKey, r)
   const typeDisplay = subtype ? `${typeLabel} (${subtype})` : typeLabel
   const phone = (client.client_phone || '').toString()
-  const catRaw = (client.offer_category || '').toString().trim().toUpperCase()
-  const offer_category = catRaw === 'A' || catRaw === 'B' || catRaw === 'C' ? catRaw : ''
+  const offer_category = getRecordOrderClass(r)
   const requested_amount_num = getRequestedAmountNumber(typeKey, r)
   return {
     id: r.id,
@@ -134,6 +136,7 @@ export default function MarketingOffersFollowUp() {
   const [branchFilter, setBranchFilter] = useState(null)
   const [typeFilter, setTypeFilter] = useState('')
   const [categoryFilter, setCategoryFilter] = useState('')
+  const [listingTypeFilter, setListingTypeFilter] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
   const [amountFrom, setAmountFrom] = useState('')
   const [amountTo, setAmountTo] = useState('')
@@ -166,6 +169,12 @@ export default function MarketingOffersFollowUp() {
     let list = allRecords.filter((r) => !r.is_done)
     if (typeFilter) list = list.filter((r) => r.typeKey === typeFilter)
     if (categoryFilter) list = list.filter((r) => r.offer_category === categoryFilter)
+    if (listingTypeFilter) {
+      list = list.filter((r) => {
+        const lt = r.raw?.marketing_data?.listing_type || 'sale'
+        return lt === listingTypeFilter
+      })
+    }
 
     const loStr = (amountFrom || '').trim()
     if (loStr !== '') {
@@ -203,7 +212,7 @@ export default function MarketingOffersFollowUp() {
 
     list.sort((a, b) => (a.registration_date || '').localeCompare(b.registration_date || ''))
     return list
-  }, [allRecords, typeFilter, categoryFilter, searchQuery, amountFrom, amountTo])
+  }, [allRecords, typeFilter, categoryFilter, listingTypeFilter, searchQuery, amountFrom, amountTo])
 
   const withAlerts = useMemo(() => {
     return filtered.map((r) => ({
@@ -267,7 +276,7 @@ export default function MarketingOffersFollowUp() {
             <LogoImg className="h-12 w-auto object-contain" alt="تساهيل" />
             <div>
               <h1 className="text-xl font-bold text-white">متابعة الطلبات</h1>
-              <p className="text-slate-400 text-sm">جميع طلبات العروض — بحث وفلترة بالفئة والمبلغ</p>
+              <p className="text-slate-400 text-sm">جميع طلبات العروض — بحث وفلترة Class والمبلغ</p>
             </div>
           </div>
         </div>
@@ -301,13 +310,27 @@ export default function MarketingOffersFollowUp() {
               </select>
             </div>
             <div className="flex flex-col gap-1">
-              <label className="text-slate-400 text-sm">الفئة</label>
+              <label className="text-slate-400 text-sm">Class</label>
               <select
                 value={categoryFilter}
                 onChange={(e) => setCategoryFilter(e.target.value)}
                 className="px-3 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white min-w-[120px]"
               >
                 {OFFER_CATEGORIES.map((t) => (
+                  <option key={t.value || 'all'} value={t.value}>
+                    {t.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="flex flex-col gap-1">
+              <label className="text-slate-400 text-sm">نوع العرض</label>
+              <select
+                value={listingTypeFilter}
+                onChange={(e) => setListingTypeFilter(e.target.value)}
+                className="px-3 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white min-w-[140px]"
+              >
+                {LISTING_TYPE_FILTERS.map((t) => (
                   <option key={t.key || 'all'} value={t.key}>
                     {t.label}
                   </option>
@@ -315,7 +338,7 @@ export default function MarketingOffersFollowUp() {
               </select>
             </div>
             <div className="flex flex-col gap-1 flex-1 min-w-[200px] max-w-md">
-              <label className="text-slate-400 text-sm">بحث (اسم، تليفون، نوع، فئة…)</label>
+              <label className="text-slate-400 text-sm">بحث (اسم، تليفون، نوع، Class…)</label>
               <input
                 type="search"
                 value={searchQuery}
@@ -356,12 +379,13 @@ export default function MarketingOffersFollowUp() {
                 className="px-3 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white w-36"
               />
             </div>
-            {(amountFrom || amountTo || searchQuery || categoryFilter) && (
+            {(amountFrom || amountTo || searchQuery || categoryFilter || listingTypeFilter) && (
               <button
                 type="button"
                 onClick={() => {
                   setSearchQuery('')
                   setCategoryFilter('')
+                  setListingTypeFilter('')
                   setAmountFrom('')
                   setAmountTo('')
                 }}
@@ -392,7 +416,7 @@ export default function MarketingOffersFollowUp() {
                     <span className="text-amber-200 font-medium">{item.typeDisplay}</span>
                     <span className="text-slate-300">{item.client_name}</span>
                     {item.client_phone && <span className="text-slate-400 text-sm" dir="ltr">{item.client_phone}</span>}
-                    {item.offer_category && <span className="text-cyan-300 text-sm font-medium">فئة {item.offer_category}</span>}
+                    {item.offer_category && <span className="text-cyan-300 text-sm font-medium">Class {item.offer_category}</span>}
                     <span className="text-slate-400 text-sm">{item.registration_date || '—'}</span>
                     <div className="flex gap-2">
                       <button
@@ -438,7 +462,7 @@ export default function MarketingOffersFollowUp() {
                     <th className="p-3 text-slate-400 font-medium">العميل / المنشأة</th>
                     <th className="p-3 text-slate-400 font-medium">التليفون</th>
                     <th className="p-3 text-slate-400 font-medium">المبلغ المطلوب</th>
-                    <th className="p-3 text-slate-400 font-medium">الفئة</th>
+                    <th className="p-3 text-slate-400 font-medium">Class</th>
                     <th className="p-3 text-slate-400 font-medium">تاريخ تسجيل الطلب</th>
                     <th className="p-3 text-slate-400 font-medium">إجراء</th>
                   </tr>

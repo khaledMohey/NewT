@@ -1,9 +1,9 @@
 """
 يمسح بيانات جداول العمليات مع الإبقاء على:
 
-- العملاء والمنشآت: customers, establishments
-- الحسابات والصلاحيات: users, user_permissions, permissions, system_settings, active_sessions
-- بيانات الموظفين (الرواتب/الحضور/الإجازات): employee_*
+- العملاء والمنشآت وأنواع الخدمات المكتبية
+- قائمة الموظفين (employee_accounts_profiles + حضور/رواتب/إجازات)
+- حسابات الدخول والصلاحيات
 
 لا يحذف الجداول نفسها — فقط الصفوف (DELETE FROM).
 
@@ -17,62 +17,18 @@ from django.core.management.base import BaseCommand
 from django.db import connection, transaction
 from django.db.utils import OperationalError, ProgrammingError
 
-# ترتيب الحذف: الجداول التابعة أولاً.
-TABLES_DELETE_ORDER = [
-    'inventory_sale_lines',
-    'inventory_sales',
-    'inventory_lots',
-    'inventory_daily_closings',
-    'inventory_products',
-    'finance_payment_transactions',
-    'finance_expense_transactions',
-    'finance_request_index',
-    'treasury_rejection_log',
-    'pending_treasury_requests',
-    'treasury_transactions',
-    'pharmacy_licenses',
-    'pharmacy_marketing_sale',
-    'preliminary_inspection_sale',
-    'licensed_warehouse_marketing',
-    'place_warehouse_marketing',
-    'clinic_medical_center_marketing',
-    'pharmacist_registration',
-    'engineering_drawing_request',
-    'facility_search_request',
-    'marketing_orders',
-    'certificates',
-    'legal_consultations',
-    'manager_registration_pharmacy',
-    'customer_payments',
-    'alerts_dismissed',
-    'establishment_types',
-    'pharmacy_license_types',
-    'sync_logs',
-]
-
-# لا يُمس أبداً عبر هذا الأمر (تحقق أمان).
-FORBIDDEN_IN_DELETE = frozenset({
-    'customers',
-    'establishments',
-    'users',
-    'user_permissions',
-    'permissions',
-    'system_settings',
-    'active_sessions',
-    'employee_accounts_profiles',
-    'employee_attendance_logs',
-    'employee_compensations',
-    'employee_holidays',
-    'employee_payroll_cycles',
-    'employee_payroll_lines',
-    'django_migrations',
-})
+from core.data_purge_keep_masters import (
+    CUSTOMER_FINANCIAL_RESET_SQL,
+    FORBIDDEN_IN_DELETE,
+    PRESERVED_SUMMARY_AR,
+    TABLES_DELETE_ORDER,
+)
 
 
 class Command(BaseCommand):
     help = (
-        'حذف صفوف جداول التشغيل مع الإبقاء على العملاء والمنشآت والموظفين (جداول employee_*) '
-        'وحسابات الدخول (users والصلاحيات وإعدادات النظام). يتطلب --yes.'
+        'حذف كل الطلبات والماليات مع الإبقاء على العملاء والمنشآت '
+        'وأنواع الخدمات المكتبية وقائمة الموظفين وحسابات الدخول. يتطلب --yes.'
     )
 
     def add_arguments(self, parser):
@@ -104,16 +60,12 @@ class Command(BaseCommand):
             if t in FORBIDDEN_IN_DELETE:
                 raise RuntimeError(f'جدول محظور في قائمة المسح: {t}')
 
-        preserved = (
-            'customers, establishments, users, user_permissions, permissions, '
-            'system_settings, active_sessions, employee_* (كل جداول الموظفين)'
-        )
-
         if dry:
             self.stdout.write(self.style.WARNING('وضع معاينة — لن يُنفَّذ أي حذف:'))
             for t in TABLES_DELETE_ORDER:
                 self.stdout.write(f'  DELETE FROM {t};')
-            self.stdout.write(self.style.SUCCESS(f'لا يُمس: {preserved}'))
+            self.stdout.write(f'  {CUSTOMER_FINANCIAL_RESET_SQL};')
+            self.stdout.write(self.style.SUCCESS(f'لا يُمس: {PRESERVED_SUMMARY_AR}'))
             return
 
         deleted = []
@@ -128,11 +80,22 @@ class Command(BaseCommand):
             except (ProgrammingError, OperationalError) as e:
                 skipped.append((table, str(e)))
 
+        reset_ok = False
+        try:
+            with transaction.atomic():
+                with connection.cursor() as cursor:
+                    cursor.execute(CUSTOMER_FINANCIAL_RESET_SQL)
+            reset_ok = True
+        except (ProgrammingError, OperationalError) as e:
+            skipped.append(('customers (reset amounts)', str(e)))
+
         self.stdout.write(self.style.SUCCESS(f'تم تنفيذ DELETE على {len(deleted)} جدولاً.'))
         for t in deleted:
             self.stdout.write(f'  ✓ {t}')
+        if reset_ok:
+            self.stdout.write(self.style.SUCCESS('  ✓ تصفير total_amount/paid_amount للعملاء'))
         if skipped:
             self.stdout.write(self.style.WARNING('تُجاهل (غير موجود أو خطأ):'))
             for t, err in skipped:
                 self.stdout.write(f'  — {t}: {err[:120]}')
-        self.stdout.write(self.style.SUCCESS(f'بُقي بدون مسح: {preserved}'))
+        self.stdout.write(self.style.SUCCESS(f'بُقي بدون مسح: {PRESERVED_SUMMARY_AR}'))

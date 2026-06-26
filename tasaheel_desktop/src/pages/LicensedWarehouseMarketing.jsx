@@ -6,6 +6,8 @@ import AutoCompleteInput from '../components/AutoCompleteInput'
 import LogoImg from '../components/LogoImg'
 import BranchFilter from '../components/BranchFilter'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
+import ReceiptNumberField from '../components/ReceiptNumberField'
+import { validateReceiptNumber } from '../utils/receiptNumber'
 import {
   migrateLegacyNotes,
   mergeDraftIntoStoredNotes,
@@ -13,6 +15,10 @@ import {
   getNoteAuthorFromWindow,
 } from '../utils/timestampedNotes'
 import TimestampedNotesBlock from '../components/TimestampedNotesBlock'
+import OrderClassSelect from '../components/OrderClassSelect'
+import MarketingRecordsSidebarFilters from '../components/MarketingRecordsSidebarFilters'
+import { filterMarketingOfferRecords, getRecordOrderClass, normalizeOrderClass } from '../utils/orderClass'
+import { applyMoneyFieldChange, formatMoneyFieldsInObject } from '../utils/numberFormat'
 
 const initialClientData = {
   client_name: '',
@@ -29,7 +35,7 @@ const initialClientData = {
   notes_log: [],
   registration_date: '',
   is_done: false,
-  offer_category: '',
+  receipt_number: '',
 }
 
 const initialEstablishmentData = {
@@ -45,6 +51,7 @@ const initialEstablishmentData = {
 
 const initialMarketingDataRent = {
   listing_type: 'rent',
+  order_class: '',
   warehouse_area: '',
   floors_count: '',
   warehouse_finishing: '',
@@ -63,6 +70,7 @@ const initialMarketingDataRent = {
 
 const initialMarketingDataSale = {
   listing_type: 'sale',
+  order_class: '',
   warehouse_area: '',
   floors_count: '',
   warehouse_finishing: '',
@@ -79,7 +87,30 @@ const initialMarketingDataSale = {
   has_bathroom: false,
 }
 
-const Input = ({ label, name, value, onChange, type = 'text', placeholder = '', required = false, ...rest }) => (
+const Input = ({ label, name, value, onChange, type = 'text', placeholder = '', required = false, formatNumber = false, ...rest }) => {
+  if (formatNumber) {
+    const handleChange = (e) => {
+      onChange({ target: { name, value: applyMoneyFieldChange(name, e.target.value) } })
+    }
+    return (
+      <div>
+        <label className="block text-sm font-medium text-slate-400 mb-1">{label}{required && <span className="text-red-500 text-xs mr-0.5">*</span>}</label>
+        <input
+          name={name}
+          inputMode="decimal"
+          lang="en"
+          autoComplete="off"
+          value={value ?? ''}
+          onChange={handleChange}
+          placeholder={placeholder}
+          className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+          required={required}
+          {...rest}
+        />
+      </div>
+    )
+  }
+  return (
   <div>
     <label className="block text-sm font-medium text-slate-400 mb-1">{label}{required && <span className="text-red-500 text-xs mr-0.5">*</span>}</label>
     <input
@@ -93,7 +124,8 @@ const Input = ({ label, name, value, onChange, type = 'text', placeholder = '', 
       {...rest}
     />
   </div>
-)
+  )
+}
 
 const Checkbox = ({ label, name, checked, onChange }) => (
   <div className="flex items-center gap-2">
@@ -136,12 +168,20 @@ const LicensedWarehouseMarketing = () => {
   const [sortOrder, setSortOrder] = useState('newest_first')
   const messageRef = useRef(null)
   const [clientNotesDraft, setClientNotesDraft] = useState('')
+  const [classFilter, setClassFilter] = useState('')
+  const [listingTypeFilter, setListingTypeFilter] = useState('')
+  const [statusFilter, setStatusFilter] = useState('')
 
   const sortedRecords = useMemo(() => {
     const dateKey = (r) => (r.updated_at || r.created_at || '').toString()
-    const sorted = [...savedRecords].sort((a, b) => dateKey(b).localeCompare(dateKey(a)))
+    const list = filterMarketingOfferRecords(savedRecords, {
+      classFilter,
+      listingTypeFilter,
+      statusFilter,
+    })
+    const sorted = [...list].sort((a, b) => dateKey(b).localeCompare(dateKey(a)))
     return sortOrder === 'oldest_first' ? sorted.reverse() : sorted
-  }, [savedRecords, sortOrder])
+  }, [savedRecords, sortOrder, classFilter, listingTypeFilter, statusFilter])
 
   const fetchSavedRecords = async (search) => {
     const q = (search !== undefined ? search : recordsSearch).trim()
@@ -185,7 +225,7 @@ const LicensedWarehouseMarketing = () => {
     if (selectedRecord) {
       const cd = selectedRecord.client_data || {}
       const merged = migrateLegacyNotes(
-        { ...initialClientData, ...cd },
+        formatMoneyFieldsInObject({ ...initialClientData, ...cd }),
         'notes',
         'notes_log',
         selectedRecord.updated_at || selectedRecord.created_at
@@ -201,7 +241,11 @@ const LicensedWarehouseMarketing = () => {
       const type = md.listing_type || 'sale'
       setListingType(type)
       const initial = type === 'rent' ? initialMarketingDataRent : initialMarketingDataSale
-      setMarketingData({ ...initial, ...md })
+      setMarketingData(formatMoneyFieldsInObject({
+        ...initial,
+        ...md,
+        order_class: normalizeOrderClass(md.order_class || md.class || cd.offer_category),
+      }))
     }
   }, [selectedRecord])
 
@@ -279,6 +323,8 @@ const LicensedWarehouseMarketing = () => {
     e.preventDefault()
     setError('')
     setSuccess('')
+    const receiptErr = validateReceiptNumber(clientData.receipt_number)
+    if (receiptErr) { setError(receiptErr); return }
     setLoading(true)
     try {
       const author = getNoteAuthorFromWindow()
@@ -287,13 +333,18 @@ const LicensedWarehouseMarketing = () => {
         id: selectedRecord?.id,
         customer_id: null,
         establishment_id: null,
-        client_data: {
+        client_data: formatMoneyFieldsInObject({
           ...workingClient,
           registration_date: workingClient.registration_date || (!selectedRecord?.id ? new Date().toISOString().split('T')[0] : ''),
           is_done: !!workingClient.is_done,
-        },
+          offer_category: normalizeOrderClass(marketingData.order_class),
+        }),
         establishment_data: establishmentData,
-        marketing_data: { ...marketingData, listing_type: listingType },
+        marketing_data: formatMoneyFieldsInObject({
+          ...marketingData,
+          listing_type: listingType,
+          order_class: normalizeOrderClass(marketingData.order_class),
+        }),
         price: 0,
         paid_amount: 0,
         media_json: { video: mediaVideo?.name || null, images: mediaImages.filter(Boolean).map((f) => f?.name).filter(Boolean) },
@@ -437,6 +488,20 @@ const LicensedWarehouseMarketing = () => {
                   <option value="oldest_first">من الأقدم للأحدث</option>
                 </select>
               </div>
+              <MarketingRecordsSidebarFilters
+                variant="offers-warehouse"
+                classFilter={classFilter}
+                onClassFilterChange={setClassFilter}
+                listingTypeFilter={listingTypeFilter}
+                onListingTypeFilterChange={setListingTypeFilter}
+                statusFilter={statusFilter}
+                onStatusFilterChange={setStatusFilter}
+                onClear={() => {
+                  setClassFilter('')
+                  setListingTypeFilter('')
+                  setStatusFilter('')
+                }}
+              />
               <div className="max-h-40 overflow-y-auto space-y-1">
                 {fetchingRecords ? (
                   <p className="text-slate-500 text-sm py-2">جاري التحميل...</p>
@@ -457,6 +522,9 @@ const LicensedWarehouseMarketing = () => {
                       <span className="text-slate-500 text-xs mr-1">
                         {r.marketing_data?.listing_type === 'rent' ? '(إيجار)' : '(بيع)'}
                       </span>
+                      {getRecordOrderClass(r) ? (
+                        <span className="text-amber-300/90 text-xs mr-1"> · Class {getRecordOrderClass(r)}</span>
+                      ) : null}
                     </div>
                   ))
                 )}
@@ -495,21 +563,7 @@ const LicensedWarehouseMarketing = () => {
                     />
                     <Input label="وظيفة العميل" name="client_job" value={clientData.client_job} onChange={handleClientChange} />
                     <Input label="تليفون العميل" name="client_phone" value={clientData.client_phone} onChange={handleClientChange} required />
-                    <Input label="المبلغ المطلوب" name="requested_amount" type="number" step="1" min="0" value={clientData.requested_amount} onChange={handleClientChange} placeholder="رقم العميل — لا يظهر في الماليات" />
-                    <div>
-                      <label className="block text-sm font-medium text-slate-400 mb-1">الفئة</label>
-                      <select
-                        name="offer_category"
-                        value={clientData.offer_category || ''}
-                        onChange={handleClientChange}
-                        className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white focus:outline-none focus:border-cyan-500"
-                      >
-                        <option value="">— اختر —</option>
-                        <option value="A">A</option>
-                        <option value="B">B</option>
-                        <option value="C">C</option>
-                      </select>
-                    </div>
+                    <Input label="المبلغ المطلوب" name="requested_amount" formatNumber value={clientData.requested_amount} onChange={handleClientChange} placeholder="رقم العميل — لا يظهر في الماليات" />
                     <Input label="حالة الطلب" name="order_status" value={clientData.order_status} onChange={handleClientChange} />
                     <Input label="صفة العميل" name="client_role" value={clientData.client_role} onChange={handleClientChange} />
                     <Input label="تاريخ تسجيل الطلب" name="registration_date" type="date" value={clientData.registration_date || (!selectedRecord?.id ? new Date().toISOString().split('T')[0] : '')} onChange={handleClientChange} />
@@ -574,6 +628,12 @@ const LicensedWarehouseMarketing = () => {
                     <span className="w-1 h-6 rounded-full bg-cyan-500" />
                     ٣ — بيانات التسويق {listingType === 'sale' ? '(للبيع)' : '(للإيجار)'}
                   </h2>
+                  <div className="mb-4 max-w-xs">
+                    <OrderClassSelect
+                      value={marketingData.order_class}
+                      onChange={(v) => setMarketingData((p) => ({ ...p, order_class: v }))}
+                    />
+                  </div>
                   {listingType === 'rent' ? (
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <Input label="مساحة المخزن" name="warehouse_area" value={marketingData.warehouse_area} onChange={handleMarketingChange} />
@@ -583,8 +643,8 @@ const LicensedWarehouseMarketing = () => {
                       <Input label="ارتفاع المخزن" name="warehouse_height" value={marketingData.warehouse_height} onChange={handleMarketingChange} />
                       <Checkbox label="حاصل على شهادة جودة؟" name="has_quality_certificate" checked={marketingData.has_quality_certificate} onChange={handleMarketingChange} />
                       <Input label="عرض الشارع" name="street_width" value={marketingData.street_width} onChange={handleMarketingChange} />
-                      <Input label="متوسط مبيعات يومية" name="avg_daily_sales" value={marketingData.avg_daily_sales} onChange={handleMarketingChange} />
-                      <Input label="الإيجار الشهري المطلوب" name="required_monthly_rent" value={marketingData.required_monthly_rent} onChange={handleMarketingChange} />
+                      <Input label="متوسط مبيعات يومية" name="avg_daily_sales" formatNumber value={marketingData.avg_daily_sales} onChange={handleMarketingChange} />
+                      <Input label="الإيجار الشهري المطلوب" name="required_monthly_rent" formatNumber value={marketingData.required_monthly_rent} onChange={handleMarketingChange} />
                       <Input label="عدد سنوات الإيجار" name="rental_years" value={marketingData.rental_years} onChange={handleMarketingChange} />
                       <Input label="التأمين المطلوب" name="required_insurance" value={marketingData.required_insurance} onChange={handleMarketingChange} />
                       <Input label="الزيادة السنوية" name="annual_increase" value={marketingData.annual_increase} onChange={handleMarketingChange} />
@@ -600,8 +660,8 @@ const LicensedWarehouseMarketing = () => {
                       <Input label="ارتفاع المخزن" name="warehouse_height" value={marketingData.warehouse_height} onChange={handleMarketingChange} />
                       <Checkbox label="حاصل على شهادة جودة؟" name="has_quality_certificate" checked={marketingData.has_quality_certificate} onChange={handleMarketingChange} />
                       <Input label="عرض الشارع" name="street_width" value={marketingData.street_width} onChange={handleMarketingChange} />
-                      <Input label="متوسط مبيعات يومية" name="avg_daily_sales" value={marketingData.avg_daily_sales} onChange={handleMarketingChange} />
-                      <Input label="المبلغ المطلوب للبيع" name="required_selling_price" value={marketingData.required_selling_price} onChange={handleMarketingChange} />
+                      <Input label="متوسط مبيعات يومية" name="avg_daily_sales" formatNumber value={marketingData.avg_daily_sales} onChange={handleMarketingChange} />
+                      <Input label="المبلغ المطلوب للبيع" name="required_selling_price" formatNumber value={marketingData.required_selling_price} onChange={handleMarketingChange} />
                       <p className="text-slate-400 text-sm mb-2">هل تم إيجاره من قبل؟</p>
                       <Checkbox label="تم إيجاره من قبل" name="leased_before" checked={marketingData.leased_before} onChange={handleMarketingChange} />
                       <Checkbox label="تم إيجاره لسلاسل من قبل" name="leased_to_chains_before" checked={marketingData.leased_to_chains_before} onChange={handleMarketingChange} />
@@ -646,7 +706,12 @@ const LicensedWarehouseMarketing = () => {
                   </div>
                 </div>
 
-                <div className="pt-6 border-t border-white/10">
+                <ReceiptNumberField
+                  className="pt-6 border-t border-white/10 md:col-span-2"
+                  value={clientData.receipt_number}
+                  onChange={(v) => setClientData((p) => ({ ...p, receipt_number: v }))}
+                />
+                <div className="pt-6 border-t border-white/10 md:col-span-2">
                   <button
                     type="submit"
                     disabled={loading}

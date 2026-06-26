@@ -16,6 +16,8 @@ import ManagerRegistrationRequestsList, {
   notifyManagerRegistrationChanged,
   MANAGER_REGISTRATION_CHANGED_EVENT,
 } from '../components/ManagerRegistrationRequestsList'
+import ReceiptNumberField from '../components/ReceiptNumberField'
+import { validateReceiptNumber, normalizeReceiptNumber } from '../utils/receiptNumber'
 
 const SERVICE_TYPES = [
   { value: 'temporary', label: 'مدير مؤقت' },
@@ -45,6 +47,7 @@ const initialForm = {
   establishment_id: '',
   /** طلب «مدير» من صفحة المديرين بدون بيانات صيدلية بعد — يربط تسجيل الصيدلية به */
   source_pharmacist_request_id: '',
+  receipt_number: '',
 }
 
 function parseRegistryFormData(raw) {
@@ -175,6 +178,7 @@ export default function ManagerRegistrationPharmacyForm() {
       notes: (fd.notes || '').trim(),
       establishment_id: (fd.establishment_id || '').trim(),
       source_pharmacist_request_id: (fd.source_pharmacist_request_id || '').trim(),
+      receipt_number: (fd.receipt_number || '').trim(),
     })
     setEstablishmentSearchOwner('')
     setErrors({})
@@ -195,6 +199,8 @@ export default function ManagerRegistrationPharmacyForm() {
     if (syndicateNo && !/^\d+$/.test(syndicateNo)) e.owner_general_syndicate_number = 'أرقام فقط'
     const professionalLicenseNo = String(form.owner_professional_license_number || '').trim()
     if (professionalLicenseNo && !/^\d+$/.test(professionalLicenseNo)) e.owner_professional_license_number = 'أرقام فقط'
+    const receiptErr = validateReceiptNumber(form.receipt_number)
+    if (receiptErr) e.receipt_number = receiptErr
     setErrors(e)
     return Object.keys(e).length === 0
   }
@@ -233,6 +239,7 @@ export default function ManagerRegistrationPharmacyForm() {
       notes: form.notes.trim(),
       establishment_id: form.establishment_id || undefined,
       source_pharmacist_request_id: (form.source_pharmacist_request_id || '').trim() || undefined,
+      receipt_number: normalizeReceiptNumber(form.receipt_number),
     }
     const body = {
       form_data: formDataPayload,
@@ -268,7 +275,10 @@ export default function ManagerRegistrationPharmacyForm() {
           payload: {
             price: 0,
             paid_amount: 0,
-            client_data: { client_name: form.owner_name.trim() },
+            client_data: {
+              client_name: form.owner_name.trim(),
+              receipt_number: normalizeReceiptNumber(form.receipt_number),
+            },
           },
         })
       }
@@ -600,6 +610,14 @@ export default function ManagerRegistrationPharmacyForm() {
               />
             </div>
           </div>
+
+          <ReceiptNumberField
+            className="md:col-span-2 mt-6"
+            value={form.receipt_number}
+            onChange={(v) => setField('receipt_number', v)}
+            inputClassName={inputClass}
+          />
+          {errors.receipt_number && <p className="text-red-400 text-xs mt-1 md:col-span-2">{errors.receipt_number}</p>}
 
           <div className="mt-8 flex flex-wrap gap-3">
             {selectedListRequestId ? (

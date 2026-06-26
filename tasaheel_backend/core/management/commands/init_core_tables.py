@@ -346,6 +346,58 @@ class Command(BaseCommand):
             )
         ''')
         run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS employee_custody_records (
+                id VARCHAR(36) PRIMARY KEY,
+                employee_name VARCHAR(255),
+                amount DECIMAL(12,2) DEFAULT 0,
+                purpose TEXT,
+                custody_date VARCHAR(20),
+                return_date VARCHAR(20),
+                status VARCHAR(20) DEFAULT 'active',
+                branch VARCHAR(20),
+                created_by_user_id VARCHAR(36),
+                created_by_username VARCHAR(255),
+                created_at DATETIME,
+                updated_at DATETIME
+            )
+        ''')
+        run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS employee_custody_accounts (
+                id VARCHAR(36) PRIMARY KEY,
+                employee_profile_id VARCHAR(36),
+                employee_id VARCHAR(50),
+                employee_name VARCHAR(255),
+                branch VARCHAR(20),
+                status VARCHAR(20) DEFAULT 'open',
+                balance DECIMAL(12,2) DEFAULT 0,
+                total_issued DECIMAL(12,2) DEFAULT 0,
+                total_settled DECIMAL(12,2) DEFAULT 0,
+                opened_at VARCHAR(20),
+                closed_at VARCHAR(20),
+                created_by_user_id VARCHAR(36),
+                created_by_username VARCHAR(255),
+                created_at DATETIME,
+                updated_at DATETIME
+            )
+        ''')
+        run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS employee_custody_movements (
+                id VARCHAR(36) PRIMARY KEY,
+                account_id VARCHAR(36),
+                movement_type VARCHAR(20),
+                amount DECIMAL(12,2) DEFAULT 0,
+                purpose TEXT,
+                settlement_notes TEXT,
+                treasury_transaction_id VARCHAR(36),
+                movement_date VARCHAR(20),
+                branch VARCHAR(20),
+                created_by_user_id VARCHAR(36),
+                created_by_username VARCHAR(255),
+                created_at DATETIME,
+                updated_at DATETIME
+            )
+        ''')
+        run_sql(cursor, '''
             CREATE TABLE IF NOT EXISTS employee_payroll_cycles (
                 id VARCHAR(36) PRIMARY KEY,
                 cycle_month VARCHAR(20),
@@ -483,7 +535,7 @@ class Command(BaseCommand):
                 WHERE IFNULL(net_amount,0) = 0''')
         except Exception:
             pass
-        for col, typ in [('customer_phone', 'VARCHAR(100)'), ('customer_national_id', 'VARCHAR(100)'), ('customer_address', 'VARCHAR(500)')]:
+        for col, typ in [('customer_phone', 'VARCHAR(100)'), ('customer_national_id', 'VARCHAR(100)'), ('customer_address', 'VARCHAR(500)'), ('receipt_number', 'VARCHAR(100)')]:
             try:
                 run_sql(cursor, f'ALTER TABLE finance_request_index ADD COLUMN {col} {typ}')
             except Exception:
@@ -504,6 +556,15 @@ class Command(BaseCommand):
             run_sql(cursor, 'ALTER TABLE treasury_transactions ADD COLUMN section VARCHAR(100)')
         except Exception:
             pass
+        try:
+            run_sql(cursor, 'ALTER TABLE treasury_transactions ADD COLUMN receipt_number VARCHAR(100)')
+        except Exception:
+            pass
+        for table in ['treasury_transactions', 'finance_payment_transactions', 'finance_expense_transactions']:
+            try:
+                run_sql(cursor, f"ALTER TABLE {table} ADD COLUMN status VARCHAR(20) DEFAULT 'active'")
+            except Exception:
+                pass
         for col, typ in [('linked_module_key', 'VARCHAR(100)'), ('linked_request_id', 'VARCHAR(36)'), ('expense_item', 'VARCHAR(255)'), ('expense_date', 'VARCHAR(20)'), ('expense_notes', 'TEXT')]:
             try:
                 run_sql(cursor, f'ALTER TABLE pending_treasury_requests ADD COLUMN {col} {typ}')
@@ -988,6 +1049,58 @@ class Command(BaseCommand):
             )
         ''')
         run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS employee_custody_records (
+                id VARCHAR(36) PRIMARY KEY,
+                employee_name VARCHAR(255),
+                amount DECIMAL(12,2) DEFAULT 0,
+                purpose TEXT,
+                custody_date VARCHAR(20),
+                return_date VARCHAR(20),
+                status VARCHAR(20) DEFAULT 'active',
+                branch VARCHAR(20),
+                created_by_user_id VARCHAR(36),
+                created_by_username VARCHAR(255),
+                created_at TIMESTAMP,
+                updated_at TIMESTAMP
+            )
+        ''')
+        run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS employee_custody_accounts (
+                id VARCHAR(36) PRIMARY KEY,
+                employee_profile_id VARCHAR(36),
+                employee_id VARCHAR(50),
+                employee_name VARCHAR(255),
+                branch VARCHAR(20),
+                status VARCHAR(20) DEFAULT 'open',
+                balance DECIMAL(12,2) DEFAULT 0,
+                total_issued DECIMAL(12,2) DEFAULT 0,
+                total_settled DECIMAL(12,2) DEFAULT 0,
+                opened_at VARCHAR(20),
+                closed_at VARCHAR(20),
+                created_by_user_id VARCHAR(36),
+                created_by_username VARCHAR(255),
+                created_at TIMESTAMP,
+                updated_at TIMESTAMP
+            )
+        ''')
+        run_sql(cursor, '''
+            CREATE TABLE IF NOT EXISTS employee_custody_movements (
+                id VARCHAR(36) PRIMARY KEY,
+                account_id VARCHAR(36),
+                movement_type VARCHAR(20),
+                amount DECIMAL(12,2) DEFAULT 0,
+                purpose TEXT,
+                settlement_notes TEXT,
+                treasury_transaction_id VARCHAR(36),
+                movement_date VARCHAR(20),
+                branch VARCHAR(20),
+                created_by_user_id VARCHAR(36),
+                created_by_username VARCHAR(255),
+                created_at TIMESTAMP,
+                updated_at TIMESTAMP
+            )
+        ''')
+        run_sql(cursor, '''
             CREATE TABLE IF NOT EXISTS employee_payroll_cycles (
                 id VARCHAR(36) PRIMARY KEY,
                 cycle_month VARCHAR(20),
@@ -1197,7 +1310,7 @@ class Command(BaseCommand):
             ''')
         except Exception:
             pass
-        for col, typ in [('customer_phone', 'VARCHAR(100)'), ('customer_national_id', 'VARCHAR(100)'), ('customer_address', 'VARCHAR(500)')]:
+        for col, typ in [('customer_phone', 'VARCHAR(100)'), ('customer_national_id', 'VARCHAR(100)'), ('customer_address', 'VARCHAR(500)'), ('receipt_number', 'VARCHAR(100)')]:
             run_sql(cursor, f'ALTER TABLE finance_request_index ADD COLUMN IF NOT EXISTS {col} {typ}')
         run_sql(cursor, 'ALTER TABLE finance_request_index ADD COLUMN IF NOT EXISTS extra_payload TEXT')
         for table in ['finance_request_index', 'finance_payment_transactions', 'finance_expense_transactions', 'treasury_transactions']:
@@ -1206,6 +1319,9 @@ class Command(BaseCommand):
             run_sql(cursor, f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS created_by_username VARCHAR(255)')
         run_sql(cursor, 'ALTER TABLE treasury_transactions ADD COLUMN IF NOT EXISTS payment_method VARCHAR(20)')
         run_sql(cursor, 'ALTER TABLE treasury_transactions ADD COLUMN IF NOT EXISTS section VARCHAR(100)')
+        run_sql(cursor, 'ALTER TABLE treasury_transactions ADD COLUMN IF NOT EXISTS receipt_number VARCHAR(100)')
+        for table in ['treasury_transactions', 'finance_payment_transactions', 'finance_expense_transactions']:
+            run_sql(cursor, f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'active'")
         for col, typ in [('linked_module_key', 'VARCHAR(100)'), ('linked_request_id', 'VARCHAR(36)'), ('expense_item', 'VARCHAR(255)'), ('expense_date', 'VARCHAR(20)'), ('expense_notes', 'TEXT')]:
             run_sql(cursor, f'ALTER TABLE pending_treasury_requests ADD COLUMN IF NOT EXISTS {col} {typ}')
         run_sql(cursor, '''

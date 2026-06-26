@@ -15,6 +15,20 @@ import {
 } from '../utils/timestampedNotes'
 import TimestampedNotesBlock from '../components/TimestampedNotesBlock'
 import MonthlyTargetProgress from '../components/MonthlyTargetProgress'
+import OrderClassSelect from '../components/OrderClassSelect'
+import MarketingRecordsSidebarFilters from '../components/MarketingRecordsSidebarFilters'
+import ReceiptNumberField from '../components/ReceiptNumberField'
+import { validateReceiptNumber } from '../utils/receiptNumber'
+import { filterMarketingOrderRecords, getRecordOrderClass, normalizeOrderClass } from '../utils/orderClass'
+import FormattedNumberInput from '../components/FormattedNumberInput'
+import {
+  applyMoneyFieldChange,
+  formatMoneyDisplay,
+  formatMoneyFieldsInObject,
+  formatMoneyInputValue,
+  parseFormattedNumber,
+  sanitizeFormattedDecimalInput,
+} from '../utils/numberFormat'
 
 const getTodayDate = () => new Date().toISOString().split('T')[0]
 
@@ -26,18 +40,7 @@ const buildMapsUrl = (address) => {
   return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(trimmed)}`
 }
 
-/** أرقام ونقطة عشرية واحدة فقط — للعمولة */
-const sanitizeDecimalDigits = (raw) => {
-  const s = String(raw ?? '').replace(/[^\d.]/g, '')
-  const dot = s.indexOf('.')
-  if (dot === -1) return s
-  return s.slice(0, dot + 1) + s.slice(dot + 1).replace(/\./g, '')
-}
-
-const parseMoney = (v) => {
-  const n = parseFloat(String(v ?? '').replace(/[^\d.]/g, ''))
-  return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0
-}
+const parseMoney = parseFormattedNumber
 
 /** تم اعتماد العمولة من الماليات (المتبقي على الصافي = صفر) */
 const isCommissionFinanceApproved = (r) => {
@@ -73,6 +76,7 @@ const initialClientData = {
   tasaheel: false,
   notes: '',
   notes_log: [],
+  receipt_number: '',
 }
 
 const initialEstablishmentData = {
@@ -231,6 +235,11 @@ const MarketingOrders = () => {
   const [confirmMessage, setConfirmMessage] = useState('')
   const [confirmAction, setConfirmAction] = useState(null)
   const [sortOrder, setSortOrder] = useState('newest_first') // newest_first | oldest_first
+  const [orderClass, setOrderClass] = useState('')
+  const [classFilter, setClassFilter] = useState('')
+  const [facilityFilter, setFacilityFilter] = useState('')
+  const [requestTypeFilter, setRequestTypeFilter] = useState('')
+  const [statusFilter, setStatusFilter] = useState('')
 
   const isTashteebatRecord = (r) => {
     const od = r?.order_data || {}
@@ -238,11 +247,14 @@ const MarketingOrders = () => {
   }
 
   const sortedRecords = useMemo(() => {
-    const list = savedRecords.filter((r) => !isTashteebatRecord(r))
+    const list = filterMarketingOrderRecords(
+      savedRecords.filter((r) => !isTashteebatRecord(r)),
+      { classFilter, facilityFilter, requestTypeFilter, statusFilter },
+    )
     const dateKey = (r) => (r.updated_at || r.created_at || '').toString()
     const sorted = [...list].sort((a, b) => dateKey(b).localeCompare(dateKey(a)))
     return sortOrder === 'oldest_first' ? sorted.reverse() : sorted
-  }, [savedRecords, sortOrder])
+  }, [savedRecords, sortOrder, classFilter, facilityFilter, requestTypeFilter, statusFilter])
 
   const commissionApproved = isCommissionFinanceApproved(selectedRecord)
   const commissionRejectedReason =
@@ -290,18 +302,18 @@ const MarketingOrders = () => {
       const approved = isCommissionFinanceApproved(selectedRecord)
       const legacyPrice = Number(selectedRecord.price) > 0 ? String(selectedRecord.price) : ''
       const commissionFromCd = approved
-        ? legacyPrice
+        ? formatMoneyInputValue(legacyPrice)
         : cd.commission != null && String(cd.commission).trim() !== ''
-          ? sanitizeDecimalDigits(cd.commission)
-          : legacyPrice
+          ? formatMoneyInputValue(cd.commission)
+          : formatMoneyInputValue(legacyPrice)
       const svcExpRaw =
         selectedRecord.service_expenses != null && selectedRecord.service_expenses !== ''
-          ? sanitizeDecimalDigits(String(selectedRecord.service_expenses))
+          ? formatMoneyInputValue(String(selectedRecord.service_expenses))
           : cd.service_expenses != null && String(cd.service_expenses).trim() !== ''
-            ? sanitizeDecimalDigits(String(cd.service_expenses))
+            ? formatMoneyInputValue(String(cd.service_expenses))
             : ''
       const merged = migrateLegacyNotes(
-        { ...initialClientData, ...cd, commission: commissionFromCd, service_expenses: svcExpRaw },
+        formatMoneyFieldsInObject({ ...initialClientData, ...cd, commission: commissionFromCd, service_expenses: svcExpRaw }),
         'notes',
         'notes_log',
         selectedRecord.updated_at || selectedRecord.created_at
@@ -317,24 +329,25 @@ const MarketingOrders = () => {
       if (mainType !== 'tashteebat') {
         const rt = od.request_type || ''
         const mappedRt = rt === 'شراء' ? 'بيع' : rt
+        setOrderClass(normalizeOrderClass(od.order_class || od.class))
         if (od.facility_type === 'مستشفي' || mappedRt === 'مستشفي') {
           setFacilityType('مستشفي')
           setRequestType(REQUEST_TYPES.includes(mappedRt) ? mappedRt : '')
-          setHospitalData((p) => ({ ...initialHospitalData, ...od }))
+          setHospitalData((p) => formatMoneyFieldsInObject({ ...initialHospitalData, ...od }))
         } else if (od.facility_type === 'عيادة') {
           setFacilityType('عيادة')
           setRequestType(REQUEST_TYPES.includes(mappedRt) ? mappedRt : '')
-          setClinicData((p) => ({ ...initialClinicData, ...od }))
+          setClinicData((p) => formatMoneyFieldsInObject({ ...initialClinicData, ...od }))
         } else if (od.facility_type === 'مخزن') {
           setFacilityType('مخزن')
           setRequestType(REQUEST_TYPES.includes(mappedRt) ? mappedRt : '')
-          if (mappedRt === 'ايجار') setWarehouseRentData((p) => ({ ...p, ...od }))
-          else if (mappedRt === 'بيع' || mappedRt === 'شراء') setWarehousePurchaseData((p) => ({ ...p, ...od }))
-          else setRentBuySellData((p) => ({ ...p, ...od }))
+          if (mappedRt === 'ايجار') setWarehouseRentData((p) => formatMoneyFieldsInObject({ ...p, ...od }))
+          else if (mappedRt === 'بيع' || mappedRt === 'شراء') setWarehousePurchaseData((p) => formatMoneyFieldsInObject({ ...p, ...od }))
+          else setRentBuySellData((p) => formatMoneyFieldsInObject({ ...p, ...od }))
         } else {
           setFacilityType('صيدلية')
           setRequestType(REQUEST_TYPES.includes(mappedRt) ? mappedRt : '')
-          setRentBuySellData((p) => ({ ...p, ...od }))
+          setRentBuySellData((p) => formatMoneyFieldsInObject({ ...p, ...od }))
         }
       }
     }
@@ -349,6 +362,7 @@ const MarketingOrders = () => {
     setClientData(initialClientData)
     setEstablishmentData(initialEstablishmentData)
     setClientNotesDraft('')
+    setOrderClass('')
     setError('')
     setSuccess('')
   }
@@ -357,7 +371,7 @@ const MarketingOrders = () => {
     const { name, value, type, checked } = e.target
     setRentBuySellData((prev) => ({
       ...prev,
-      [name]: type === 'checkbox' ? checked : value,
+      [name]: type === 'checkbox' ? checked : applyMoneyFieldChange(name, value),
     }))
   }
 
@@ -365,7 +379,7 @@ const MarketingOrders = () => {
     const { name, value, type, checked } = e.target
     setWarehousePurchaseData((prev) => ({
       ...prev,
-      [name]: type === 'checkbox' ? checked : value,
+      [name]: type === 'checkbox' ? checked : applyMoneyFieldChange(name, value),
     }))
   }
 
@@ -373,7 +387,7 @@ const MarketingOrders = () => {
     const { name, value, type, checked } = e.target
     setWarehouseRentData((prev) => ({
       ...prev,
-      [name]: type === 'checkbox' ? checked : value,
+      [name]: type === 'checkbox' ? checked : applyMoneyFieldChange(name, value),
     }))
   }
 
@@ -381,20 +395,20 @@ const MarketingOrders = () => {
     const { name, value, type, checked } = e.target
     setHospitalData((prev) => ({
       ...prev,
-      [name]: type === 'checkbox' ? checked : value,
+      [name]: type === 'checkbox' ? checked : applyMoneyFieldChange(name, value),
     }))
   }
 
   const handleClinicChange = (e) => {
     const { name, value } = e.target
-    setClinicData((prev) => ({ ...prev, [name]: value }))
+    setClinicData((prev) => ({ ...prev, [name]: applyMoneyFieldChange(name, value) }))
   }
 
   const handleClientChange = (e) => {
     const { name, value, type, checked } = e.target
     setClientData((prev) => ({
       ...prev,
-      [name]: type === 'checkbox' ? checked : value,
+      [name]: type === 'checkbox' ? checked : applyMoneyFieldChange(name, value),
     }))
   }
 
@@ -443,6 +457,8 @@ const MarketingOrders = () => {
     e.preventDefault()
     setError('')
     setSuccess('')
+    const receiptErr = validateReceiptNumber(clientData.receipt_number)
+    if (receiptErr) { setError(receiptErr); return }
     setLoading(true)
     try {
       const author = getNoteAuthorFromWindow()
@@ -453,21 +469,23 @@ const MarketingOrders = () => {
       const isHospital = facilityType === 'مستشفي'
       const isClinic = facilityType === 'عيادة'
       const extraData = isHospital ? hospitalData : isClinic ? clinicData : isWhRent ? warehouseRentData : isWhPurchase ? warehousePurchaseData : rentBuySellData
-      const orderData = {
+      const orderData = formatMoneyFieldsInObject({
             main_type: 'pharmacy_rent_buy_sell',
             facility_type: facilityType,
             request_type: requestType,
+            order_class: orderClass,
             ...extraData,
-          }
+          })
       const orderType = facilityType || 'pharmacy_rent_buy_sell'
       const commissionVal = parseMoney(workingClient.commission)
       const approvedFin = isCommissionFinanceApproved(selectedRecord)
-      const clientWithReg = {
+      const clientWithReg = formatMoneyFieldsInObject({
         ...workingClient,
-        commission: sanitizeDecimalDigits(workingClient.commission),
-        service_expenses: sanitizeDecimalDigits(workingClient.service_expenses),
+        commission: formatMoneyInputValue(workingClient.commission),
+        service_expenses: formatMoneyInputValue(workingClient.service_expenses),
+        requested_amount: formatMoneyInputValue(workingClient.requested_amount),
         registration_date: workingClient.registration_date || (!selectedRecord?.id ? getTodayDate() : ''),
-      }
+      })
       if (commissionVal > 0 && !approvedFin) {
         clientWithReg.commission_pending = true
         delete clientWithReg.commission_rejected_reason
@@ -689,6 +707,23 @@ const MarketingOrders = () => {
                 <button type="button" onClick={handleRecordsSearch} className="px-3 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white text-sm shrink-0">بحث</button>
                 <button type="button" onClick={() => fetchSavedRecords('')} className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm shrink-0">عرض الكل</button>
               </div>
+              <MarketingRecordsSidebarFilters
+                variant="orders"
+                classFilter={classFilter}
+                onClassFilterChange={setClassFilter}
+                facilityFilter={facilityFilter}
+                onFacilityFilterChange={setFacilityFilter}
+                requestTypeFilter={requestTypeFilter}
+                onRequestTypeFilterChange={setRequestTypeFilter}
+                statusFilter={statusFilter}
+                onStatusFilterChange={setStatusFilter}
+                onClear={() => {
+                  setClassFilter('')
+                  setFacilityFilter('')
+                  setRequestTypeFilter('')
+                  setStatusFilter('')
+                }}
+              />
               <div className="max-h-64 overflow-y-auto space-y-1">
                 {fetchingRecords ? (
                   <p className="text-slate-500 text-sm py-2">جاري التحميل...</p>
@@ -701,6 +736,9 @@ const MarketingOrders = () => {
                     <div key={r.id} onClick={() => setSelectedRecord(r)} className={`p-2 rounded-lg cursor-pointer text-sm transition-all ${selectedRecord?.id === r.id ? 'bg-cyan-500/20 border border-cyan-500/40' : 'bg-slate-700/30 hover:bg-slate-700/50 border border-transparent'}`}>
                       <span className="text-white font-medium">{r.client_data?.client_name || r.establishment_data?.establishment_name || r.id?.slice(0, 8)}</span>
                       <span className="text-cyan-400/90 text-xs mr-1"> — {getRecordTypeLabel(r)}</span>
+                      {getRecordOrderClass(r) ? (
+                        <span className="text-amber-300/90 text-xs mr-1"> · Class {getRecordOrderClass(r)}</span>
+                      ) : null}
                     </div>
                   ))
                 )}
@@ -745,6 +783,9 @@ const MarketingOrders = () => {
                       </select>
                     </div>
                   )}
+                  {facilityType && (
+                    <OrderClassSelect value={orderClass} onChange={setOrderClass} />
+                  )}
                   {!facilityType ? (
                     <div className="border-t border-slate-600/50 pt-6 py-8 text-center text-slate-500">اختر نوع المنشأة (صيدلية، مخزن، مستشفي، عيادة) لظهور بيانات الطلب</div>
                   ) : !requestType ? (
@@ -774,7 +815,7 @@ const MarketingOrders = () => {
                         <div><label className="block text-sm font-medium text-slate-400 mb-1">رقم الترخيص<span className="text-red-500 text-xs mr-0.5">*</span></label><input name="license_number" value={hospitalData.license_number} onChange={handleHospitalChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
                         <div><label className="block text-sm font-medium text-slate-400 mb-1">المساحة</label><input name="area" value={hospitalData.area} onChange={handleHospitalChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
                         <div><label className="block text-sm font-medium text-slate-400 mb-1">رقم التليفون<span className="text-red-500 text-xs mr-0.5">*</span></label><input name="phone" value={hospitalData.phone} onChange={handleHospitalChange} required className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
-                        <div><label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المطلوب</label><input name="requested_amount" type="number" value={hospitalData.requested_amount} onChange={handleHospitalChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="رقم فقط — لا يظهر في الماليات" /></div>
+                        <FormattedNumberInput label="المبلغ المطلوب" name="requested_amount" value={hospitalData.requested_amount} onChange={handleHospitalChange} placeholder="رقم فقط — لا يظهر في الماليات" />
                         <div className="md:col-span-2 flex flex-wrap gap-4">
                           <label className="flex items-center gap-2 text-slate-400">
                             <input name="has_operations" type="checkbox" checked={hospitalData.has_operations} onChange={handleHospitalChange} className="rounded" />
@@ -814,7 +855,7 @@ const MarketingOrders = () => {
                         <div><label className="block text-sm font-medium text-slate-400 mb-1">التخصص</label><input name="specialty" value={clinicData.specialty} onChange={handleClinicChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="مثال: باطنة، أطفال" /></div>
                         <div><label className="block text-sm font-medium text-slate-400 mb-1">رقم التليفون</label><input name="phone" value={clinicData.phone} onChange={handleClinicChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
                         <div><label className="block text-sm font-medium text-slate-400 mb-1">عدد الغرف</label><input name="rooms_count" value={clinicData.rooms_count} onChange={handleClinicChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
-                        <div><label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المطلوب</label><input name="requested_amount" type="number" value={clinicData.requested_amount} onChange={handleClinicChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="رقم فقط — لا يظهر في الماليات" /></div>
+                        <FormattedNumberInput label="المبلغ المطلوب" name="requested_amount" value={clinicData.requested_amount} onChange={handleClinicChange} placeholder="رقم فقط — لا يظهر في الماليات" />
                       </div>
                     </div>
                   ) : (() => {
@@ -1006,21 +1047,17 @@ const MarketingOrders = () => {
                     <div><label className="block text-sm font-medium text-slate-400 mb-1">وظيفة العميل</label><input name="client_job" value={clientData.client_job} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
                     <div><label className="block text-sm font-medium text-slate-400 mb-1">صفة العميل</label><input name="client_role" value={clientData.client_role} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
                     {(facilityType === 'مخزن' || facilityType === 'صيدلية') && (
-                      <div><label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المطلوب</label><input name="requested_amount" type="number" value={clientData.requested_amount} onChange={handleClientChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" placeholder="رقم فقط — لا يظهر في الماليات" /></div>
+                      <FormattedNumberInput label="المبلغ المطلوب" name="requested_amount" value={clientData.requested_amount} onChange={handleClientChange} placeholder="رقم فقط — لا يظهر في الماليات" />
                     )}
                     <div>
-                      <label className="block text-sm font-medium text-slate-400 mb-1">العمولة</label>
-                      <input
+                      <FormattedNumberInput
+                        label="العمولة"
                         name="commission"
-                        inputMode="decimal"
-                        lang="en"
-                        autoComplete="off"
                         value={clientData.commission}
                         disabled={commissionApproved}
                         onChange={(e) =>
-                          setClientData((p) => ({ ...p, commission: sanitizeDecimalDigits(e.target.value) }))
+                          setClientData((p) => ({ ...p, commission: sanitizeFormattedDecimalInput(e.target.value) }))
                         }
-                        className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white disabled:opacity-60"
                         placeholder={
                           commissionApproved
                             ? 'معتمدة من الماليات'
@@ -1038,24 +1075,16 @@ const MarketingOrders = () => {
                         <p className="text-xs text-red-300/90 mt-1">رفض الماليات: {commissionRejectedReason}</p>
                       ) : null}
                     </div>
-                    <div>
-                      <label className="block text-sm font-medium text-slate-400 mb-1">مصاريف الخدمة</label>
-                      <input
-                        name="service_expenses"
-                        inputMode="decimal"
-                        lang="en"
-                        autoComplete="off"
-                        value={clientData.service_expenses}
-                        onChange={(e) =>
-                          setClientData((p) => ({ ...p, service_expenses: sanitizeDecimalDigits(e.target.value) }))
-                        }
-                        className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
-                        placeholder="0"
-                      />
-                      <p className="text-xs text-slate-500 mt-1">
-                        سعر الطلب في الماليات = الصافي (العمولة المعتمدة أو القيمة المعتمدة − المصاريف).
-                      </p>
-                    </div>
+                    <FormattedNumberInput
+                      label="مصاريف الخدمة"
+                      name="service_expenses"
+                      value={clientData.service_expenses}
+                      onChange={(e) =>
+                        setClientData((p) => ({ ...p, service_expenses: sanitizeFormattedDecimalInput(e.target.value) }))
+                      }
+                      placeholder="0"
+                      hint="سعر الطلب في الماليات = الصافي (العمولة المعتمدة أو القيمة المعتمدة − المصاريف)."
+                    />
                     <div>
                       <label className="block text-sm font-medium text-slate-400 mb-1">صافي المبلغ في الماليات (تقديري)</label>
                       <div className="w-full px-4 py-2 rounded-xl bg-slate-900/50 border border-slate-600/40 text-cyan-200 font-medium">
@@ -1064,7 +1093,7 @@ const MarketingOrders = () => {
                             ? Number(selectedRecord?.price || 0)
                             : parseMoney(clientData.commission)
                           const n = Math.max(0, Math.round((g - parseMoney(clientData.service_expenses)) * 100) / 100)
-                          return n.toFixed(2)
+                          return formatMoneyDisplay(n)
                         })()}
                       </div>
                     </div>
@@ -1083,7 +1112,12 @@ const MarketingOrders = () => {
                   </div>
                 </div>
 
-                <div className="border-t border-slate-600/50 pt-6 mt-6">
+                <ReceiptNumberField
+                  className="border-t border-slate-600/50 pt-6 mt-6 md:col-span-2"
+                  value={clientData.receipt_number}
+                  onChange={(v) => setClientData((p) => ({ ...p, receipt_number: v }))}
+                />
+                <div className="border-t border-slate-600/50 pt-6 mt-6 md:col-span-2">
                   <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
                     {loading ? 'جاري الحفظ...' : 'التسجيل'}
                   </button>

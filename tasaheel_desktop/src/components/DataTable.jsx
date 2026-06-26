@@ -1,7 +1,7 @@
-export default function DataTable({ columns, data, emptyMessage = 'لا توجد بيانات', getRowTitle }) {
+export default function DataTable({ columns, data, emptyMessage = 'لا توجد بيانات', getRowTitle, wide = false }) {
   return (
-    <div className="overflow-x-auto rounded-xl border border-slate-700/50">
-      <table className="w-full text-sm text-slate-200">
+    <div className={`max-w-full rounded-xl border border-slate-700/50 ${wide ? 'overflow-x-auto overscroll-x-contain' : 'overflow-x-auto'}`}>
+      <table className={`text-sm text-slate-200 ${wide ? 'w-max min-w-full' : 'w-full'}`}>
         <thead>
           <tr className="border-b border-slate-700 bg-slate-800/60">
             {columns.map((col) => (
@@ -12,10 +12,10 @@ export default function DataTable({ columns, data, emptyMessage = 'لا توجد
           </tr>
         </thead>
         <tbody>
-          {data.map((row, i) => (
+            {data.map((row, i) => (
             <tr
               key={row.id ?? i}
-              className="border-b border-slate-800 hover:bg-slate-800/30 transition-colors"
+              className="group border-b border-slate-800 hover:bg-slate-800/30 transition-colors"
               title={typeof getRowTitle === 'function' ? (getRowTitle(row) || '') : undefined}
             >
               {columns.map((col) => (

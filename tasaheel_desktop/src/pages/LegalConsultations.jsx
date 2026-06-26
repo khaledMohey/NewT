@@ -11,6 +11,8 @@ import {
   getNoteAuthorFromWindow,
 } from '../utils/timestampedNotes'
 import TimestampedNotesBlock from '../components/TimestampedNotesBlock'
+import ReceiptNumberField from '../components/ReceiptNumberField'
+import { validateReceiptNumber } from '../utils/receiptNumber'
 
 const generateUUID = () => {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
@@ -129,6 +131,7 @@ const initialClientData = {
   tasaheel: false,
   notes: '',
   notes_log: [],
+  receipt_number: '',
 }
 
 const getDefaultDate = () => new Date().toISOString().split('T')[0]
@@ -475,6 +478,8 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
     e.preventDefault()
     setError('')
     setSuccess('')
+    const receiptErr = validateReceiptNumber(clientData.receipt_number)
+    if (receiptErr) { setError(receiptErr); return }
     setLoading(true)
     try {
       const author = getNoteAuthorFromWindow()
@@ -782,6 +787,11 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
           })}
         </div>
 
+        <ReceiptNumberField
+          className="border-t border-slate-600/50 pt-6 md:col-span-2"
+          value={clientData.receipt_number}
+          onChange={(v) => setClientData((p) => ({ ...p, receipt_number: v }))}
+        />
         <div className="border-t border-slate-600/50 pt-6">
           <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
             التسجيل
@@ -892,6 +902,11 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
           </div>
         </div>
 
+        <ReceiptNumberField
+          className="border-t border-slate-600/50 pt-6 md:col-span-2"
+          value={clientData.receipt_number}
+          onChange={(v) => setClientData((p) => ({ ...p, receipt_number: v }))}
+        />
         <div className="border-t border-slate-600/50 pt-6">
           <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
             التسجيل
@@ -975,6 +990,11 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
           <div><label className="block text-sm font-medium text-slate-400 mb-1">تفاصيل الاستشارة</label><textarea name="consultation_details" value={legalEstablishmentData.consultation_details} onChange={handleLegalEstablishmentChange} rows={4} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
         </div>
 
+        <ReceiptNumberField
+          className="border-t border-slate-600/50 pt-6 md:col-span-2"
+          value={clientData.receipt_number}
+          onChange={(v) => setClientData((p) => ({ ...p, receipt_number: v }))}
+        />
         <div className="border-t border-slate-600/50 pt-6">
           <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
             التسجيل
@@ -1061,6 +1081,11 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
           <div><label className="block text-sm font-medium text-slate-400 mb-1">تفاصيل المخالفة او المحضر</label><textarea name="violation_report_details" value={minutesEstablishmentData.violation_report_details} onChange={handleMinutesEstablishmentChange} rows={4} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" /></div>
         </div>
 
+        <ReceiptNumberField
+          className="border-t border-slate-600/50 pt-6 md:col-span-2"
+          value={clientData.receipt_number}
+          onChange={(v) => setClientData((p) => ({ ...p, receipt_number: v }))}
+        />
         <div className="border-t border-slate-600/50 pt-6">
           <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
             التسجيل

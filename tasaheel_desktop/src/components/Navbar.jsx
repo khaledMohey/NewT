@@ -3,6 +3,7 @@ import { useAuth } from '../contexts/AuthContext'
 import { useTheme } from '../contexts/ThemeContext'
 import { useLanguage } from '../contexts/LanguageContext'
 import { useTranslation } from 'react-i18next'
+import LogoImg from './LogoImg'
 
 const Navbar = () => {
   const navigate = useNavigate()
@@ -39,11 +40,7 @@ const Navbar = () => {
               </button>
             )}
             <div className="flex items-center gap-3">
-              <img
-                src={isDark ? '/darkmode.png' : '/lightmode.png'}
-                alt={t('navbar.appName')}
-                className="h-14 w-auto object-contain"
-              />
+              <LogoImg className="h-14 w-auto object-contain" alt={t('navbar.appName')} />
               <div>
                 <h1 className="text-xl font-bold text-white">{t('navbar.appName')}</h1>
                 <p className="text-slate-500 text-xs">{t('navbar.appSubtitle')}</p>

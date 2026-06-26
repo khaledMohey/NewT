@@ -5,6 +5,8 @@ import AutoCompleteInput from '../components/AutoCompleteInput'
 import LogoImg from '../components/LogoImg'
 import BranchFilter from '../components/BranchFilter'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
+import ReceiptNumberField from '../components/ReceiptNumberField'
+import { validateReceiptNumber } from '../utils/receiptNumber'
 
 const getTodayDate = () => new Date().toISOString().split('T')[0]
 
@@ -29,6 +31,7 @@ const initialClientData = {
   registration_date: '',
   tasaheel: false,
   notes: '',
+  receipt_number: '',
 }
 
 const initialEstablishmentData = {
@@ -173,6 +176,8 @@ const TashteebatOrders = () => {
     e.preventDefault()
     setError('')
     setSuccess('')
+    const receiptErr = validateReceiptNumber(clientData.receipt_number)
+    if (receiptErr) { setError(receiptErr); return }
     setLoading(true)
     try {
       const clientWithReg = {
@@ -468,7 +473,12 @@ const TashteebatOrders = () => {
                     ))}
                   </div>
                 </div>
-                <div className="border-t border-slate-600/50 pt-6 mt-6">
+                <ReceiptNumberField
+                  className="border-t border-slate-600/50 pt-6 mt-6 md:col-span-2"
+                  value={clientData.receipt_number}
+                  onChange={(v) => setClientData((p) => ({ ...p, receipt_number: v }))}
+                />
+                <div className="border-t border-slate-600/50 pt-6 mt-6 md:col-span-2">
                   <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
                     {loading ? 'جاري الحفظ...' : 'التسجيل'}
                   </button>

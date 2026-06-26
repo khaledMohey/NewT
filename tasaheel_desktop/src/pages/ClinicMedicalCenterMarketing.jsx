@@ -12,6 +12,12 @@ import {
   getNoteAuthorFromWindow,
 } from '../utils/timestampedNotes'
 import TimestampedNotesBlock from '../components/TimestampedNotesBlock'
+import OrderClassSelect from '../components/OrderClassSelect'
+import MarketingRecordsSidebarFilters from '../components/MarketingRecordsSidebarFilters'
+import { filterMarketingOfferRecords, getRecordOrderClass, normalizeOrderClass } from '../utils/orderClass'
+import ReceiptNumberField from '../components/ReceiptNumberField'
+import { validateReceiptNumber } from '../utils/receiptNumber'
+import { applyMoneyFieldChange, formatMoneyFieldsInObject } from '../utils/numberFormat'
 
 const FACILITY_TYPES = ['عيادة', 'مركز طبي']
 
@@ -30,10 +36,11 @@ const initialClientData = {
   notes_log: [],
   registration_date: '',
   is_done: false,
-  offer_category: '',
+  receipt_number: '',
 }
 
 const initialMarketingData = {
+  order_class: '',
   facility_type: '', // عيادة أو مركز طبي
   specialty: '',    // للتخصص - يظهر فقط عند مركز طبي
   area: '',
@@ -41,21 +48,25 @@ const initialMarketingData = {
   requested_amount: '',
 }
 
-const Input = ({ label, name, value, onChange, type = 'text', placeholder = '', required = false, ...rest }) => (
+const Input = ({ label, name, value, onChange, type = 'text', placeholder = '', required = false, formatNumber = false, ...rest }) => {
+  if (formatNumber) {
+    const handleChange = (e) => {
+      onChange({ target: { name, value: applyMoneyFieldChange(name, e.target.value) } })
+    }
+    return (
+      <div>
+        <label className="block text-sm font-medium text-slate-400 mb-1">{label}{required && <span className="text-red-500 text-xs mr-0.5">*</span>}</label>
+        <input name={name} inputMode="decimal" lang="en" autoComplete="off" value={value ?? ''} onChange={handleChange} placeholder={placeholder} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500" required={required} {...rest} />
+      </div>
+    )
+  }
+  return (
   <div>
     <label className="block text-sm font-medium text-slate-400 mb-1">{label}{required && <span className="text-red-500 text-xs mr-0.5">*</span>}</label>
-    <input
-      name={name}
-      value={value ?? ''}
-      onChange={onChange}
-      type={type}
-      placeholder={placeholder}
-      className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500"
-      required={required}
-      {...rest}
-    />
+    <input name={name} value={value ?? ''} onChange={onChange} type={type} placeholder={placeholder} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500" required={required} {...rest} />
   </div>
-)
+  )
+}
 
 export default function ClinicMedicalCenterMarketing() {
   const navigate = useNavigate()
@@ -74,21 +85,24 @@ export default function ClinicMedicalCenterMarketing() {
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
   const [sortOrder, setSortOrder] = useState('newest_first')
-  const [recordsFilterType, setRecordsFilterType] = useState('') // عيادة | مركز طبي | ''
+  const [classFilter, setClassFilter] = useState('')
+  const [facilityTypeFilter, setFacilityTypeFilter] = useState('')
+  const [statusFilter, setStatusFilter] = useState('')
   const messageRef = useRef(null)
   const imagesInputRef = useRef(null)
   const videosInputRef = useRef(null)
   const [clientNotesDraft, setClientNotesDraft] = useState('')
 
   const sortedRecords = useMemo(() => {
-    let list = savedRecords
-    if (recordsFilterType) {
-      list = list.filter((r) => (r.marketing_data?.facility_type || '') === recordsFilterType)
-    }
+    const list = filterMarketingOfferRecords(savedRecords, {
+      classFilter,
+      facilityTypeFilter,
+      statusFilter,
+    })
     const dateKey = (r) => (r.updated_at || r.created_at || '').toString()
     const sorted = [...list].sort((a, b) => dateKey(b).localeCompare(dateKey(a)))
     return sortOrder === 'oldest_first' ? sorted.reverse() : sorted
-  }, [savedRecords, sortOrder, recordsFilterType])
+  }, [savedRecords, sortOrder, classFilter, facilityTypeFilter, statusFilter])
 
   const fetchSavedRecords = async (search) => {
     const q = (search !== undefined ? search : recordsSearch).trim()
@@ -132,7 +146,7 @@ export default function ClinicMedicalCenterMarketing() {
     if (selectedRecord) {
       const cd = selectedRecord.client_data || {}
       const merged = migrateLegacyNotes(
-        { ...initialClientData, ...cd },
+        formatMoneyFieldsInObject({ ...initialClientData, ...cd }),
         'notes',
         'notes_log',
         selectedRecord.updated_at || selectedRecord.created_at
@@ -143,7 +157,12 @@ export default function ClinicMedicalCenterMarketing() {
         is_done: !!cd.is_done,
       })
       setClientNotesDraft('')
-      setMarketingData({ ...initialMarketingData, ...(selectedRecord.marketing_data || {}) })
+      const md = selectedRecord.marketing_data || {}
+      setMarketingData(formatMoneyFieldsInObject({
+        ...initialMarketingData,
+        ...md,
+        order_class: normalizeOrderClass(md.order_class || md.class || cd.offer_category),
+      }))
       const mj = selectedRecord.media_json || {}
       setMediaImages(Array.isArray(mj.images) ? mj.images : [])
       setMediaVideos(Array.isArray(mj.videos) ? mj.videos : [])
@@ -242,18 +261,24 @@ export default function ClinicMedicalCenterMarketing() {
     e.preventDefault()
     setError('')
     setSuccess('')
+    const receiptErr = validateReceiptNumber(clientData.receipt_number)
+    if (receiptErr) { setError(receiptErr); return }
     setLoading(true)
     try {
       const author = getNoteAuthorFromWindow()
       const workingClient = mergeDraftIntoStoredNotes(clientData, 'notes', 'notes_log', clientNotesDraft, { by: author })
       const payload = {
         id: selectedRecord?.id,
-        client_data: {
+        client_data: formatMoneyFieldsInObject({
           ...workingClient,
           registration_date: workingClient.registration_date || (!selectedRecord?.id ? new Date().toISOString().split('T')[0] : ''),
           is_done: !!workingClient.is_done,
-        },
-        marketing_data: marketingData,
+          offer_category: normalizeOrderClass(marketingData.order_class),
+        }),
+        marketing_data: formatMoneyFieldsInObject({
+          ...marketingData,
+          order_class: normalizeOrderClass(marketingData.order_class),
+        }),
         price: 0,
         paid_amount: 0,
         media_json: { images: mediaImages, videos: mediaVideos },
@@ -333,13 +358,20 @@ export default function ClinicMedicalCenterMarketing() {
               <div className="mb-2">
                 <BranchFilter value={branchFilter} onChange={setBranchFilter} />
               </div>
-              <div className="mb-2">
-                <select value={recordsFilterType} onChange={(e) => setRecordsFilterType(e.target.value)} className="w-full border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2 text-sm">
-                  <option value="">كل الأنواع</option>
-                  <option value="عيادة">عيادة فقط</option>
-                  <option value="مركز طبي">مركز طبي فقط</option>
-                </select>
-              </div>
+              <MarketingRecordsSidebarFilters
+                variant="offers-clinic"
+                classFilter={classFilter}
+                onClassFilterChange={setClassFilter}
+                facilityTypeFilter={facilityTypeFilter}
+                onFacilityTypeFilterChange={setFacilityTypeFilter}
+                statusFilter={statusFilter}
+                onStatusFilterChange={setStatusFilter}
+                onClear={() => {
+                  setClassFilter('')
+                  setFacilityTypeFilter('')
+                  setStatusFilter('')
+                }}
+              />
               <p className="text-slate-500 text-xs mb-2">ابحث بالاسم، التليفون، العنوان</p>
               <div className="flex gap-2 mb-2 min-w-0 overflow-hidden">
                 <input
@@ -376,6 +408,9 @@ export default function ClinicMedicalCenterMarketing() {
                     >
                       {r.client_data?.client_name || r.id?.slice(0, 8)}
                       <span className="text-slate-500 text-xs mr-1">({r.marketing_data?.facility_type || '—'})</span>
+                      {getRecordOrderClass(r) ? (
+                        <span className="text-amber-300/90 text-xs mr-1"> · Class {getRecordOrderClass(r)}</span>
+                      ) : null}
                     </div>
                   ))
                 )}
@@ -430,21 +465,11 @@ export default function ClinicMedicalCenterMarketing() {
                     <Input label="رقم التليفون" name="client_phone" value={clientData.client_phone} onChange={handleClientChange} required />
                     <Input label="المساحة" name="area" value={marketingData.area} onChange={handleMarketingChange} placeholder="متر مربع" />
                     <Input label="عدد الغرف" name="rooms_count" value={marketingData.rooms_count} onChange={handleMarketingChange} type="number" min="0" />
-                    <Input label="المبلغ المطلوب" name="requested_amount" value={marketingData.requested_amount} onChange={handleMarketingChange} type="number" min="0" placeholder="رقم العميل — لا يظهر في الماليات" />
-                    <div>
-                      <label className="block text-sm font-medium text-slate-400 mb-1">الفئة</label>
-                      <select
-                        name="offer_category"
-                        value={clientData.offer_category || ''}
-                        onChange={handleClientChange}
-                        className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white focus:outline-none focus:border-cyan-500"
-                      >
-                        <option value="">— اختر —</option>
-                        <option value="A">A</option>
-                        <option value="B">B</option>
-                        <option value="C">C</option>
-                      </select>
-                    </div>
+                    <Input label="المبلغ المطلوب" name="requested_amount" formatNumber value={marketingData.requested_amount} onChange={handleMarketingChange} placeholder="رقم العميل — لا يظهر في الماليات" />
+                    <OrderClassSelect
+                      value={marketingData.order_class}
+                      onChange={(v) => setMarketingData((p) => ({ ...p, order_class: v }))}
+                    />
                     <Input label="تاريخ تسجيل الطلب" name="registration_date" type="date" value={clientData.registration_date || (!selectedRecord?.id ? new Date().toISOString().split('T')[0] : '')} onChange={handleClientChange} />
                     <div className="md:col-span-2">
                       <TimestampedNotesBlock
@@ -504,7 +529,12 @@ export default function ClinicMedicalCenterMarketing() {
                   </div>
                 </div>
 
-                <div className="pt-6 border-t border-white/10">
+                <ReceiptNumberField
+                  className="pt-6 border-t border-white/10 md:col-span-2"
+                  value={clientData.receipt_number}
+                  onChange={(v) => setClientData((p) => ({ ...p, receipt_number: v }))}
+                />
+                <div className="pt-6 border-t border-white/10 md:col-span-2">
                   <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
                     {loading ? 'جاري الحفظ...' : selectedRecord?.id ? 'تحديث' : 'حفظ'}
                   </button>

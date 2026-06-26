@@ -42,6 +42,7 @@ import Invoices from './pages/Invoices'
 import LegalConsultations from './pages/LegalConsultations'
 import Reports from './pages/Reports'
 import Finances from './pages/Finances'
+import EmployeeCustody from './pages/EmployeeCustody'
 import ProductManagement from './pages/ProductManagement'
 import ActivityData from './pages/ActivityData'
 import Alerts from './pages/Alerts'
@@ -54,6 +55,8 @@ import Dashboard from './pages/Dashboard'
 import MonthlyTargetsAdmin from './pages/MonthlyTargetsAdmin'
 import AdminDataReset from './pages/AdminDataReset'
 import LogoImg from './components/LogoImg'
+import { getLogoSrc } from './utils/logoUrl'
+import { refreshApiConnectionState, onApiConnectionChange } from './api/dataApi'
 import i18n from './i18n'
 
 function App() {
@@ -71,6 +74,13 @@ function App() {
     }
     window.addEventListener('unhandledrejection', onRejection)
     return () => window.removeEventListener('unhandledrejection', onRejection)
+  }, [])
+
+  useEffect(() => {
+    if (!window.electronAPI) return
+    refreshApiConnectionState()
+    const unsub = onApiConnectionChange(() => refreshApiConnectionState())
+    return () => { unsub() }
   }, [])
 
   useEffect(() => {
@@ -149,6 +159,7 @@ function App() {
             <Route path="/legal-consultations" element={<Navigate to="/pharmacy-licenses" replace state={{ openTab: 'استشارات قانونية' }} />} />
             <Route path="/reports" element={<ProtectedRoute permission="reports"><Reports /></ProtectedRoute>} />
             <Route path="/finances" element={<ProtectedRoute permission="finances"><Finances /></ProtectedRoute>} />
+            <Route path="/employee-custody" element={<ProtectedRoute permission="finances"><EmployeeCustody /></ProtectedRoute>} />
             <Route path="/product-management" element={<ProtectedRoute permissionAny={['product-management', 'finances']}><ProductManagement /></ProtectedRoute>} />
             <Route path="/employee-accounts" element={<ProtectedRoute permission="employee-accounts"><EmployeeAccountsHome /></ProtectedRoute>} />
             <Route path="/employee-accounts/punch-upload" element={<ProtectedRoute permission="employee-accounts"><PunchTimeUpload /></ProtectedRoute>} />
@@ -182,7 +193,7 @@ function LogoBackground() {
   return (
     <div className="fixed inset-0 flex items-center justify-center pointer-events-none z-0">
       <img
-        src={isDark ? '/darkmode.png' : '/lightmode.png'}
+        src={getLogoSrc(isDark)}
         alt=""
         className="w-[520px] max-w-[90vw] h-auto opacity-[0.06] blur-3xl select-none"
       />

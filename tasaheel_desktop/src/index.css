@@ -16,6 +16,18 @@
   box-sizing: border-box;
 }
 
+/* حقول المبالغ: إخفاء أسهم الزيادة/النقصان الجانبية */
+input[type='number']::-webkit-inner-spin-button,
+input[type='number']::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type='number'] {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
 body {
   font-family: 'Alexandria', 'Cairo', 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
   background-color: #F8FAFC;
@@ -425,8 +437,114 @@ html.light-mode [class*="bg-emerald-500/10"] {
   background-color: #d1fae5 !important;
   border-color: #6ee7b7 !important;
 }
+html.light-mode [class*="text-emerald-200"] {
+  color: #047857 !important;
+}
+html.light-mode [class*="border-emerald-500/30"] {
+  border-color: #10b981 !important;
+}
+/* بطاقة البرتقالي — مصروفات الخدمات */
+html.light-mode [class*="text-orange-300"],
+html.light-mode [class*="text-orange-200"],
+html.light-mode [class*="text-orange-400"] {
+  color: #c2410c !important;
+}
+html.light-mode [class*="bg-orange-500/10"] {
+  background-color: #ffedd5 !important;
+  border-color: #fdba74 !important;
+}
+html.light-mode [class*="border-orange-500/30"] {
+  border-color: #f97316 !important;
+}
+/* بطاقة التيل — إيداعات بعد خصم مصاريف الخدمات */
+html.light-mode [class*="text-teal-300"],
+html.light-mode [class*="text-teal-200"],
+html.light-mode [class*="text-teal-400"] {
+  color: #0f766e !important;
+}
+html.light-mode [class*="bg-teal-500/10"] {
+  background-color: #ccfbf1 !important;
+  border-color: #2dd4bf !important;
+}
+html.light-mode [class*="border-teal-500/30"] {
+  border-color: #14b8a6 !important;
+}
+/* بطاقة العنبر — كاش ومتبقي الطلبات */
+html.light-mode [class*="bg-amber-500/10"] {
+  background-color: #fef3c7 !important;
+  border-color: #fcd34d !important;
+}
+html.light-mode [class*="text-cyan-300"],
+html.light-mode [class*="text-cyan-200"] {
+  color: #0e7490 !important;
+}
+html.light-mode [class*="border-cyan-500/30"] {
+  border-color: #06b6d4 !important;
+}
 html.light-mode [class*="border-cyan-500/50"] {
   border-color: #06b6d4 !important;
+}
+
+/* ===== Light Mode - بوكسات ملخص التقارير ===== */
+html.light-mode .report-summary-card {
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08) !important;
+}
+
+html.light-mode .report-summary-card[data-tone="default"] {
+  background-color: #ccfbf1 !important;
+  border-color: #14b8a6 !important;
+}
+
+html.light-mode .report-summary-card[data-tone="default"] .report-summary-card__label {
+  color: #0f766e !important;
+  font-weight: 600 !important;
+}
+
+html.light-mode .report-summary-card[data-tone="default"] .report-summary-card__value {
+  color: #115e59 !important;
+}
+
+html.light-mode .report-summary-card[data-tone="income"] {
+  background-color: #e0f2fe !important;
+  border-color: #38bdf8 !important;
+}
+
+html.light-mode .report-summary-card[data-tone="income"] .report-summary-card__label {
+  color: #0369a1 !important;
+  font-weight: 600 !important;
+}
+
+html.light-mode .report-summary-card[data-tone="income"] .report-summary-card__value {
+  color: #0c4a6e !important;
+}
+
+html.light-mode .report-summary-card[data-tone="expense"] {
+  background-color: #ffe4e6 !important;
+  border-color: #fb7185 !important;
+}
+
+html.light-mode .report-summary-card[data-tone="expense"] .report-summary-card__label {
+  color: #be123c !important;
+  font-weight: 600 !important;
+}
+
+html.light-mode .report-summary-card[data-tone="expense"] .report-summary-card__value {
+  color: #9f1239 !important;
+}
+
+html.light-mode .report-summary-card[data-tone="highlight"] {
+  background-color: #d1fae5 !important;
+  border-color: #34d399 !important;
+  box-shadow: 0 2px 12px rgba(16, 185, 129, 0.2) !important;
+}
+
+html.light-mode .report-summary-card[data-tone="highlight"] .report-summary-card__label {
+  color: #047857 !important;
+  font-weight: 700 !important;
+}
+
+html.light-mode .report-summary-card[data-tone="highlight"] .report-summary-card__value {
+  color: #065f46 !important;
 }
 
 /* Hover bg-slate for secondary buttons */
@@ -439,6 +557,176 @@ html.light-mode [class*="bg-slate-700/50"].cursor-pointer {
 html.light-mode button[class*="bg-slate-700/50"]:hover,
 html.light-mode [class*="bg-slate-700/50"]:hover {
   background-color: #cbd5e1 !important;
+}
+
+html.light-mode [class*="bg-slate-700/40"] {
+  background-color: rgba(241, 245, 249, 0.95) !important;
+}
+
+/* ===== كشف حساب العميل — بوكسات الملخص ===== */
+.statement-summary-card {
+  background: rgba(51, 65, 85, 0.45);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+.statement-summary-card__label {
+  color: #94a3b8;
+  font-weight: 600;
+}
+.statement-summary-card__unit {
+  color: #64748b;
+}
+.statement-summary-card[data-tone="default"] .statement-summary-card__value { color: #f8fafc; }
+.statement-summary-card[data-tone="income"] .statement-summary-card__value { color: #34d399; }
+.statement-summary-card[data-tone="warning"] .statement-summary-card__value { color: #fbbf24; }
+.statement-summary-card[data-tone="profit"] .statement-summary-card__value { color: #34d399; }
+.statement-summary-card[data-tone="loss"] .statement-summary-card__value { color: #f87171; }
+.statement-summary-card[data-tone="expense"] .statement-summary-card__value { color: #fb923c; }
+.statement-summary-card[data-tone="count"] .statement-summary-card__value { color: #22d3ee; }
+
+html.light-mode .statement-summary-card {
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.08) !important;
+}
+html.light-mode .statement-summary-card[data-tone="default"] {
+  background-color: #f8fafc !important;
+  border-color: #94a3b8 !important;
+}
+html.light-mode .statement-summary-card[data-tone="default"] .statement-summary-card__label,
+html.light-mode .statement-summary-card[data-tone="default"] .statement-summary-card__unit {
+  color: #475569 !important;
+}
+html.light-mode .statement-summary-card[data-tone="default"] .statement-summary-card__value {
+  color: #0f172a !important;
+}
+html.light-mode .statement-summary-card[data-tone="income"] {
+  background-color: #ecfdf5 !important;
+  border-color: #34d399 !important;
+}
+html.light-mode .statement-summary-card[data-tone="income"] .statement-summary-card__label {
+  color: #047857 !important;
+}
+html.light-mode .statement-summary-card[data-tone="income"] .statement-summary-card__value {
+  color: #065f46 !important;
+}
+html.light-mode .statement-summary-card[data-tone="warning"] {
+  background-color: #fffbeb !important;
+  border-color: #fbbf24 !important;
+}
+html.light-mode .statement-summary-card[data-tone="warning"] .statement-summary-card__label {
+  color: #b45309 !important;
+}
+html.light-mode .statement-summary-card[data-tone="warning"] .statement-summary-card__value {
+  color: #92400e !important;
+}
+html.light-mode .statement-summary-card[data-tone="profit"] {
+  background-color: #ecfdf5 !important;
+  border-color: #10b981 !important;
+}
+html.light-mode .statement-summary-card[data-tone="profit"] .statement-summary-card__label {
+  color: #047857 !important;
+}
+html.light-mode .statement-summary-card[data-tone="profit"] .statement-summary-card__value {
+  color: #065f46 !important;
+}
+html.light-mode .statement-summary-card[data-tone="loss"] {
+  background-color: #fef2f2 !important;
+  border-color: #f87171 !important;
+}
+html.light-mode .statement-summary-card[data-tone="loss"] .statement-summary-card__label {
+  color: #b91c1c !important;
+}
+html.light-mode .statement-summary-card[data-tone="loss"] .statement-summary-card__value {
+  color: #991b1b !important;
+}
+html.light-mode .statement-summary-card[data-tone="expense"] {
+  background-color: #fff7ed !important;
+  border-color: #fb923c !important;
+}
+html.light-mode .statement-summary-card[data-tone="expense"] .statement-summary-card__label {
+  color: #c2410c !important;
+}
+html.light-mode .statement-summary-card[data-tone="expense"] .statement-summary-card__value {
+  color: #9a3412 !important;
+}
+html.light-mode .statement-summary-card[data-tone="count"] {
+  background-color: #ecfeff !important;
+  border-color: #22d3ee !important;
+}
+html.light-mode .statement-summary-card[data-tone="count"] .statement-summary-card__label {
+  color: #0e7490 !important;
+}
+html.light-mode .statement-summary-card[data-tone="count"] .statement-summary-card__value {
+  color: #155e75 !important;
+}
+
+/* ===== كشف حساب العميل — جداول وألوان المبالغ ===== */
+.statement-service-name { color: #67e8f9; }
+.statement-text-muted { color: #94a3b8; }
+.statement-desc { color: #e2e8f0; }
+.statement-amt { color: #f1f5f9; font-weight: 600; }
+.statement-amt--paid { color: #34d399; }
+.statement-amt--remaining { color: #fbbf24; }
+.statement-amt--expense { color: #fb923c; }
+.statement-amt--profit { color: #34d399; }
+.statement-amt--loss { color: #f87171; }
+.statement-amt--charge { color: #f1f5f9; }
+.statement-amt--balance { color: #f8fafc; font-weight: 700; }
+
+html.light-mode .statement-table-wrap {
+  background: #ffffff !important;
+  border-color: #cbd5e1 !important;
+}
+html.light-mode .statement-table thead {
+  background: #0f766e !important;
+}
+html.light-mode .statement-table thead th {
+  color: #ffffff !important;
+  font-weight: 700 !important;
+}
+html.light-mode .statement-table tbody tr {
+  border-color: #e2e8f0 !important;
+}
+html.light-mode .statement-table tbody tr:hover {
+  background: #f8fafc !important;
+}
+html.light-mode .statement-service-name {
+  color: #0e7490 !important;
+  font-weight: 600 !important;
+}
+html.light-mode .statement-text-muted {
+  color: #475569 !important;
+}
+html.light-mode .statement-desc {
+  color: #1e293b !important;
+}
+html.light-mode .statement-amt {
+  color: #0f172a !important;
+  font-weight: 700 !important;
+}
+html.light-mode .statement-amt--paid {
+  color: #047857 !important;
+}
+html.light-mode .statement-amt--remaining {
+  color: #b45309 !important;
+}
+html.light-mode .statement-amt--expense {
+  color: #c2410c !important;
+}
+html.light-mode .statement-amt--profit {
+  color: #047857 !important;
+}
+html.light-mode .statement-amt--loss {
+  color: #b91c1c !important;
+}
+html.light-mode .statement-amt--charge {
+  color: #334155 !important;
+}
+html.light-mode .statement-amt--balance {
+  color: #0f172a !important;
+  font-weight: 800 !important;
+}
+html.light-mode .statement-account-panel h4,
+html.light-mode .statement-section-title {
+  color: #0f172a !important;
 }
 
 /* Login page animations */

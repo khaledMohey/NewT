@@ -6,6 +6,8 @@ import LogoImg from '../../components/LogoImg'
 import BranchFilter from '../../components/BranchFilter'
 import NeighborhoodSelect from '../../components/NeighborhoodSelect'
 import { GOVERNORATES } from '../../config/governorates'
+import ReceiptNumberField from '../../components/ReceiptNumberField'
+import { validateReceiptNumber } from '../../utils/receiptNumber'
 
 const SEARCH_TYPES = [
   { id: 'owner_pharmacist', title: 'صيدلي صاحب' },
@@ -26,6 +28,7 @@ const initialClientData = {
   service_price: '',
   amount_paid: '',
   notes: '',
+  receipt_number: '',
 }
 
 const initialStoreData = {
@@ -207,6 +210,8 @@ const FacilitySearchForm = () => {
     if (!canEdit) return
     setError('')
     setSuccess('')
+    const receiptErr = validateReceiptNumber(clientData.receipt_number)
+    if (receiptErr) { setError(receiptErr); return }
     setLoading(true)
     try {
       const payload = {
@@ -464,7 +469,12 @@ const FacilitySearchForm = () => {
                     )}
                   </div>
 
-                  <div className="pt-6 border-t border-white/10">
+                  <ReceiptNumberField
+                    className="pt-6 border-t border-white/10 md:col-span-2"
+                    value={clientData.receipt_number}
+                    onChange={(v) => setClientData((p) => ({ ...p, receipt_number: v }))}
+                  />
+                  <div className="pt-6 border-t border-white/10 md:col-span-2">
                     <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
                       {loading ? 'جاري الحفظ...' : selectedRecord?.id ? 'تحديث' : 'حفظ'}
                     </button>

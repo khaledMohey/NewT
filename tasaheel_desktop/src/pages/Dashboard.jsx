@@ -201,13 +201,6 @@ const Dashboard = () => {
   }, [language])
 
   useEffect(() => {
-    if (!window.electronAPI?.syncFull) return
-    const id = setInterval(handleFullSync, 60000)
-    handleFullSync()
-    return () => clearInterval(id)
-  }, [handleFullSync])
-
-  useEffect(() => {
     let cancelled = false
     setAlertsLoading(true)
     getAlertsDue({ days: 90 }).then((data) => {
@@ -405,13 +398,14 @@ const Dashboard = () => {
                   onClick={handleFullSync}
                   disabled={syncing}
                   className="flex items-center gap-3 px-4 py-2 rounded-xl bg-cyan-500/20 border border-cyan-500/40 hover:bg-cyan-500/30 disabled:opacity-60 transition-colors"
+                  title="مزامنة كاملة مع السيرفر"
                 >
                   <div className={`w-10 h-10 rounded-lg bg-cyan-500/30 flex items-center justify-center ${syncing ? 'animate-spin' : ''}`}>
                     <IconSync className="text-cyan-400" />
                   </div>
                   <div className="text-right">
-                    <p className="text-xs text-slate-400">{t('dashboard.sync.label')}</p>
-                    <p className="text-sm font-semibold text-cyan-300">{syncing ? t('dashboard.sync.inProgress') : lastSync ? t('dashboard.sync.last', { time: lastSync }) : t('dashboard.sync.clickToUpdate')}</p>
+                    <p className="text-sm font-semibold text-cyan-300">{syncing ? 'جاري المزامنة...' : 'مزامنة'}</p>
+                    <p className="text-xs text-slate-400">{lastSync ? `آخر تحديث: ${lastSync}` : 'تحديث كامل للنظام'}</p>
                   </div>
                 </button>
               )}

@@ -17,6 +17,8 @@ import ManagerRegistrationRequestsList, {
   notifyManagerRegistrationChanged,
   MANAGER_REGISTRATION_CHANGED_EVENT,
 } from '../components/ManagerRegistrationRequestsList'
+import ReceiptNumberField from '../components/ReceiptNumberField'
+import { validateReceiptNumber, normalizeReceiptNumber } from '../utils/receiptNumber'
 
 const GOVERNORATE_OPTIONS = [
   'القاهرة', 'الجيزة', 'القليوبية', 'الإسكندرية', 'البحيرة', 'كفر الشيخ', 'الدقهلية',
@@ -57,6 +59,7 @@ const initialForm = {
   salary_requested: '',
   available_register_date: '',
   registration_kind: '',
+  receipt_number: '',
 }
 
 function parseRegistryFormData(raw) {
@@ -176,6 +179,7 @@ export default function ManagerRegistrationPharmacistForm() {
       salary_requested: fd.salary_requested != null && fd.salary_requested !== '' ? String(fd.salary_requested) : '',
       available_register_date: dateVal,
       registration_kind: (fd.registration_kind || '').trim(),
+      receipt_number: (fd.receipt_number || '').trim(),
     })
     setErrors({})
   }, [])
@@ -221,6 +225,8 @@ export default function ManagerRegistrationPharmacistForm() {
     if (professionalNo && !/^\d+$/.test(professionalNo)) e.pharmacist_professional_license_number = 'أرقام فقط'
     const sal = String(form.salary_requested || '').trim()
     if (sal && (Number.isNaN(Number(sal)) || Number(sal) < 0)) e.salary_requested = 'أدخل رقماً صحيحاً'
+    const receiptErr = validateReceiptNumber(form.receipt_number)
+    if (receiptErr) e.receipt_number = receiptErr
     setErrors(e)
     return Object.keys(e).length === 0
   }
@@ -279,6 +285,7 @@ export default function ManagerRegistrationPharmacistForm() {
           available_register_date: availableDate,
           registration_kind: (form.registration_kind || '').trim(),
           manager_needed_date: availableDate,
+          receipt_number: normalizeReceiptNumber(form.receipt_number),
         },
         manager_needed_date: availableDate || null,
       }
@@ -311,7 +318,10 @@ export default function ManagerRegistrationPharmacistForm() {
           payload: {
             price: 0,
             paid_amount: 0,
-            client_data: { client_name: form.pharmacist_name.trim() },
+            client_data: {
+              client_name: form.pharmacist_name.trim(),
+              receipt_number: normalizeReceiptNumber(form.receipt_number),
+            },
           },
         })
       }
@@ -675,6 +685,14 @@ export default function ManagerRegistrationPharmacistForm() {
               </select>
             </div>
           </div>
+
+          <ReceiptNumberField
+            className="md:col-span-2 mt-6"
+            value={form.receipt_number}
+            onChange={(v) => setField('receipt_number', v)}
+            inputClassName={inputClass}
+          />
+          {errors.receipt_number && <p className="text-red-400 text-xs mt-1 md:col-span-2">{errors.receipt_number}</p>}
 
           <div className="mt-8 flex flex-wrap gap-3 justify-start">
             {selectedListRequestId ? (

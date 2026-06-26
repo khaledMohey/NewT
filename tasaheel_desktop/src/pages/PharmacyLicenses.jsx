@@ -10,7 +10,6 @@ import CollapsibleSection from '../components/CollapsibleSection'
 import BranchFilter from '../components/BranchFilter'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
 import LegalConsultations from './LegalConsultations'
-import { GOVERNORATES } from '../config/governorates'
 import { triggerPrint } from '../utils/print'
 import {
   migrateLegacyNotes,
@@ -20,6 +19,10 @@ import {
 } from '../utils/timestampedNotes'
 import TimestampedNotesBlock from '../components/TimestampedNotesBlock'
 import MonthlyTargetProgress from '../components/MonthlyTargetProgress'
+import ReceiptNumberField from '../components/ReceiptNumberField'
+import FulfillmentFilesField from '../components/FulfillmentFilesField'
+import { getFulfillmentFiles, hasFulfillmentFiles } from '../utils/fulfillmentFiles'
+import { validateReceiptNumber, parseReceiptFromLocationData, normalizeReceiptNumber } from '../utils/receiptNumber'
 
 const DEFAULT_LICENSE_TYPES = ['صيدلية عامة', 'محل خزن تابع صيدلية', 'صيدلية خاصة بمستشفى', 'مخازن', 'ملحق تابع مخزن ادوية', 'عيادة خاصة', 'عيادة تخصصية', 'مركز طبي متخصص', 'مستشفى']
 
@@ -71,6 +74,57 @@ const normalizeLocationData = (value) => {
   return {}
 }
 
+function FulfillmentFilesBinding({ imagesKey, data, setData, legacyImageKey = null }) {
+  const files = getFulfillmentFiles(data, imagesKey, legacyImageKey)
+  return (
+    <FulfillmentFilesField
+      files={files}
+      onAdd={(newFiles) => setData((prev) => ({
+        ...prev,
+        [imagesKey]: [...getFulfillmentFiles(prev, imagesKey, legacyImageKey), ...newFiles],
+      }))}
+      onRemove={(fileIdx) => setData((prev) => ({
+        ...prev,
+        [imagesKey]: getFulfillmentFiles(prev, imagesKey, legacyImageKey).filter((_, i) => i !== fileIdx),
+      }))}
+    />
+  )
+}
+
+function LocationFulfillmentFiles({ imagesKey, locationData, setLocationData }) {
+  return <FulfillmentFilesBinding imagesKey={imagesKey} data={locationData} setData={setLocationData} />
+}
+
+function getTransferFulfillmentDocFiles(transferData, doc) {
+  const val = transferData?.fulfillment_images?.[doc]
+  if (Array.isArray(val)) return val.filter((x) => x != null && String(x).trim())
+  if (val != null && String(val).trim()) return [val]
+  return []
+}
+
+function TransferPharmacyFulfillmentFiles({ doc, transferData, setTransferData }) {
+  const files = getTransferFulfillmentDocFiles(transferData, doc)
+  return (
+    <FulfillmentFilesField
+      files={files}
+      onAdd={(newFiles) => setTransferData((p) => ({
+        ...p,
+        fulfillment_images: {
+          ...p.fulfillment_images,
+          [doc]: [...getTransferFulfillmentDocFiles(p, doc), ...newFiles],
+        },
+      }))}
+      onRemove={(fileIdx) => setTransferData((p) => ({
+        ...p,
+        fulfillment_images: {
+          ...p.fulfillment_images,
+          [doc]: getTransferFulfillmentDocFiles(p, doc).filter((_, i) => i !== fileIdx),
+        },
+      }))}
+    />
+  )
+}
+
 /** للعرض في القوائم والبطاقات: اسم العميل أولاً، ثم اسم الصاحب من بيانات الموقع، ثم «بدون اسم». */
 const getLicenseRecordDisplayName = (record) => {
   if (!record) return 'بدون اسم'
@@ -103,7 +157,7 @@ const isLicenseFulfillmentFullyComplete = (licenseType, locationDataRaw) => {
   const ld = normalizeLocationData(locationDataRaw)
   const deadlines = getFulfillmentDeadlinesForType(licenseType)
   if (deadlines.length) {
-    return deadlines.every(({ key }) => !!ld[key] && !!String(ld[`${key}_image`] || '').trim())
+    return deadlines.every(({ key }) => !!ld[key] && hasFulfillmentFiles(ld, key))
   }
 
   const prefixByType = {
@@ -171,7 +225,7 @@ const getAlertsForRecord = (record) => {
     deadline.setHours(0, 0, 0, 0)
     if (today > deadline) {
       const checked = !!ld[key]
-      const hasImage = !!(ld[`${key}_image`] && String(ld[`${key}_image`]).trim())
+      const hasImage = hasFulfillmentFiles(ld, key)
       if (!checked || !hasImage) alerts.push({ key, label })
     }
   }
@@ -315,6 +369,7 @@ const initialFormData = {
   client_national_id: '',
   client_mobile: '',
   client_email: '',
+  client_password: '',
   client_job: '',
   client_role: '',
   service_value: '',
@@ -361,6 +416,9 @@ const initialLocationData = {
   other_properties: '',
   graduation_year: '',
   owner_email: '',
+  owner_password: '',
+  request_submission_date: '',
+  application_request_number: '',
   // بيانات المستشفى
   hospital_name: '',
   hospital_manager: '',
@@ -628,6 +686,21 @@ const PharmacyLicenses = () => {
   const [confirmOpen, setConfirmOpen] = useState(false)
   const [confirmMessage, setConfirmMessage] = useState('')
   const [confirmAction, setConfirmAction] = useState(null)
+  const [receiptNumber, setReceiptNumber] = useState('')
+
+  const mergeReceiptIntoLocation = (loc) => ({
+    ...(loc || {}),
+    receipt_number: normalizeReceiptNumber(receiptNumber),
+  })
+  const stringifyLocationWithReceipt = (loc) => JSON.stringify(mergeReceiptIntoLocation(loc))
+  const requireReceiptOrAbort = () => {
+    const receiptErr = validateReceiptNumber(receiptNumber)
+    if (receiptErr) {
+      showToast(receiptErr, 'error')
+      return true
+    }
+    return false
+  }
 
   // الخزنة (treasury) forms
   const [treasuryDepositForm, setTreasuryDepositForm] = useState({
@@ -655,7 +728,7 @@ const PharmacyLicenses = () => {
 
   const initialTransferData = {
     client_name: '', client_job: '', client_address: '', client_phone: '', national_id: '',
-    tasaheel: false, client_email: '', client_role: '', order_status: '', service_price: '', service_expenses: '',
+    tasaheel: false, client_email: '', client_password: '', client_role: '', order_status: '', service_price: '', service_expenses: '',
     amount_paid: '', proposed_end_date: getDefaultProposedDate(), notes: '', notes_log: [],
     establishment_name: '', establishment_address: '', establishment_neighborhood: '',
     establishment_status: '', establishment_type: '', owner_name: '', property_owner: '',
@@ -663,19 +736,19 @@ const PharmacyLicenses = () => {
     fulfillment: {},
     fulfillment_images: {},
     seller_name: '', seller_address: '', seller_national_id: '', seller_general_reg: '', seller_sub_reg: '',
-    seller_mobile: '', seller_other_props: '', seller_graduation: '', seller_email: '',
+    seller_mobile: '', seller_other_props: '', seller_graduation: '', seller_email: '', seller_password: '',
     buyer_name: '', buyer_address: '', buyer_national_id: '', buyer_general_reg: '', buyer_sub_reg: '',
-    buyer_mobile: '', buyer_other_props: '', buyer_graduation: '', buyer_email: '', buyer_tasaheel: false,
+    buyer_mobile: '', buyer_other_props: '', buyer_graduation: '', buyer_email: '', buyer_password: '', buyer_tasaheel: false,
   }
   const [transferData, setTransferData] = useState(initialTransferData)
 
   // نقل ملكية مخزن: نفس بيانات ترخيص مخزن + بيانات المشتري
   const initialTransferWarehouseData = {
-    client_name: '', client_address: '', client_national_id: '', client_mobile: '', client_email: '',
+    client_name: '', client_address: '', client_national_id: '', client_mobile: '', client_email: '', client_password: '',
     client_job: '', client_role: '', order_status: '', service_price: '', service_expenses: '', amount_paid: '',
     proposed_end_date: getDefaultProposedDate(), notes: '', notes_log: [],
     shop_area: '', warehouse_name: '', shop_height: '', shop_address: '', floors_count: '',
-    neighborhood: '', shop_condition: '', property_license: '', shop_possession: '',
+    neighborhood: '', governorate: '', shop_condition: '', property_license: '', shop_possession: '',
     has_bathroom: false, has_water_meter: false, has_electricity_meter: false,
     property_owner: '', request_status: '', location_link: '', location_notes: '', location_notes_log: [], envelope_send_date: '',
     warehouse_fulfillment_possession_document: false,
@@ -713,18 +786,18 @@ const PharmacyLicenses = () => {
     warehouse_fulfillment_tasaheel_authorization: false,
     warehouse_fulfillment_tasaheel_authorization_images: [],
     buyer_name: '', buyer_address: '', buyer_national_id: '', buyer_general_reg: '', buyer_sub_reg: '',
-    buyer_mobile: '', buyer_other_props: '', buyer_graduation: '', buyer_email: '', buyer_tasaheel: false,
+    buyer_mobile: '', buyer_other_props: '', buyer_graduation: '', buyer_email: '', buyer_password: '', buyer_tasaheel: false,
   }
   const [transferWarehouseData, setTransferWarehouseData] = useState(initialTransferWarehouseData)
   const [transferKind, setTransferKind] = useState(null)
 
   // تجديد مدة سريان مخزن: نفس بيانات ترخيص مخازن مع استيفاء مختلف
   const initialRenewalWarehouseData = {
-    client_name: '', client_address: '', client_national_id: '', client_mobile: '', client_email: '',
+    client_name: '', client_address: '', client_national_id: '', client_mobile: '', client_email: '', client_password: '',
     client_job: '', client_role: '', service_value: '', service_expenses: '', amount_paid: '', proposed_end_date: getDefaultProposedDate(), notes: '', notes_log: [],
-    owner_name: '', owner_address: '', owner_national_id: '', owner_mobile: '', owner_email: '',
+    owner_name: '', owner_address: '', owner_national_id: '', owner_mobile: '', owner_email: '', owner_password: '',
     shop_area: '', warehouse_name: '', shop_height: '', shop_address: '', floors_count: '',
-    neighborhood: '', shop_condition: '', property_license: '', shop_possession: '',
+    neighborhood: '', governorate: '', shop_condition: '', property_license: '', shop_possession: '',
     has_bathroom: false, has_water_meter: false, has_electricity_meter: false,
     property_owner: '', request_status: '', location_link: '', location_notes: '', location_notes_log: [], envelope_send_date: '',
     renewal_fulfillment_gsdp: false, renewal_fulfillment_gsdp_images: [],
@@ -741,7 +814,7 @@ const PharmacyLicenses = () => {
   const [renewalWarehouseData, setRenewalWarehouseData] = useState(initialRenewalWarehouseData)
 
   const initialAreasData = {
-    client_name: '', client_job: '', client_address: '', client_email: '', national_id: '', client_phone: '',
+    client_name: '', client_job: '', client_address: '', client_email: '', client_password: '', national_id: '', client_phone: '',
     service_price: '', service_expenses: '', amount_paid: '', order_status: '', client_role: '', proposed_end_date: getDefaultProposedDate(),
     tasaheel: false, notes: '', notes_log: [],
     establishment_name: '', establishment_address: '', establishment_neighborhood: '', establishment_status: '',
@@ -767,7 +840,7 @@ const PharmacyLicenses = () => {
   }
 
   const initialExtractReplaceData = {
-    client_name: '', client_job: '', national_id: '', client_address: '', client_email: '', client_phone: '',
+    client_name: '', client_job: '', national_id: '', client_address: '', client_email: '', client_password: '', client_phone: '',
     request_type: '', service_price: '', service_expenses: '', amount_paid: '', order_status: '', client_role: '',
     proposed_end_date: getDefaultProposedDate(), tasaheel: false, notes: '',
     establishment_name: '', establishment_address: '', establishment_neighborhood: '', establishment_status: '',
@@ -781,7 +854,7 @@ const PharmacyLicenses = () => {
   }
 
   const initialEngineeringData = {
-    client_name: '', client_address: '', national_id: '', client_phone: '', client_email: '',
+    client_name: '', client_address: '', national_id: '', client_phone: '', client_email: '', client_password: '',
     service_price: '', service_expenses: '', amount_paid: '', proposed_end_date: getDefaultProposedDate(),
     add_mezzanine: false, add_bathroom: false, modify_pharmacy_door: false,
     license_photo: false, engineering_drawing: false,
@@ -798,7 +871,7 @@ const PharmacyLicenses = () => {
   }
 
   const initialCancelLicenseData = {
-    client_name: '', client_address: '', national_id: '', client_phone: '', client_email: '',
+    client_name: '', client_address: '', national_id: '', client_phone: '', client_email: '', client_password: '',
     service_price: '', service_expenses: '', amount_paid: '', proposed_end_date: getDefaultProposedDate(),
     cancel_reason: '', court_termination: false,
     establishment_name: '', establishment_address: '', establishment_neighborhood: '', establishment_status: '',
@@ -963,6 +1036,7 @@ const PharmacyLicenses = () => {
 
   const loadRecordIntoForm = (record) => {
     if (!record) return
+    setReceiptNumber(parseReceiptFromLocationData(record.location_data))
     setLocationNotesDraft('')
     setAreasNotesDraft('')
     setTransferNotesDraft('')
@@ -1054,6 +1128,7 @@ const PharmacyLicenses = () => {
     setSelectedRecord(null)
     setSelectedLicense(null)
     setSelectedEstablishment(null)
+    setReceiptNumber('')
     setFormData({ ...initialFormData, proposed_end_date: getDefaultProposedDate() })
     setLocationNotesDraft('')
     setAreasNotesDraft('')
@@ -1191,7 +1266,7 @@ const PharmacyLicenses = () => {
       [LICENSE_ISSUED_DONE_AT_KEY]: toDateOnly(new Date()),
     }
     try {
-      const res = await dataApi.updatePharmacyLicense(record.id, { location_data: JSON.stringify(payloadLocation) })
+      const res = await dataApi.updatePharmacyLicense(record.id, { location_data: stringifyLocationWithReceipt(payloadLocation) })
       if (res?.success === false) {
         showToast(res?.error || 'فشل تحديث حالة الصدور', 'error')
         return
@@ -1469,6 +1544,7 @@ const PharmacyLicenses = () => {
 
   const handleRegister = async (e) => {
     e.preventDefault()
+    if (requireReceiptOrAbort()) return
     setLoading(true)
     try {
       const author = getNoteAuthorFromWindow()
@@ -1489,7 +1565,7 @@ const PharmacyLicenses = () => {
         net_amount: calcNetAmount(formData.service_value, formData.service_expenses),
         amount_paid: parseFloat(formData.amount_paid) || 0,
         proposed_end_date: formData.proposed_end_date || null,
-        location_data: JSON.stringify(locFinal),
+        location_data: stringifyLocationWithReceipt(locFinal),
       }
       // حفظ عميل جديد في قوائم العملاء إن لم يكن موجوداً
       await ensureCustomerExists({
@@ -1544,6 +1620,7 @@ const PharmacyLicenses = () => {
         setFormData(initialFormData)
         setLocationNotesDraft('')
         setLocationData(initialLocationData)
+        setReceiptNumber('')
         setSelectedEstablishment(null)
         setSelectedLicense(null)
         fetchSavedRecords(recordsSearch)
@@ -1571,6 +1648,7 @@ const PharmacyLicenses = () => {
 
   const handleTransferRegister = async (e) => {
     e.preventDefault()
+    if (requireReceiptOrAbort()) return
     setLoading(true)
     try {
       const isWarehouseTransfer = transferKind === 'مخزن'
@@ -1592,7 +1670,7 @@ const PharmacyLicenses = () => {
         net_amount: calcNetAmount(payload.service_price ?? payload.service_value, payload.service_expenses),
         amount_paid: parseFloat(payload.amount_paid) || 0,
         proposed_end_date: payload.proposed_end_date || null,
-        location_data: JSON.stringify(locationPayload),
+        location_data: stringifyLocationWithReceipt(locationPayload),
       }
       // --- تسجيل العملاء والمنشآت تلقائياً (نقل الملكية) ---
       // العميل الأساسي
@@ -1716,12 +1794,13 @@ const PharmacyLicenses = () => {
     net_amount: calcNetAmount(formData.service_value, formData.service_expenses),
     amount_paid: parseFloat(formData.amount_paid) || 0,
     proposed_end_date: formData.proposed_end_date || null,
-    location_data: JSON.stringify(locationPayload),
+    location_data: stringifyLocationWithReceipt(locationPayload),
   })
 
   const handleTransferUpdate = async (e) => {
     e.preventDefault()
     if (!selectedLicense?.id || selectedLicense.license_type !== 'نقل ملكية') return
+    if (requireReceiptOrAbort()) return
     setLoading(true)
     try {
       const isWarehouseTransfer = transferKind === 'مخزن'
@@ -1848,11 +1927,12 @@ const PharmacyLicenses = () => {
     net_amount: calcNetAmount(rw.service_value, rw.service_expenses),
     amount_paid: parseFloat(rw.amount_paid) || 0,
     proposed_end_date: rw.proposed_end_date || null,
-    location_data: JSON.stringify(rw),
+    location_data: stringifyLocationWithReceipt(rw),
   })
 
   const handleRenewalWarehouseRegister = async (e) => {
     e.preventDefault()
+    if (requireReceiptOrAbort()) return
     setLoading(true)
     try {
       const rw = buildRenewalWarehouseMerged()
@@ -1872,7 +1952,7 @@ const PharmacyLicenses = () => {
         net_amount: calcNetAmount(rw.service_value, rw.service_expenses),
         amount_paid: parseFloat(rw.amount_paid) || 0,
         proposed_end_date: rw.proposed_end_date || null,
-        location_data: JSON.stringify(rw),
+        location_data: stringifyLocationWithReceipt(rw),
       }
       // --- تسجيل العملاء والمنشآت تلقائياً (تجديد مدة سريان مخزن) ---
       await ensureCustomerExists({
@@ -1930,6 +2010,7 @@ const PharmacyLicenses = () => {
   const handleRenewalWarehouseUpdate = async (e) => {
     e.preventDefault()
     if (!selectedLicense?.id || selectedLicense.license_type !== 'تجديد مدة سريان مخزن') return
+    if (requireReceiptOrAbort()) return
     setLoading(true)
     try {
       const rw = buildRenewalWarehouseMerged()
@@ -2007,6 +2088,7 @@ const PharmacyLicenses = () => {
   const handleUpdate = async (e) => {
     e.preventDefault()
     if (!selectedLicense) return
+    if (requireReceiptOrAbort()) return
     setLoading(true)
     try {
       const author = getNoteAuthorFromWindow()
@@ -2026,7 +2108,7 @@ const PharmacyLicenses = () => {
         net_amount: calcNetAmount(formData.service_value, formData.service_expenses),
         amount_paid: parseFloat(formData.amount_paid) || 0,
         proposed_end_date: formData.proposed_end_date || null,
-        location_data: JSON.stringify(locFinal),
+        location_data: stringifyLocationWithReceipt(locFinal),
       }
       const result = await dataApi.updatePharmacyLicense(selectedLicense.id, data)
       if (result?.success) {
@@ -2072,7 +2154,7 @@ const PharmacyLicenses = () => {
       net_amount: calcNetAmount(formData.service_value, formData.service_expenses),
       amount_paid: parseFloat(formData.amount_paid) || 0,
       proposed_end_date: formData.proposed_end_date || null,
-      location_data: JSON.stringify(locFinal),
+      location_data: stringifyLocationWithReceipt(locFinal),
     }
     return dataApi.updatePharmacyLicense(selectedLicense.id, data)
   }
@@ -2100,6 +2182,7 @@ const PharmacyLicenses = () => {
 
   const handleAreasRegister = async (e) => {
     e.preventDefault()
+    if (requireReceiptOrAbort()) return
     setLoading(true)
     try {
       const author = getNoteAuthorFromWindow()
@@ -2124,7 +2207,7 @@ const PharmacyLicenses = () => {
         net_amount: calcNetAmount(areasFinal.service_price, areasFinal.service_expenses),
         amount_paid: parseFloat(areasFinal.amount_paid) || 0,
         proposed_end_date: areasFinal.proposed_end_date || null,
-        location_data: JSON.stringify(areasFinal),
+        location_data: stringifyLocationWithReceipt(areasFinal),
       }
       // --- تسجيل العملاء والمنشآت تلقائياً (تعديل رسم هندسي) ---
       await ensureCustomerExists({
@@ -2196,12 +2279,13 @@ const PharmacyLicenses = () => {
     net_amount: calcNetAmount(areasFinal.service_price, areasFinal.service_expenses),
     amount_paid: parseFloat(areasFinal.amount_paid) || 0,
     proposed_end_date: areasFinal.proposed_end_date || null,
-    location_data: JSON.stringify(areasFinal),
+    location_data: stringifyLocationWithReceipt(areasFinal),
   })
 
   const handleAreasUpdate = async (e) => {
     e.preventDefault()
     if (!selectedLicense?.id || !isAreasLicenseType(selectedLicense.license_type)) return
+    if (requireReceiptOrAbort()) return
     setLoading(true)
     try {
       const author = getNoteAuthorFromWindow()
@@ -2262,6 +2346,7 @@ const PharmacyLicenses = () => {
 
   const handleExtractReplaceRegister = async (e) => {
     e.preventDefault()
+    if (requireReceiptOrAbort()) return
     setLoading(true)
     try {
       const data = {
@@ -2280,7 +2365,7 @@ const PharmacyLicenses = () => {
         net_amount: calcNetAmount(extractReplaceData.service_price, extractReplaceData.service_expenses),
         amount_paid: parseFloat(extractReplaceData.amount_paid) || 0,
         proposed_end_date: extractReplaceData.proposed_end_date || null,
-        location_data: JSON.stringify(extractReplaceData),
+        location_data: stringifyLocationWithReceipt(extractReplaceData),
       }
       const result = await dataApi.createPharmacyLicense(data)
       if (result?.success) {
@@ -2309,6 +2394,7 @@ const PharmacyLicenses = () => {
 
   const handleEngineeringRegister = async (e) => {
     e.preventDefault()
+    if (requireReceiptOrAbort()) return
     setLoading(true)
     try {
       const data = {
@@ -2327,7 +2413,7 @@ const PharmacyLicenses = () => {
         net_amount: calcNetAmount(engineeringData.service_price, engineeringData.service_expenses),
         amount_paid: parseFloat(engineeringData.amount_paid) || 0,
         proposed_end_date: engineeringData.proposed_end_date || null,
-        location_data: JSON.stringify(engineeringData),
+        location_data: stringifyLocationWithReceipt(engineeringData),
       }
       const result = await dataApi.createPharmacyLicense(data)
       if (result?.success) {
@@ -2360,6 +2446,7 @@ const PharmacyLicenses = () => {
 
   const handleCancelLicenseRegister = async (e) => {
     e.preventDefault()
+    if (requireReceiptOrAbort()) return
     setLoading(true)
     try {
       const data = {
@@ -2378,7 +2465,7 @@ const PharmacyLicenses = () => {
         net_amount: calcNetAmount(cancelLicenseData.service_price, cancelLicenseData.service_expenses),
         amount_paid: parseFloat(cancelLicenseData.amount_paid) || 0,
         proposed_end_date: null,
-        location_data: JSON.stringify(cancelLicenseData),
+        location_data: stringifyLocationWithReceipt(cancelLicenseData),
       }
       const result = await dataApi.createPharmacyLicense(data)
       if (result?.success) {
@@ -2413,6 +2500,7 @@ const PharmacyLicenses = () => {
   const handleNewLicense = () => {
     setSelectedEstablishment(null)
     setSelectedLicense(null)
+    setReceiptNumber('')
     setFormData({ ...initialFormData, proposed_end_date: getDefaultProposedDate() })
     setLocationData(initialLocationData)
     setActiveTab('التراخيص')
@@ -2920,6 +3008,10 @@ const PharmacyLicenses = () => {
                       <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني (account)</label>
                       <input name="owner_email" type="email" value={locationData.owner_email} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                     </div>
+                    <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">Password</label>
+                      <input name="owner_password" type="text" autoComplete="off" value={locationData.owner_password || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                    </div>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mt-4">
                     <div>
@@ -3014,7 +3106,13 @@ const PharmacyLicenses = () => {
                             <input name="floors_count" value={locationData.floors_count} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                           </div>
                           <div>
-                            <NeighborhoodSelect name="neighborhood" value={locationData.neighborhood} onChange={handleLocationChange} label="الحي السكني" />
+                            <NeighborhoodSelect
+                              name="neighborhood"
+                              value={locationData.neighborhood}
+                              governorateName="governorate"
+                              governorateValue={locationData.governorate}
+                              onChange={handleLocationChange}
+                            />
                           </div>
                           <div>
                             <label className="block text-sm font-medium text-slate-400 mb-1">حالة المحل</label>
@@ -3100,9 +3198,7 @@ const PharmacyLicenses = () => {
                               return item.key !== 'warehouse_fulfillment_water' && item.key !== 'warehouse_fulfillment_central_certificate'
                             }
                             return true
-                          }).map(({ key, label, imagesKey }, idx, arr) => {
-                            const images = Array.isArray(locationData[imagesKey]) ? locationData[imagesKey] : []
-                            return (
+                          }).map(({ key, label, imagesKey }, idx, arr) => (
                               <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
                                 <label className="flex items-center gap-2 cursor-pointer shrink-0">
                                   <input name={key} type="checkbox" checked={!!locationData[key]} onChange={handleLocationChange} className="rounded accent-cyan-500" />
@@ -3122,54 +3218,9 @@ const PharmacyLicenses = () => {
                                   <button type="button" onClick={() => moveFulfillmentItem('warehouse_or_annex', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
                                   <button type="button" onClick={() => moveFulfillmentItem('warehouse_or_annex', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
                                 </div>
-                                <div className="flex-1 min-w-[200px]">
-                                  <input
-                                    type="file"
-                                    accept="image/*"
-                                    multiple
-                                    onChange={(e) => {
-                                      const files = Array.from(e.target.files || [])
-                                      if (!files.length) return
-                                      let completed = 0
-                                      const results = new Array(files.length)
-                                      files.forEach((file, i) => {
-                                        const reader = new FileReader()
-                                        reader.onload = () => {
-                                          results[i] = reader.result
-                                          completed++
-                                          if (completed === files.length) {
-                                            setLocationData((prev) => ({
-                                              ...prev,
-                                              [imagesKey]: [...(Array.isArray(prev[imagesKey]) ? prev[imagesKey] : []), ...results],
-                                            }))
-                                          }
-                                        }
-                                        reader.readAsDataURL(file)
-                                      })
-                                      e.target.value = ''
-                                    }}
-                                    className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
-                                  />
-                                  <p className="text-slate-500 text-xs mt-1">يمكنك رفع أكثر من صورة</p>
-                                  {images.length > 0 && (
-                                    <div className="mt-2 flex flex-wrap gap-2">
-                                      {images.map((src, idx) => (
-                                        <div key={idx} className="relative">
-                                          <a href={src} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
-                                            <img src={src} alt={`${label} ${idx + 1}`} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
-                                          </a>
-                                          <button type="button" onClick={() => setLocationData((prev) => ({
-                                            ...prev,
-                                            [imagesKey]: (prev[imagesKey] || []).filter((_, i) => i !== idx),
-                                          }))} className="absolute -top-1 -right-1 bg-rose-500 text-white rounded-full w-5 h-5 text-xs leading-none hover:bg-rose-600">×</button>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  )}
-                                </div>
+                                <LocationFulfillmentFiles imagesKey={imagesKey} locationData={locationData} setLocationData={setLocationData} />
                               </div>
-                            )
-                          })}
+                            ))}
                         </div>
                         <div className="mt-4">
                           <label className="block text-sm font-medium text-slate-400 mb-1">تاريخ معاينة اولى</label>
@@ -3226,6 +3277,10 @@ const PharmacyLicenses = () => {
                             <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني (account)</label>
                             <input name="owner_email" type="email" value={locationData.owner_email} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                           </div>
+                          <div>
+                            <label className="block text-sm font-medium text-slate-400 mb-1">Password</label>
+                            <input name="owner_password" type="text" autoComplete="off" value={locationData.owner_password || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                          </div>
                         </div>
                       </div>
                     </>
@@ -3276,16 +3331,13 @@ const PharmacyLicenses = () => {
                             <input name="pharmacy_address" value={locationData.pharmacy_address} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                           </div>
                           <div>
-                            <NeighborhoodSelect name="pharmacy_neighborhood" value={locationData.pharmacy_neighborhood} onChange={handleLocationChange} label="الحي السكني للصيدلية" />
-                          </div>
-                          <div>
-                            <label className="block text-sm font-medium text-slate-400 mb-1">المحافظة</label>
-                            <select name="governorate" value={locationData.governorate || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white">
-                              <option value="">-- اختر المحافظة --</option>
-                              {GOVERNORATES.map((g) => (
-                                <option key={g} value={g}>{g}</option>
-                              ))}
-                            </select>
+                            <NeighborhoodSelect
+                              name="pharmacy_neighborhood"
+                              value={locationData.pharmacy_neighborhood}
+                              governorateName="governorate"
+                              governorateValue={locationData.governorate}
+                              onChange={handleLocationChange}
+                            />
                           </div>
                           <div>
                             <label className="block text-sm font-medium text-slate-400 mb-1">رقم الترخيص</label>
@@ -3330,7 +3382,14 @@ const PharmacyLicenses = () => {
                               <input name="shop_address" value={locationData.shop_address} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                             </div>
                             <div>
-                              <NeighborhoodSelect name="neighborhood" value={locationData.neighborhood} onChange={handleLocationChange} label="الحي السكني للمحل" />
+                              <NeighborhoodSelect
+                                name="neighborhood"
+                                value={locationData.neighborhood}
+                                governorateName="governorate"
+                                governorateValue={locationData.governorate}
+                                onChange={handleLocationChange}
+                                neighborhoodLabel="الحي السكني للمحل"
+                              />
                             </div>
                             <div>
                               <label className="block text-sm font-medium text-slate-400 mb-1">مالك العقار</label>
@@ -3403,15 +3462,16 @@ const PharmacyLicenses = () => {
                             <h4 className="text-md font-medium text-cyan-200/90 mb-3">استيفاء صيدلية خاصة بمستشفى</h4>
                             <div className="space-y-4">
                               {getOrderedFulfillmentItems('pharmacy_in_hospital', [
-                                { key: 'pharmacy_in_hospital_fulfillment_hospital_license', label: 'صورة رخصة المستشفي', imageKey: 'pharmacy_in_hospital_fulfillment_hospital_license_image' },
-                                { key: 'pharmacy_in_hospital_fulfillment_free_treatment_letter', label: 'خطاب من العلاج الحر', imageKey: 'pharmacy_in_hospital_fulfillment_free_treatment_letter_image' },
-                                { key: 'pharmacy_in_hospital_fulfillment_hospital_authorization', label: 'تفويض المستشفي بصدور الرخصة بأسم المفوض', imageKey: 'pharmacy_in_hospital_fulfillment_hospital_authorization_image' },
-                                { key: 'pharmacy_in_hospital_fulfillment_delegate_id', label: 'صورة بطاقة المفوض', imageKey: 'pharmacy_in_hospital_fulfillment_delegate_id_image' },
-                                { key: 'pharmacy_in_hospital_fulfillment_delegate_fish', label: 'فيش المفوض', imageKey: 'pharmacy_in_hospital_fulfillment_delegate_fish_image' },
-                                { key: 'pharmacy_in_hospital_fulfillment_delegate_birth_certificate', label: 'شهادة ميلاد المفوض', imageKey: 'pharmacy_in_hospital_fulfillment_delegate_birth_certificate_image' },
-                                { key: 'pharmacy_in_hospital_fulfillment_engineering_drawing', label: 'الرسم الهندسي', imageKey: 'pharmacy_in_hospital_fulfillment_engineering_drawing_image' },
-                                { key: 'pharmacy_in_hospital_fulfillment_tasaheel_authorization', label: 'توكيل تساهيل', imageKey: 'pharmacy_in_hospital_fulfillment_tasaheel_authorization_image' },
-                              ]).map(({ key, label, imageKey }, idx, arr) => (
+                                { key: 'pharmacy_in_hospital_fulfillment_hospital_license', label: 'صورة رخصة المستشفي', imagesKey: 'pharmacy_in_hospital_fulfillment_hospital_license_images' },
+                                { key: 'pharmacy_in_hospital_fulfillment_free_treatment_letter', label: 'خطاب من العلاج الحر', imagesKey: 'pharmacy_in_hospital_fulfillment_free_treatment_letter_images' },
+                                { key: 'pharmacy_in_hospital_fulfillment_hospital_authorization', label: 'تفويض المستشفي بصدور الرخصة بأسم المفوض', imagesKey: 'pharmacy_in_hospital_fulfillment_hospital_authorization_images' },
+                                { key: 'pharmacy_in_hospital_fulfillment_delegate_id', label: 'صورة بطاقة المفوض', imagesKey: 'pharmacy_in_hospital_fulfillment_delegate_id_images' },
+                                { key: 'pharmacy_in_hospital_fulfillment_delegate_fish', label: 'فيش المفوض', imagesKey: 'pharmacy_in_hospital_fulfillment_delegate_fish_images' },
+                                { key: 'pharmacy_in_hospital_fulfillment_delegate_birth_certificate', label: 'شهادة ميلاد المفوض', imagesKey: 'pharmacy_in_hospital_fulfillment_delegate_birth_certificate_images' },
+                                { key: 'pharmacy_in_hospital_fulfillment_engineering_drawing', label: 'الرسم الهندسي', imagesKey: 'pharmacy_in_hospital_fulfillment_engineering_drawing_images' },
+                                { key: 'pharmacy_in_hospital_fulfillment_tasaheel_authorization', label: 'توكيل تساهيل', imagesKey: 'pharmacy_in_hospital_fulfillment_tasaheel_authorization_images' },
+                              ]).map(({ key, label, imagesKey }, idx, arr) => {
+                                return (
                                 <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
                                   <label className="flex items-center gap-2 cursor-pointer shrink-0">
                                     <input name={key} type="checkbox" checked={!!locationData[key]} onChange={handleLocationChange} className="rounded accent-cyan-500" />
@@ -3431,31 +3491,10 @@ const PharmacyLicenses = () => {
                                     <button type="button" onClick={() => moveFulfillmentItem('pharmacy_in_hospital', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
                                     <button type="button" onClick={() => moveFulfillmentItem('pharmacy_in_hospital', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
                                   </div>
-                                  <div className="flex-1 min-w-[200px]">
-                                    <input
-                                      type="file"
-                                      accept="image/*"
-                                      onChange={(e) => {
-                                        const file = e.target.files?.[0]
-                                        if (!file) return
-                                        const reader = new FileReader()
-                                        reader.onload = () => setLocationData((prev) => ({ ...prev, [imageKey]: reader.result }))
-                                        reader.readAsDataURL(file)
-                                        e.target.value = ''
-                                      }}
-                                      className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
-                                    />
-                                    {locationData[imageKey] && (
-                                      <div className="mt-2 flex items-center gap-2">
-                                        <a href={locationData[imageKey]} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
-                                          <img src={locationData[imageKey]} alt={label} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
-                                        </a>
-                                        <button type="button" onClick={() => setLocationData((prev) => ({ ...prev, [imageKey]: '' }))} className="text-rose-400 text-xs hover:underline">إزالة</button>
-                                      </div>
-                                    )}
-                                  </div>
+                                  <LocationFulfillmentFiles imagesKey={imagesKey} locationData={locationData} setLocationData={setLocationData} />
                                 </div>
-                              ))}
+                                )
+                              })}
                             </div>
                           </div>
                           <div className="border-t border-slate-600/50 pt-6 mt-6">
@@ -3504,7 +3543,6 @@ const PharmacyLicenses = () => {
                                 { key: 'hospital_fulfillment_central_administration_letter', label: 'خطاب من الادارة المركزية للمؤسسات العلاجية غير الحكومية', imagesKey: 'hospital_fulfillment_central_administration_letter_images' },
                                 { key: 'hospital_fulfillment_tasaheel_authorization', label: 'توكيل تساهيل', imagesKey: 'hospital_fulfillment_tasaheel_authorization_images' },
                               ]).map(({ key, label, imagesKey }, idx, arr) => {
-                                const images = Array.isArray(locationData[imagesKey]) ? locationData[imagesKey] : []
                                 return (
                                   <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
                                     <label className="flex items-center gap-2 cursor-pointer shrink-0">
@@ -3525,51 +3563,7 @@ const PharmacyLicenses = () => {
                                       <button type="button" onClick={() => moveFulfillmentItem('hospital', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
                                       <button type="button" onClick={() => moveFulfillmentItem('hospital', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
                                     </div>
-                                    <div className="flex-1 min-w-[200px]">
-                                      <input
-                                        type="file"
-                                        accept="image/*"
-                                        multiple
-                                        onChange={(e) => {
-                                          const files = Array.from(e.target.files || [])
-                                          if (!files.length) return
-                                          let completed = 0
-                                          const results = new Array(files.length)
-                                          files.forEach((file, i) => {
-                                            const reader = new FileReader()
-                                            reader.onload = () => {
-                                              results[i] = reader.result
-                                              completed++
-                                              if (completed === files.length) {
-                                                setLocationData((prev) => ({
-                                                  ...prev,
-                                                  [imagesKey]: [...(Array.isArray(prev[imagesKey]) ? prev[imagesKey] : []), ...results],
-                                                }))
-                                              }
-                                            }
-                                            reader.readAsDataURL(file)
-                                          })
-                                          e.target.value = ''
-                                        }}
-                                        className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
-                                      />
-                                      <p className="text-slate-500 text-xs mt-1">يمكنك رفع أكثر من صورة</p>
-                                      {images.length > 0 && (
-                                        <div className="mt-2 flex flex-wrap gap-2">
-                                          {images.map((src, idx) => (
-                                            <div key={idx} className="relative">
-                                              <a href={src} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
-                                                <img src={src} alt={`${label} ${idx + 1}`} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
-                                              </a>
-                                              <button type="button" onClick={() => setLocationData((prev) => ({
-                                                ...prev,
-                                                [imagesKey]: (prev[imagesKey] || []).filter((_, i) => i !== idx),
-                                              }))} className="absolute -top-1 -right-1 bg-rose-500 text-white rounded-full w-5 h-5 text-xs leading-none hover:bg-rose-600">×</button>
-                                            </div>
-                                          ))}
-                                        </div>
-                                      )}
-                                    </div>
+                                    <LocationFulfillmentFiles imagesKey={imagesKey} locationData={locationData} setLocationData={setLocationData} />
                                   </div>
                                 )
                               })}
@@ -3626,7 +3620,6 @@ const PharmacyLicenses = () => {
                                 { key: 'specialist_clinic_fulfillment_investment_authority', label: 'شركات تسجيل هيئة الاستثمار', imagesKey: 'specialist_clinic_fulfillment_investment_authority_images' },
                                 { key: 'specialist_clinic_fulfillment_tasaheel_authorization', label: 'توكيل تساهيل', imagesKey: 'specialist_clinic_fulfillment_tasaheel_authorization_images' },
                               ]).map(({ key, label, imagesKey }, idx, arr) => {
-                                const images = Array.isArray(locationData[imagesKey]) ? locationData[imagesKey] : []
                                 return (
                                   <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
                                     <label className="flex items-center gap-2 cursor-pointer shrink-0">
@@ -3647,51 +3640,7 @@ const PharmacyLicenses = () => {
                                       <button type="button" onClick={() => moveFulfillmentItem('specialist_clinic', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
                                       <button type="button" onClick={() => moveFulfillmentItem('specialist_clinic', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
                                     </div>
-                                    <div className="flex-1 min-w-[200px]">
-                                      <input
-                                        type="file"
-                                        accept="image/*"
-                                        multiple
-                                        onChange={(e) => {
-                                          const files = Array.from(e.target.files || [])
-                                          if (!files.length) return
-                                          let completed = 0
-                                          const results = new Array(files.length)
-                                          files.forEach((file, i) => {
-                                            const reader = new FileReader()
-                                            reader.onload = () => {
-                                              results[i] = reader.result
-                                              completed++
-                                              if (completed === files.length) {
-                                                setLocationData((prev) => ({
-                                                  ...prev,
-                                                  [imagesKey]: [...(Array.isArray(prev[imagesKey]) ? prev[imagesKey] : []), ...results],
-                                                }))
-                                              }
-                                            }
-                                            reader.readAsDataURL(file)
-                                          })
-                                          e.target.value = ''
-                                        }}
-                                        className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
-                                      />
-                                      <p className="text-slate-500 text-xs mt-1">يمكنك رفع أكثر من صورة</p>
-                                      {images.length > 0 && (
-                                        <div className="mt-2 flex flex-wrap gap-2">
-                                          {images.map((src, idx) => (
-                                            <div key={idx} className="relative">
-                                              <a href={src} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
-                                                <img src={src} alt={`${label} ${idx + 1}`} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
-                                              </a>
-                                              <button type="button" onClick={() => setLocationData((prev) => ({
-                                                ...prev,
-                                                [imagesKey]: (prev[imagesKey] || []).filter((_, i) => i !== idx),
-                                              }))} className="absolute -top-1 -right-1 bg-rose-500 text-white rounded-full w-5 h-5 text-xs leading-none hover:bg-rose-600">×</button>
-                                            </div>
-                                          ))}
-                                        </div>
-                                      )}
-                                    </div>
+                                    <LocationFulfillmentFiles imagesKey={imagesKey} locationData={locationData} setLocationData={setLocationData} />
                                   </div>
                                 )
                               })}
@@ -3747,7 +3696,6 @@ const PharmacyLicenses = () => {
                                 { key: 'clinic_fulfillment_district_reply', label: 'جواب الحي / الجهاز (إداري)', imagesKey: 'clinic_fulfillment_district_reply_images' },
                                 { key: 'clinic_fulfillment_tasaheel_authorization', label: 'توكيل تساهيل', imagesKey: 'clinic_fulfillment_tasaheel_authorization_images' },
                               ]).map(({ key, label, imagesKey }, idx, arr) => {
-                                const images = Array.isArray(locationData[imagesKey]) ? locationData[imagesKey] : []
                                 return (
                                   <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
                                     <label className="flex items-center gap-2 cursor-pointer shrink-0">
@@ -3768,51 +3716,7 @@ const PharmacyLicenses = () => {
                                       <button type="button" onClick={() => moveFulfillmentItem('private_clinic', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
                                       <button type="button" onClick={() => moveFulfillmentItem('private_clinic', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
                                     </div>
-                                    <div className="flex-1 min-w-[200px]">
-                                      <input
-                                        type="file"
-                                        accept="image/*"
-                                        multiple
-                                        onChange={(e) => {
-                                          const files = Array.from(e.target.files || [])
-                                          if (!files.length) return
-                                          let completed = 0
-                                          const results = new Array(files.length)
-                                          files.forEach((file, i) => {
-                                            const reader = new FileReader()
-                                            reader.onload = () => {
-                                              results[i] = reader.result
-                                              completed++
-                                              if (completed === files.length) {
-                                                setLocationData((prev) => ({
-                                                  ...prev,
-                                                  [imagesKey]: [...(Array.isArray(prev[imagesKey]) ? prev[imagesKey] : []), ...results],
-                                                }))
-                                              }
-                                            }
-                                            reader.readAsDataURL(file)
-                                          })
-                                          e.target.value = ''
-                                        }}
-                                        className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
-                                      />
-                                      <p className="text-slate-500 text-xs mt-1">يمكنك رفع أكثر من صورة</p>
-                                      {images.length > 0 && (
-                                        <div className="mt-2 flex flex-wrap gap-2">
-                                          {images.map((src, idx) => (
-                                            <div key={idx} className="relative">
-                                              <a href={src} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
-                                                <img src={src} alt={`${label} ${idx + 1}`} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
-                                              </a>
-                                              <button type="button" onClick={() => setLocationData((prev) => ({
-                                                ...prev,
-                                                [imagesKey]: (prev[imagesKey] || []).filter((_, i) => i !== idx),
-                                              }))} className="absolute -top-1 -right-1 bg-rose-500 text-white rounded-full w-5 h-5 text-xs leading-none hover:bg-rose-600">×</button>
-                                            </div>
-                                          ))}
-                                        </div>
-                                      )}
-                                    </div>
+                                    <LocationFulfillmentFiles imagesKey={imagesKey} locationData={locationData} setLocationData={setLocationData} />
                                   </div>
                                 )
                               })}
@@ -3869,7 +3773,6 @@ const PharmacyLicenses = () => {
                                 { key: 'specialist_clinic_fulfillment_investment_authority', label: 'شركات تسجيل هيئة الاستثمار', imagesKey: 'specialist_clinic_fulfillment_investment_authority_images' },
                                 { key: 'specialist_clinic_fulfillment_tasaheel_authorization', label: 'توكيل تساهيل', imagesKey: 'specialist_clinic_fulfillment_tasaheel_authorization_images' },
                               ]).map(({ key, label, imagesKey }, idx, arr) => {
-                                const images = Array.isArray(locationData[imagesKey]) ? locationData[imagesKey] : []
                                 return (
                                   <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
                                     <label className="flex items-center gap-2 cursor-pointer shrink-0">
@@ -3890,51 +3793,7 @@ const PharmacyLicenses = () => {
                                       <button type="button" onClick={() => moveFulfillmentItem('specialist_clinic', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
                                       <button type="button" onClick={() => moveFulfillmentItem('specialist_clinic', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
                                     </div>
-                                    <div className="flex-1 min-w-[200px]">
-                                      <input
-                                        type="file"
-                                        accept="image/*"
-                                        multiple
-                                        onChange={(e) => {
-                                          const files = Array.from(e.target.files || [])
-                                          if (!files.length) return
-                                          let completed = 0
-                                          const results = new Array(files.length)
-                                          files.forEach((file, i) => {
-                                            const reader = new FileReader()
-                                            reader.onload = () => {
-                                              results[i] = reader.result
-                                              completed++
-                                              if (completed === files.length) {
-                                                setLocationData((prev) => ({
-                                                  ...prev,
-                                                  [imagesKey]: [...(Array.isArray(prev[imagesKey]) ? prev[imagesKey] : []), ...results],
-                                                }))
-                                              }
-                                            }
-                                            reader.readAsDataURL(file)
-                                          })
-                                          e.target.value = ''
-                                        }}
-                                        className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
-                                      />
-                                      <p className="text-slate-500 text-xs mt-1">يمكنك رفع أكثر من صورة</p>
-                                      {images.length > 0 && (
-                                        <div className="mt-2 flex flex-wrap gap-2">
-                                          {images.map((src, idx) => (
-                                            <div key={idx} className="relative">
-                                              <a href={src} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
-                                                <img src={src} alt={`${label} ${idx + 1}`} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
-                                              </a>
-                                              <button type="button" onClick={() => setLocationData((prev) => ({
-                                                ...prev,
-                                                [imagesKey]: (prev[imagesKey] || []).filter((_, i) => i !== idx),
-                                              }))} className="absolute -top-1 -right-1 bg-rose-500 text-white rounded-full w-5 h-5 text-xs leading-none hover:bg-rose-600">×</button>
-                                            </div>
-                                          ))}
-                                        </div>
-                                      )}
-                                    </div>
+                                    <LocationFulfillmentFiles imagesKey={imagesKey} locationData={locationData} setLocationData={setLocationData} />
                                   </div>
                                 )
                               })}
@@ -3982,6 +3841,7 @@ const PharmacyLicenses = () => {
                                 { key: 'fulfillment_engineering_drawing', label: 'الرسم الهندسي المعتمد من نقابة المهندسين' },
                                 { key: 'fulfillment_tasaheel_authorization', label: 'توكيل تساهيل' },
                               ]).map(({ key, label }, idx, arr) => {
+                                const imagesKey = `${key}_images`
                                 const hasAlert = selectedLicense && getAlertsForRecord(selectedLicense).some((a) => a.key === key)
                                 return (
                                 <div key={key} className={`flex flex-wrap items-start gap-3 p-3 rounded-xl border ${hasAlert ? 'bg-rose-500/10 border-rose-500/50' : 'bg-slate-800/50 border-slate-600/30'}`}>
@@ -4010,30 +3870,11 @@ const PharmacyLicenses = () => {
                                     <button type="button" onClick={() => moveFulfillmentItem('general_or_storage_pharmacy', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
                                   </div>
                                   <div className="flex-1 min-w-[200px]">
-                                    <input
-                                      type="file"
-                                      accept="image/*"
-                                      onChange={(e) => {
-                                        const file = e.target.files?.[0]
-                                        if (!file) return
-                                        const reader = new FileReader()
-                                        reader.onload = () => setLocationData((prev) => ({ ...prev, [`${key}_image`]: reader.result }))
-                                        reader.readAsDataURL(file)
-                                      }}
-                                      className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
-                                    />
+                                    <LocationFulfillmentFiles imagesKey={imagesKey} locationData={locationData} setLocationData={setLocationData} />
                                     {hasAlert && (
                                       <span className="text-rose-400 text-xs font-medium flex items-center gap-1 mt-1">
                                         <span className="inline-block w-2 h-2 rounded-full bg-rose-500 animate-pulse" /> متأخر - يرجى التحديث
                                       </span>
-                                    )}
-                                    {locationData[`${key}_image`] && (
-                                      <div className="mt-2 flex items-center gap-2">
-                                        <a href={locationData[`${key}_image`]} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
-                                          <img src={locationData[`${key}_image`]} alt={label} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
-                                        </a>
-                                        <button type="button" onClick={() => setLocationData((prev) => ({ ...prev, [`${key}_image`]: '' }))} className="text-rose-400 text-xs hover:underline">إزالة</button>
-                                      </div>
                                     )}
                                   </div>
                                 </div>
@@ -4041,6 +3882,20 @@ const PharmacyLicenses = () => {
                               })}
                             </div>
                           </div>
+                          {formData.license_type === 'صيدلية عامة' && (
+                            <div className="border-t border-slate-600/50 pt-6 mt-6">
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div>
+                                  <label className="block text-sm font-medium text-slate-400 mb-1">تاريخ رفع الطلب</label>
+                                  <input name="request_submission_date" type="date" value={locationData.request_submission_date || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                                </div>
+                                <div>
+                                  <label className="block text-sm font-medium text-slate-400 mb-1">رقم الطلب</label>
+                                  <input name="application_request_number" value={locationData.application_request_number || ''} onChange={handleLocationChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                                </div>
+                              </div>
+                            </div>
+                          )}
                           <div className="border-t border-slate-600/50 pt-6 mt-6">
                             <h4 className="text-md font-medium text-cyan-200/90 mb-3">المعاينة</h4>
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -4111,23 +3966,11 @@ const PharmacyLicenses = () => {
                               <NeighborhoodSelect
                                 name="hospital_neighborhood"
                                 value={locationData.hospital_neighborhood}
+                                governorateName="hospital_governorate"
+                                governorateValue={locationData.hospital_governorate}
                                 onChange={handleLocationChange}
-                                label={`الحي السكني ل${getHospitalEntityLabel()}`}
+                                neighborhoodLabel={`الحي السكني ل${getHospitalEntityLabel()}`}
                               />
-                            </div>
-                            <div>
-                              <label className="block text-sm font-medium text-slate-400 mb-1">المحافظة</label>
-                              <select
-                                name="hospital_governorate"
-                                value={locationData.hospital_governorate || ''}
-                                onChange={handleLocationChange}
-                                className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
-                              >
-                                <option value="">-- اختر المحافظة --</option>
-                                {GOVERNORATES.map((g) => (
-                                  <option key={g} value={g}>{g}</option>
-                                ))}
-                              </select>
                             </div>
                             <div>
                               <label className="block text-sm font-medium text-slate-400 mb-1">رقم الترخيص</label>
@@ -4162,6 +4005,11 @@ const PharmacyLicenses = () => {
                     </>
                   )}
 
+                  <ReceiptNumberField
+                    className="md:col-span-2"
+                    value={receiptNumber}
+                    onChange={setReceiptNumber}
+                  />
                   <div>
                     <button
                       type="submit"
@@ -4519,6 +4367,10 @@ const PharmacyLicenses = () => {
                         <input name="client_email" type="email" value={transferData.client_email} onChange={handleTransferChange} placeholder="البريد الالكتروني (account)" className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                       </div>
                       <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">Password</label>
+                        <input name="client_password" type="text" autoComplete="off" value={transferData.client_password || ''} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
                         <label className="block text-sm font-medium text-slate-400 mb-1">صفة العميل</label>
                         <input name="client_role" value={transferData.client_role} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                       </div>
@@ -4649,12 +4501,6 @@ const PharmacyLicenses = () => {
                     <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2 mb-4">استيفاء</h3>
                     <div className="space-y-4">
                       {getOrderedFulfillmentItems('transfer_pharmacy', fulfillmentDocs.map((doc) => ({ key: doc, label: doc }))).map(({ key: doc, label }, idx, arr) => {
-                        const images = (() => {
-                          const val = transferData.fulfillment_images?.[doc]
-                          if (Array.isArray(val)) return val
-                          if (val) return [val]
-                          return []
-                        })()
                         return (
                           <div key={doc} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
                             <label className="flex items-center gap-2 cursor-pointer shrink-0">
@@ -4685,61 +4531,7 @@ const PharmacyLicenses = () => {
                               <button type="button" onClick={() => moveFulfillmentItem('transfer_pharmacy', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
                               <button type="button" onClick={() => moveFulfillmentItem('transfer_pharmacy', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
                             </div>
-                            <div className="flex-1 min-w-[200px]">
-                              <input
-                                type="file"
-                                accept="image/*"
-                                multiple
-                                onChange={(e) => {
-                                  const files = Array.from(e.target.files || [])
-                                  if (!files.length) return
-                                  let completed = 0
-                                  const results = new Array(files.length)
-                                  files.forEach((file, i) => {
-                                    const reader = new FileReader()
-                                    reader.onload = () => {
-                                      results[i] = reader.result
-                                      completed++
-                                      if (completed === files.length) {
-                                        setTransferData((p) => {
-                                          const existing = (() => {
-                                            const v = p.fulfillment_images?.[doc]
-                                            return Array.isArray(v) ? v : (v ? [v] : [])
-                                          })()
-                                          return {
-                                            ...p,
-                                            fulfillment_images: { ...p.fulfillment_images, [doc]: [...existing, ...results] },
-                                          }
-                                        })
-                                      }
-                                    }
-                                    reader.readAsDataURL(file)
-                                  })
-                                  e.target.value = ''
-                                }}
-                                className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
-                              />
-                              <p className="text-slate-500 text-xs mt-1">يمكنك رفع أكثر من صورة</p>
-                              {images.length > 0 && (
-                                <div className="mt-2 flex flex-wrap gap-2">
-                                  {images.map((src, idx) => (
-                                    <div key={idx} className="relative">
-                                      <a href={src} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
-                                        <img src={src} alt={`${label} ${idx + 1}`} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
-                                      </a>
-                                      <button type="button" onClick={() => setTransferData((p) => {
-                                        const v = p.fulfillment_images?.[doc]
-                                        const arr = Array.isArray(v) ? v : (v ? [v] : [])
-                                        return {
-                                          ...p,
-                                          fulfillment_images: { ...p.fulfillment_images, [doc]: arr.filter((_, i) => i !== idx) },
-                                        }
-                                      })} className="absolute -top-1 -right-1 bg-rose-500 text-white rounded-full w-5 h-5 text-xs leading-none hover:bg-rose-600">×</button>
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
+                            <TransferPharmacyFulfillmentFiles doc={doc} transferData={transferData} setTransferData={setTransferData} />
                           </div>
                         )
                       })}
@@ -4810,6 +4602,10 @@ const PharmacyLicenses = () => {
                         <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني (account)</label>
                         <input name="seller_email" type="email" value={transferData.seller_email} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                       </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">Password</label>
+                        <input name="seller_password" type="text" autoComplete="off" value={transferData.seller_password || ''} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
                   </div>
                   </CollapsibleSection>
 
@@ -4876,6 +4672,10 @@ const PharmacyLicenses = () => {
                         <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني (account)</label>
                         <input name="buyer_email" type="email" value={transferData.buyer_email} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                       </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">Password</label>
+                        <input name="buyer_password" type="text" autoComplete="off" value={transferData.buyer_password || ''} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
                       <div className="flex items-center gap-2">
                         <input name="buyer_tasaheel" type="checkbox" checked={transferData.buyer_tasaheel} onChange={handleTransferChange} className="rounded" />
                         <label className="text-sm text-slate-400">تساهيل</label>
@@ -4883,6 +4683,11 @@ const PharmacyLicenses = () => {
                   </div>
                   </CollapsibleSection>
 
+                  <ReceiptNumberField
+                    className="md:col-span-2"
+                    value={receiptNumber}
+                    onChange={setReceiptNumber}
+                  />
                   <div className="pt-6 border-t border-slate-600/50">
                     <button
                       type="submit"
@@ -4911,6 +4716,10 @@ const PharmacyLicenses = () => {
                       <div>
                         <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني (account)</label>
                         <input name="client_email" type="email" value={transferWarehouseData.client_email} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">Password</label>
+                        <input name="client_password" type="text" autoComplete="off" value={transferWarehouseData.client_password || ''} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                       </div>
                       <div>
                         <label className="block text-sm font-medium text-slate-400 mb-1">العنوان</label>
@@ -4979,7 +4788,7 @@ const PharmacyLicenses = () => {
                         <input name="floors_count" value={transferWarehouseData.floors_count} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                       </div>
                       <div>
-                        <NeighborhoodSelect name="neighborhood" value={transferWarehouseData.neighborhood} onChange={handleTransferWarehouseChange} label="الحي السكني" />
+                        <NeighborhoodSelect name="neighborhood" value={transferWarehouseData.neighborhood} governorateName="governorate" governorateValue={transferWarehouseData.governorate} onChange={handleTransferWarehouseChange} />
                       </div>
                       <div>
                         <label className="block text-sm font-medium text-slate-400 mb-1">حالة المحل</label>
@@ -5038,7 +4847,6 @@ const PharmacyLicenses = () => {
                         { key: 'warehouse_fulfillment_companies_board_authorization', label: 'للشركات تفويض رئيس مجلس الادارة بصدور الرخصة بأسم المفوض', imagesKey: 'warehouse_fulfillment_companies_board_authorization_images' },
                         { key: 'warehouse_fulfillment_tasaheel_authorization', label: 'توكيل تساهيل', imagesKey: 'warehouse_fulfillment_tasaheel_authorization_images' },
                       ]).map(({ key, label, imagesKey }, idx, arr) => {
-                        const images = Array.isArray(transferWarehouseData[imagesKey]) ? transferWarehouseData[imagesKey] : []
                         return (
                           <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
                             <label className="flex items-center gap-2 cursor-pointer shrink-0">
@@ -5059,50 +4867,7 @@ const PharmacyLicenses = () => {
                               <button type="button" onClick={() => moveFulfillmentItem('transfer_warehouse', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
                               <button type="button" onClick={() => moveFulfillmentItem('transfer_warehouse', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
                             </div>
-                            <div className="flex-1 min-w-[200px]">
-                              <input
-                                type="file"
-                                accept="image/*"
-                                multiple
-                                onChange={(e) => {
-                                  const files = Array.from(e.target.files || [])
-                                  if (!files.length) return
-                                  let completed = 0
-                                  const results = new Array(files.length)
-                                  files.forEach((file, i) => {
-                                    const reader = new FileReader()
-                                    reader.onload = () => {
-                                      results[i] = reader.result
-                                      completed++
-                                      if (completed === files.length) {
-                                        setTransferWarehouseData((prev) => ({
-                                          ...prev,
-                                          [imagesKey]: [...(Array.isArray(prev[imagesKey]) ? prev[imagesKey] : []), ...results],
-                                        }))
-                                      }
-                                    }
-                                    reader.readAsDataURL(file)
-                                  })
-                                  e.target.value = ''
-                                }}
-                                className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
-                              />
-                              {images.length > 0 && (
-                                <div className="mt-2 flex flex-wrap gap-2">
-                                  {images.map((src, idx) => (
-                                    <div key={idx} className="relative">
-                                      <a href={src} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
-                                        <img src={src} alt={`${label} ${idx + 1}`} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
-                                      </a>
-                                      <button type="button" onClick={() => setTransferWarehouseData((prev) => ({
-                                        ...prev,
-                                        [imagesKey]: (prev[imagesKey] || []).filter((_, i) => i !== idx),
-                                      }))} className="absolute -top-1 -right-1 bg-rose-500 text-white rounded-full w-5 h-5 text-xs leading-none hover:bg-rose-600">×</button>
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
+                            <FulfillmentFilesBinding imagesKey={imagesKey} data={transferWarehouseData} setData={setTransferWarehouseData} />
                           </div>
                         )
                       })}
@@ -5163,12 +4928,21 @@ const PharmacyLicenses = () => {
                         <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني (account)</label>
                         <input name="buyer_email" type="email" value={transferWarehouseData.buyer_email} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                       </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">Password</label>
+                        <input name="buyer_password" type="text" autoComplete="off" value={transferWarehouseData.buyer_password || ''} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
                       <div className="flex items-center gap-2">
                         <input name="buyer_tasaheel" type="checkbox" checked={!!transferWarehouseData.buyer_tasaheel} onChange={handleTransferWarehouseChange} className="rounded" />
                         <label className="text-sm text-slate-400">تساهيل</label>
                       </div>
                     </div>
                   </CollapsibleSection>
+                  <ReceiptNumberField
+                    className="md:col-span-2"
+                    value={receiptNumber}
+                    onChange={setReceiptNumber}
+                  />
                   <div className="pt-6 border-t border-slate-600/50">
                     <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
                       {loading ? 'جاري الحفظ...' : (selectedLicense?.license_type === 'نقل ملكية' ? 'حفظ التعديلات' : 'التسجيل')}
@@ -5286,6 +5060,10 @@ const PharmacyLicenses = () => {
                         <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني (account)</label>
                         <input name="owner_email" type="email" value={renewalWarehouseData.owner_email} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                       </div>
+                      <div>
+                        <label className="block text-sm font-medium text-slate-400 mb-1">Password</label>
+                        <input name="owner_password" type="text" autoComplete="off" value={renewalWarehouseData.owner_password || ''} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                      </div>
                     </div>
                   </CollapsibleSection>
                   <CollapsibleSection title="بيانات المحل (مخزن)" defaultOpen={false}>
@@ -5324,7 +5102,7 @@ const PharmacyLicenses = () => {
                         <input name="floors_count" value={renewalWarehouseData.floors_count} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                       </div>
                       <div>
-                        <NeighborhoodSelect name="neighborhood" value={renewalWarehouseData.neighborhood} onChange={handleRenewalWarehouseChange} label="الحي السكني" />
+                        <NeighborhoodSelect name="neighborhood" value={renewalWarehouseData.neighborhood} governorateName="governorate" governorateValue={renewalWarehouseData.governorate} onChange={handleRenewalWarehouseChange} />
                       </div>
                       <div>
                         <label className="block text-sm font-medium text-slate-400 mb-1">حالة المحل</label>
@@ -5376,7 +5154,6 @@ const PharmacyLicenses = () => {
                         { key: 'renewal_fulfillment_original_license', label: 'اصل الرخصة', imagesKey: 'renewal_fulfillment_original_license_images' },
                         { key: 'renewal_fulfillment_tasaheel_authorization', label: 'توكيل تساهيل', imagesKey: 'renewal_fulfillment_tasaheel_authorization_images' },
                       ]).map(({ key, label, imagesKey }, idx, arr) => {
-                        const images = Array.isArray(renewalWarehouseData[imagesKey]) ? renewalWarehouseData[imagesKey] : []
                         return (
                           <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
                             <label className="flex items-center gap-2 cursor-pointer shrink-0">
@@ -5397,55 +5174,17 @@ const PharmacyLicenses = () => {
                               <button type="button" onClick={() => moveFulfillmentItem('renewal_warehouse', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
                               <button type="button" onClick={() => moveFulfillmentItem('renewal_warehouse', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
                             </div>
-                            <div className="flex-1 min-w-[200px]">
-                              <input
-                                type="file"
-                                accept="image/*"
-                                multiple
-                                onChange={(e) => {
-                                  const files = Array.from(e.target.files || [])
-                                  if (!files.length) return
-                                  let completed = 0
-                                  const results = new Array(files.length)
-                                  files.forEach((file, i) => {
-                                    const reader = new FileReader()
-                                    reader.onload = () => {
-                                      results[i] = reader.result
-                                      completed++
-                                      if (completed === files.length) {
-                                        setRenewalWarehouseData((prev) => ({
-                                          ...prev,
-                                          [imagesKey]: [...(Array.isArray(prev[imagesKey]) ? prev[imagesKey] : []), ...results],
-                                        }))
-                                      }
-                                    }
-                                    reader.readAsDataURL(file)
-                                  })
-                                  e.target.value = ''
-                                }}
-                                className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
-                              />
-                              {images.length > 0 && (
-                                <div className="mt-2 flex flex-wrap gap-2">
-                                  {images.map((src, idx) => (
-                                    <div key={idx} className="relative">
-                                      <a href={src} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
-                                        <img src={src} alt={`${label} ${idx + 1}`} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
-                                      </a>
-                                      <button type="button" onClick={() => setRenewalWarehouseData((prev) => ({
-                                        ...prev,
-                                        [imagesKey]: (prev[imagesKey] || []).filter((_, i) => i !== idx),
-                                      }))} className="absolute -top-1 -right-1 bg-rose-500 text-white rounded-full w-5 h-5 text-xs leading-none hover:bg-rose-600">×</button>
-                                    </div>
-                                  ))}
-                                </div>
-                              )}
-                            </div>
+                            <FulfillmentFilesBinding imagesKey={imagesKey} data={renewalWarehouseData} setData={setRenewalWarehouseData} />
                           </div>
                         )
                       })}
                     </div>
                   </CollapsibleSection>
+                  <ReceiptNumberField
+                    className="md:col-span-2"
+                    value={receiptNumber}
+                    onChange={setReceiptNumber}
+                  />
                   <div className="pt-6 border-t border-slate-600/50">
                     <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
                       {loading ? 'جاري الحفظ...' : (selectedLicense?.license_type === 'تجديد مدة سريان مخزن' ? 'حفظ التعديلات' : 'التسجيل')}
@@ -5515,6 +5254,10 @@ const PharmacyLicenses = () => {
                         <div>
                           <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني (account)</label>
                           <input name="client_email" type="email" value={areasData.client_email} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">Password</label>
+                          <input name="client_password" type="text" autoComplete="off" value={areasData.client_password || ''} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                         </div>
                         <div>
                           <label className="block text-sm font-medium text-slate-400 mb-1">الرقم القومي</label>
@@ -5639,7 +5382,9 @@ const PharmacyLicenses = () => {
                               { key: 'engineering_drawing', label: 'الرسم الهندسي الجديد معتمد', imgKey: 'engineering_drawing_image' },
                               { key: 'old_engineering_drawing', label: 'صورة من الرسم الهندسي القديم', imgKey: 'old_engineering_drawing_image' },
                               { key: 'tawkeel_tasaheel', label: 'توكيل تساهيل', imgKey: 'tawkeel_tasaheel_image' },
-                            ]).map(({ key, label, imgKey }, idx, arr) => (
+                            ]).map(({ key, label, imgKey }, idx, arr) => {
+                              const imagesKey = `${key}_images`
+                              return (
                               <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
                                 <label className="flex items-center gap-2 cursor-pointer shrink-0">
                                   <input name={key} type="checkbox" checked={!!areasData[key]} onChange={handleAreasChange} className="rounded w-4 h-4 accent-cyan-500" />
@@ -5659,30 +5404,10 @@ const PharmacyLicenses = () => {
                                   <button type="button" onClick={() => moveFulfillmentItem('engineering_drawing', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
                                   <button type="button" onClick={() => moveFulfillmentItem('engineering_drawing', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
                                 </div>
-                                <div className="flex-1 min-w-[200px]">
-                                  <input
-                                    type="file"
-                                    accept="image/*"
-                                    onChange={(e) => {
-                                      const file = e.target.files?.[0]
-                                      if (!file) return
-                                      const reader = new FileReader()
-                                      reader.onload = () => setAreasData((prev) => ({ ...prev, [imgKey]: reader.result }))
-                                      reader.readAsDataURL(file)
-                                    }}
-                                    className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
-                                  />
-                                  {areasData[imgKey] && (
-                                    <div className="mt-2 flex items-center gap-2">
-                                      <a href={areasData[imgKey]} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
-                                        <img src={areasData[imgKey]} alt={label} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
-                                      </a>
-                                      <button type="button" onClick={() => setAreasData((prev) => ({ ...prev, [imgKey]: '' }))} className="text-rose-400 text-xs hover:underline">إزالة</button>
-                                    </div>
-                                  )}
-                                </div>
+                                <FulfillmentFilesBinding imagesKey={imagesKey} data={areasData} setData={setAreasData} legacyImageKey={imgKey} />
                               </div>
-                            ))}
+                              )
+                            })}
                           </div>
                         </div>
                         <div>
@@ -5728,6 +5453,11 @@ const PharmacyLicenses = () => {
                         </div>
                       </div>
 
+                      <ReceiptNumberField
+                        className="md:col-span-2"
+                        value={receiptNumber}
+                        onChange={setReceiptNumber}
+                      />
                       <div className="pt-6 border-t border-slate-600/50">
                         <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
                           {loading ? 'جاري الحفظ...' : (selectedLicense && isAreasLicenseType(selectedLicense.license_type) ? 'حفظ التعديلات' : 'التسجيل')}
@@ -5765,6 +5495,10 @@ const PharmacyLicenses = () => {
                         <div>
                           <label className="block text-sm font-medium text-slate-400 mb-1">البريد الالكتروني (account)</label>
                           <input name="client_email" type="email" value={areasData.client_email} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
+                        </div>
+                        <div>
+                          <label className="block text-sm font-medium text-slate-400 mb-1">Password</label>
+                          <input name="client_password" type="text" autoComplete="off" value={areasData.client_password || ''} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                         </div>
                         <div>
                           <label className="block text-sm font-medium text-slate-400 mb-1">الرقم القومي</label>
@@ -5900,7 +5634,9 @@ const PharmacyLicenses = () => {
                               { key: 'license_photo', label: 'صورة الرخصة', imgKey: 'license_photo_image' },
                               { key: 'engineering_drawing', label: 'الرسم الهندسي', imgKey: 'engineering_drawing_image' },
                               { key: 'tawkeel_tasaheel', label: 'توكيل تساهيل', imgKey: 'tawkeel_tasaheel_image' },
-                            ]).map(({ key, label, imgKey }, idx, arr) => (
+                            ]).map(({ key, label, imgKey }, idx, arr) => {
+                              const imagesKey = `${key}_images`
+                              return (
                               <div key={key} className="flex flex-wrap items-start gap-3 p-3 rounded-xl bg-slate-800/50 border border-slate-600/30">
                                 <label className="flex items-center gap-2 cursor-pointer shrink-0">
                                   <input name={key} type="checkbox" checked={!!areasData[key]} onChange={handleAreasChange} className="rounded w-4 h-4 accent-cyan-500" />
@@ -5920,30 +5656,10 @@ const PharmacyLicenses = () => {
                                   <button type="button" onClick={() => moveFulfillmentItem('engineering_drawing', arr, idx, idx - 1)} disabled={idx === 0} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↑</button>
                                   <button type="button" onClick={() => moveFulfillmentItem('engineering_drawing', arr, idx, idx + 1)} disabled={idx === arr.length - 1} className="px-2 py-1 rounded bg-slate-700/60 text-xs text-slate-200 disabled:opacity-30">↓</button>
                                 </div>
-                                <div className="flex-1 min-w-[200px]">
-                                  <input
-                                    type="file"
-                                    accept="image/*"
-                                    onChange={(e) => {
-                                      const file = e.target.files?.[0]
-                                      if (!file) return
-                                      const reader = new FileReader()
-                                      reader.onload = () => setAreasData((prev) => ({ ...prev, [imgKey]: reader.result }))
-                                      reader.readAsDataURL(file)
-                                    }}
-                                    className="w-full px-3 py-1.5 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm file:mr-2 file:rounded file:border-0 file:bg-cyan-600 file:px-2 file:py-1 file:text-white file:text-xs file:cursor-pointer"
-                                  />
-                                  {areasData[imgKey] && (
-                                    <div className="mt-2 flex items-center gap-2">
-                                      <a href={areasData[imgKey]} target="_blank" rel="noopener noreferrer" className="block cursor-pointer" title="اضغط لفتح الصورة">
-                                        <img src={areasData[imgKey]} alt={label} className="rounded-lg max-h-20 object-cover border border-slate-600/50 hover:opacity-90" />
-                                      </a>
-                                      <button type="button" onClick={() => setAreasData((prev) => ({ ...prev, [imgKey]: '' }))} className="text-rose-400 text-xs hover:underline">إزالة</button>
-                                    </div>
-                                  )}
-                                </div>
+                                <FulfillmentFilesBinding imagesKey={imagesKey} data={areasData} setData={setAreasData} legacyImageKey={imgKey} />
                               </div>
-                            ))}
+                              )
+                            })}
                           </div>
                         </div>
                         <div className="flex items-center gap-2">
@@ -5977,6 +5693,11 @@ const PharmacyLicenses = () => {
                         </div>
                       </div>
 
+                      <ReceiptNumberField
+                        className="md:col-span-2"
+                        value={receiptNumber}
+                        onChange={setReceiptNumber}
+                      />
                       <div className="pt-6 border-t border-slate-600/50">
                         <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
                           {loading ? 'جاري الحفظ...' : (selectedLicense && isAreasLicenseType(selectedLicense.license_type) ? 'حفظ التعديلات' : 'التسجيل')}

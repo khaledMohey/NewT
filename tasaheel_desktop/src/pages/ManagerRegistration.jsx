@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import LogoImg from '../components/LogoImg'
 import { getAlertsDue } from '../api/dataApi'
 import { triggerPrint } from '../utils/print'
+import MonthlyTargetProgress from '../components/MonthlyTargetProgress'
 
 const cardStyle = {
   background: 'linear-gradient(135deg, rgba(30, 41, 59, 0.75) 0%, rgba(15, 23, 42, 0.9) 100%)',
@@ -151,6 +152,7 @@ export default function ManagerRegistration() {
       </header>
 
       <main className="relative z-10 max-w-6xl mx-auto px-6 py-14">
+        <MonthlyTargetProgress sectionKey="manager_registration" />
         <div className="print-hide mb-4 flex justify-end">
           <button
             type="button"

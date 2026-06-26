@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo, memo } from 'react'
+import { useState, useEffect, useRef, useMemo, memo, Fragment } from 'react'
 import * as dataApi from '../api/dataApi'
 import { useAuth } from '../contexts/AuthContext'
 import ConfirmDialog from '../components/ConfirmDialog'
@@ -8,6 +8,11 @@ import BranchFilter from '../components/BranchFilter'
 import AutoCompleteInput from '../components/AutoCompleteInput'
 import { GOVERNORATES } from '../config/governorates'
 import { triggerPrint } from '../utils/print'
+import { printHtmlDocument } from '../utils/openHtmlDocument'
+import { buildCustomerStatementPrintHtml, formatStatementMoney, exportCustomerStatementExcel, exportCustomerStatementPdf, LEDGER_COL_CHARGE, LEDGER_COL_PAYMENT } from '../utils/customerAccountStatement'
+import MonthlyTargetProgress from '../components/MonthlyTargetProgress'
+import ReceiptNumberField from '../components/ReceiptNumberField'
+import { validateReceiptNumber, withReceiptInClientData } from '../utils/receiptNumber'
 
 const CustomerRow = memo(({ c, isSelected, onSelect, onDetails, onPrint, onDelete }) => (
   <div
@@ -19,7 +24,7 @@ const CustomerRow = memo(({ c, isSelected, onSelect, onDetails, onPrint, onDelet
     <p className="font-medium text-white">{c.client_name || 'بدون اسم'}</p>
     <p className="text-sm text-slate-400">{c.phone || c.national_id || '-'}</p>
     <div className="flex gap-2 mt-2 flex-wrap">
-      <button onClick={(e) => { e.stopPropagation(); onDetails(c) }} className="px-2 py-1 rounded-lg bg-cyan-600/50 hover:bg-cyan-600/70 text-cyan-200 text-xs font-medium">تفاصيل</button>
+      <button onClick={(e) => { e.stopPropagation(); onDetails(c) }} className="px-2 py-1 rounded-lg bg-cyan-600/50 hover:bg-cyan-600/70 text-cyan-200 text-xs font-medium">كشف حساب</button>
       <button onClick={(e) => { e.stopPropagation(); onPrint(c) }} className="px-2 py-1 rounded-lg bg-slate-500/50 hover:bg-slate-500/70 text-slate-200 text-xs font-medium">اطبع</button>
       <button onClick={(e) => { e.stopPropagation(); onDelete(c) }} className="px-2 py-1 rounded-lg bg-red-600/50 hover:bg-red-600/70 text-red-200 text-xs font-medium">حذف</button>
     </div>
@@ -64,6 +69,7 @@ const initialFormData = {
   pharmacy_name: '',
   pharmacy_address: '',
   pharmacy_location_link: '',
+  receipt_number: '',
 }
 
 const OFFICE_SERVICES = [
@@ -139,6 +145,24 @@ const getCustomerFinanceMatch = (row, customer) => {
   return false
 }
 
+const parseOfficeServiceTitle = (title) => {
+  const t = String(title || '').trim()
+  const m = t.match(/^(.+?)\s*\(([^)]+)\)\s*$/)
+  if (m) return { serviceName: m[1].trim(), serviceCode: m[2].trim() }
+  return { serviceName: t, serviceCode: '' }
+}
+
+const normalizeOfficeServiceCount = (value) => {
+  const n = Math.round(Number(value))
+  if (Number.isNaN(n) || n < 1) return 1
+  return n
+}
+
+const buildOfficeServiceCountNote = (count) => {
+  const c = normalizeOfficeServiceCount(count)
+  return c > 1 ? ` | (${c})` : ''
+}
+
 const CustomersList = ({ officeServicesMode = false }) => {
   const { logout, user } = useAuth()
   const [customers, setCustomers] = useState([])
@@ -153,7 +177,7 @@ const CustomersList = ({ officeServicesMode = false }) => {
   const [success, setSuccess] = useState('')
   const [showDetailsModal, setShowDetailsModal] = useState(false)
   const [detailsCustomer, setDetailsCustomer] = useState(null)
-  const [paymentHistory, setPaymentHistory] = useState([])
+  const [accountStatement, setAccountStatement] = useState(null)
   const [showAccountsModal, setShowAccountsModal] = useState(false)
   const [accountsList, setAccountsList] = useState([])
   const [accountsTotal, setAccountsTotal] = useState(0)
@@ -174,6 +198,7 @@ const CustomersList = ({ officeServicesMode = false }) => {
   const [serviceCost, setServiceCost] = useState('')
   const [serviceOfficeExpenses, setServiceOfficeExpenses] = useState('')
   const [servicePaidAmount, setServicePaidAmount] = useState('')
+  const [serviceCount, setServiceCount] = useState('1')
   const [paymentMethod, setPaymentMethod] = useState('كاش')
   const [serviceDate, setServiceDate] = useState(todayIsoDate)
   const [officeDailyWithholding, setOfficeDailyWithholding] = useState('')
@@ -216,11 +241,13 @@ const CustomersList = ({ officeServicesMode = false }) => {
   const [officeOrderDetails, setOfficeOrderDetails] = useState(null)
   const [officeOrderTx, setOfficeOrderTx] = useState({ payments: [], expenses: [], totals: { total_payments: 0, total_expenses: 0, client_money_remaining_with_us: 0 } })
   const [officeTreasuryRejections, setOfficeTreasuryRejections] = useState([])
-  const [detailsFinance, setDetailsFinance] = useState({
-    loading: false,
-    rows: [],
-    totals: { total_price: 0, total_paid: 0, total_remaining: 0, count: 0 },
-  })
+  const [editingOfficeOrderId, setEditingOfficeOrderId] = useState(null)
+  const [editingOfficeOrderLabel, setEditingOfficeOrderLabel] = useState('')
+  const officeFormRef = useRef(null)
+  const [statementLoading, setStatementLoading] = useState(false)
+  const [statementFrom, setStatementFrom] = useState('')
+  const [statementTo, setStatementTo] = useState('')
+  const [expandedServiceKey, setExpandedServiceKey] = useState(null)
   const officeFinanceNetAmount = useMemo(() => {
     const g = parseFloat(String(serviceCost || '0').replace(/,/g, '')) || 0
     const x = Math.max(0, parseFloat(String(serviceOfficeExpenses || '0').replace(/,/g, '')) || 0)
@@ -383,6 +410,140 @@ const CustomersList = ({ officeServicesMode = false }) => {
     }
   }
 
+  const clearOfficeOrderEdit = () => {
+    setEditingOfficeOrderId(null)
+    setEditingOfficeOrderLabel('')
+    setSelectedService('')
+    setSelectedServiceCode('')
+    setServiceCost('')
+    setServiceOfficeExpenses('')
+    setServicePaidAmount('')
+    setServiceCount('1')
+    setServiceDate(todayIsoDate())
+    setOfficeDailyWithholding('')
+    setOfficeWithholdingReason('')
+    setSelectedCustomer(null)
+    setIsNewCustomer(false)
+    setFormData(initialFormData)
+    setPaymentMethod('كاش')
+  }
+
+  const findCustomerForOfficeOrder = async (details) => {
+    const phone = String(details?.customer_phone || '').trim()
+    const name = String(details?.customer_name || '').trim()
+    const nationalId = String(details?.customer_national_id || '').trim()
+    const tryMatch = (items) => {
+      const list = Array.isArray(items) ? items : []
+      return list.find((c) => {
+        const cp = String(c?.phone || '').replace(/\D/g, '')
+        const rp = phone.replace(/\D/g, '')
+        if (rp.length >= 5 && cp.includes(rp)) return true
+        const cn = String(c?.client_name || '').trim().toLowerCase()
+        const rn = name.toLowerCase()
+        if (rn.length >= 2 && cn === rn) return true
+        const cnid = String(c?.national_id || '').trim()
+        if (nationalId.length >= 3 && cnid === nationalId) return true
+        return false
+      }) || null
+    }
+    if (phone.length >= 5) {
+      try {
+        const res = await dataApi.getCustomers(phone, true, branchFilter, { limit: 20, offset: 0, paginated: true })
+        const matched = tryMatch(res?.items || res)
+        if (matched) return matched
+      } catch (_) {}
+    }
+    if (name.length >= 2) {
+      try {
+        const res = await dataApi.getCustomers(name, true, branchFilter, { limit: 20, offset: 0, paginated: true })
+        const matched = tryMatch(res?.items || res)
+        if (matched) return matched
+      } catch (_) {}
+    }
+    return null
+  }
+
+  const openOfficeOrderInForm = async (req) => {
+    setError('')
+    setSuccess('')
+    setLoading(true)
+    try {
+      const details = await dataApi.getFinanceRequestDetails(req.module_key, req.request_id)
+      if (!details) throw new Error('تعذر تحميل تفاصيل الطلب')
+      const extra = parseOfficeExtraPayload(details)
+      const cd = extra.client_data && typeof extra.client_data === 'object' ? extra.client_data : {}
+      const { serviceName, serviceCode } = parseOfficeServiceTitle(details.title || req.title)
+      setEditingOfficeOrderId(details.request_id || req.request_id)
+      setEditingOfficeOrderLabel(details.title || req.title || details.request_id)
+      setSelectedService(serviceName)
+      setSelectedServiceCode(serviceCode)
+      setServiceCost(String(extra.service_gross ?? details.price ?? ''))
+      setServiceOfficeExpenses(String(extra.service_expenses ?? '0'))
+      const paidDisplay = extra.submitted_paid_amount ?? details.paid_amount ?? 0
+      setServicePaidAmount(String(paidDisplay))
+      setServiceCount(String(extra.service_count ?? 1))
+      setServiceDate(getOfficeServiceDate(details) || todayIsoDate())
+      const wh = extra.pending_daily_withholding ?? extra.daily_withholding ?? ''
+      setOfficeDailyWithholding(wh !== '' && wh != null ? String(wh) : '')
+      setOfficeWithholdingReason(String(extra.pending_daily_withholding_reason ?? extra.daily_withholding_reason ?? ''))
+      setFormData({
+        ...initialFormData,
+        client_name: details.customer_name || cd.client_name || '',
+        national_id: details.customer_national_id || cd.national_id || '',
+        phone: details.customer_phone || cd.client_phone || cd.phone || '',
+        address: details.customer_address || cd.client_address || cd.address || '',
+        notes: cd.notes || '',
+        pharmacy_name: cd.pharmacy_name || '',
+        pharmacy_address: cd.pharmacy_address || '',
+        pharmacy_location_link: cd.pharmacy_location_link || '',
+        receipt_number: cd.receipt_number || '',
+      })
+      const matched = await findCustomerForOfficeOrder(details)
+      setSelectedCustomer(matched)
+      setIsNewCustomer(false)
+      setShowOfficeOrdersModal(false)
+      setSelectedOfficeOrder(null)
+      setOfficeOrderDetails(null)
+      setSuccess(`تم تحميل الطلب للتعديل — ${details.title || req.request_id}`)
+      setTimeout(() => {
+        officeFormRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      }, 120)
+    } catch (err) {
+      setError(err?.message || 'فشل تحميل الطلب')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const handleDeleteOfficeOrder = (req) => {
+    const rid = String(req?.request_id || '').trim()
+    if (!rid) return
+    const label = req?.title || editingOfficeOrderLabel || rid
+    showConfirm(`حذف الطلب «${label}» نهائياً؟\nسيتم حذفه من الماليات ومتابعة الطلبات.`, async () => {
+      setLoading(true)
+      setError('')
+      try {
+        const res = await dataApi.deleteFinanceRequest('office_service', rid)
+        if (!res?.success) {
+          setError(res?.error || 'فشل حذف الطلب')
+          return
+        }
+        if (editingOfficeOrderId === rid) clearOfficeOrderEdit()
+        setSelectedOfficeOrder(null)
+        setOfficeOrderDetails(null)
+        if (showOfficeOrdersModal) await loadOfficeOrders()
+        window.dispatchEvent(new CustomEvent('tasahel:finance-request-deleted', {
+          detail: { module_key: 'office_service', request_id: rid },
+        }))
+        setSuccess('تم حذف الطلب')
+      } catch (err) {
+        setError(err?.message || 'فشل حذف الطلب')
+      } finally {
+        setLoading(false)
+      }
+    })
+  }
+
   useEffect(() => {
     setCustomers([])
     setHasSearched(false)
@@ -413,6 +574,15 @@ const CustomersList = ({ officeServicesMode = false }) => {
     })()
     return () => { cancelled = true }
   }, [officeServicesMode, branchFilter])
+
+  useEffect(() => {
+    const onFinanceRequestDeleted = (ev) => {
+      const mk = ev?.detail?.module_key || ''
+      if (mk === 'office_service' && showOfficeOrdersModal) loadOfficeOrders()
+    }
+    window.addEventListener('tasahel:finance-request-deleted', onFinanceRequestDeleted)
+    return () => window.removeEventListener('tasahel:finance-request-deleted', onFinanceRequestDeleted)
+  }, [showOfficeOrdersModal, branchFilter, officeOrdersSearch])
 
   const searchDebounceRef = useRef(null)
   useEffect(() => {
@@ -445,6 +615,7 @@ const CustomersList = ({ officeServicesMode = false }) => {
   }, [officeServicesMode, selectedService, officeServicesOptions])
 
   useEffect(() => {
+    if (editingOfficeOrderId) return
     if (selectedCustomer) {
       setFormData({
         client_name: selectedCustomer.client_name || '',
@@ -474,7 +645,7 @@ const CustomersList = ({ officeServicesMode = false }) => {
     } else {
       setFormData(initialFormData)
     }
-  }, [selectedCustomer])
+  }, [selectedCustomer, editingOfficeOrderId])
 
   const handleSearch = () => {
     setPage(0)
@@ -498,7 +669,7 @@ const CustomersList = ({ officeServicesMode = false }) => {
     setError('')
     setSuccess('')
     if (!validateRequired()) return
-    if (officeServicesMode && !isNewCustomer && !selectedCustomer?.id) {
+    if (officeServicesMode && !editingOfficeOrderId && !isNewCustomer && !selectedCustomer?.id) {
       setError('اختر العميل من القائمة المنسدلة بجانب الاسم (أو فعّل «عميل جديد» لإدخال اسم جديد يدويًا)')
       return
     }
@@ -536,6 +707,13 @@ const CustomersList = ({ officeServicesMode = false }) => {
       setError('يرجى إدخال مبلغ مدفوع صحيح')
       return
     }
+    const units = normalizeOfficeServiceCount(serviceCount)
+    if (units < 1) {
+      setError('عدد الخدمات يجب أن يكون 1 أو أكثر')
+      return
+    }
+    const receiptErr = validateReceiptNumber(formData.receipt_number)
+    if (receiptErr) { setError(receiptErr); return }
     const netFinanceAmount = Math.max(0, Math.round((cost - officeExp) * 100) / 100)
     if (selectedService === OFFICE_SERVICE_DAILY_WITHHOLDING) {
       const wh = parseFloat(String(officeDailyWithholding || '0').replace(/,/g, ''))
@@ -580,14 +758,14 @@ const CustomersList = ({ officeServicesMode = false }) => {
           return
         }
       }
-      const orderId = generateUUID()
-      const clientData = {
+      const orderId = editingOfficeOrderId || generateUUID()
+      const clientData = withReceiptInClientData({
         client_name: (formData.client_name || '').trim(),
         client_phone: (formData.phone || '').trim(),
         national_id: (formData.national_id || '').trim(),
         client_address: (formData.address || '').trim(),
         notes: (formData.notes || '').trim(),
-      }
+      }, formData.receipt_number)
       if (SERVICES_NEEDING_PHARMACY_FIELDS.includes(selectedService)) {
         clientData.pharmacy_name = (formData.pharmacy_name || '').trim()
         clientData.pharmacy_address = (formData.pharmacy_address || '').trim()
@@ -597,8 +775,7 @@ const CustomersList = ({ officeServicesMode = false }) => {
         service_gross: cost,
         service_expenses: officeExp,
         service_date: serviceDateValue,
-        // نحفظ المدفوع داخل فهرس المالية كقيمة مقدّمة للطلب.
-        // الخزنة تعتمد على submitted_paid_amount + مسار الاعتماد.
+        service_count: units,
         paid_amount: 0,
         client_data: clientData,
         submitted_paid_amount: paid || 0,
@@ -608,10 +785,33 @@ const CustomersList = ({ officeServicesMode = false }) => {
         payload.daily_withholding_reason = officeWithholdingReason
         payload.daily_withholding_pending = true
       }
+      const orderTitle = selectedServiceCode ? `${selectedService} (${selectedServiceCode})` : selectedService
+      if (editingOfficeOrderId) {
+        const editRes = await dataApi.syncFinanceOfficeServiceAwaitingTreasury({
+          requestId: orderId,
+          title: orderTitle,
+          syncPayload: payload,
+          paymentMethod,
+          serviceDate: serviceDateValue,
+          selectedService,
+          selectedServiceCode,
+          clientName: (formData.client_name || '').trim(),
+        })
+        if (!editRes?.syncRes?.success) {
+          throw new Error(editRes?.syncRes?.error || 'فشل تحديث الطلب في الماليات')
+        }
+        if (editRes?.pendRes && editRes.pendRes.success === false) {
+          throw new Error(editRes.pendRes.error || 'فشل إرسال فرق المدفوع للماليات')
+        }
+        setSuccess(editRes?.treasuryDelta > 0.001
+          ? 'تم حفظ التعديلات — تم تحديث الماليات وإرسال فرق المدفوع للموافقة في الخزنة'
+          : 'تم حفظ التعديلات — تم تحديث الطلب في الماليات')
+        clearOfficeOrderEdit()
+      } else {
       const syncRes = await dataApi.syncFinanceRequestRecord({
         moduleKey: 'office_service',
         requestId: orderId,
-        title: selectedServiceCode ? `${selectedService} (${selectedServiceCode})` : selectedService,
+        title: orderTitle,
         payload,
       })
       if (!syncRes?.success) {
@@ -622,22 +822,25 @@ const CustomersList = ({ officeServicesMode = false }) => {
           ? Math.max(0, parseFloat(String(officeDailyWithholding || '0').replace(/,/g, '')) || 0)
           : 0
       const treasuryDeposit = Math.max(0, Math.round((paid - withholdingAmt) * 100) / 100)
-      if (treasuryDeposit > 0) {
-        const pm = paymentMethod === 'انستاباى' ? 'bank' : 'cash'
-        const baseNote = `${(formData.client_name || '').trim()} - ${selectedService}`
-        const dateNote = serviceDateValue ? ` | تاريخ الخدمة: ${serviceDateValue}` : ''
-        const whNote = withholdingAmt > 0 ? ` | صافٍ خزنة بعد خصم مستقطعات يومية (${withholdingAmt.toFixed(2)})` : ''
-        await dataApi.createPendingTreasuryRequest({
-          type: 'deposit',
-          amount: treasuryDeposit,
-          payment_method: pm,
-          from_page: 'خدمات مكتبية',
-          linked_module_key: 'office_service',
-          linked_request_id: orderId,
-          category: selectedServiceCode ? `${selectedService} (${selectedServiceCode})` : selectedService,
-          notes: baseNote + dateNote + whNote,
-          transaction_date: serviceDateValue,
-        })
+      const financeLinkNote = ` | office_service/${orderId}`
+      const baseNote = `${(formData.client_name || '').trim()} - ${selectedService}`
+      const dateNote = serviceDateValue ? ` | تاريخ الخدمة: ${serviceDateValue}` : ''
+      const whNote = withholdingAmt > 0 ? ` | صافٍ خزنة بعد خصم مستقطعات يومية (${withholdingAmt.toFixed(2)})` : ''
+      const countNote = buildOfficeServiceCountNote(units)
+      const notes = baseNote + dateNote + whNote + countNote + financeLinkNote
+      const pendRes = await dataApi.createPendingTreasuryRequest({
+        type: 'deposit',
+        amount: treasuryDeposit,
+        payment_method: paymentMethod === 'انستاباى' ? 'bank' : 'cash',
+        from_page: 'خدمات مكتبية',
+        linked_module_key: 'office_service',
+        linked_request_id: orderId,
+        category: selectedServiceCode ? `${selectedService} (${selectedServiceCode})` : selectedService,
+        notes,
+        transaction_date: serviceDateValue,
+      })
+      if (!pendRes?.success) {
+        throw new Error(pendRes?.error || 'فشل إرسال الطلب للماليات للموافقة')
       }
       setSuccess(isNewCustomer
         ? 'تم التسجيل بنجاح — تم حفظ بيانات العميل في قوائم العملاء والطلب مسجل في معاينة كل الطلبات المالية (خدمات مكتبية)'
@@ -645,10 +848,12 @@ const CustomersList = ({ officeServicesMode = false }) => {
       setServiceCost('')
       setServiceOfficeExpenses('')
       setServicePaidAmount('')
+      setServiceCount('1')
       setServiceDate(todayIsoDate())
       setOfficeDailyWithholding('')
       setOfficeWithholdingReason('')
       setIsNewCustomer(false)
+      }
     } catch (err) {
       setError(err?.response?.data?.error || err?.message || 'فشل في حفظ الطلب')
     } finally {
@@ -954,54 +1159,57 @@ const CustomersList = ({ officeServicesMode = false }) => {
     }))
   }
 
+  const loadAccountStatement = async (customer, { from = statementFrom, to = statementTo } = {}) => {
+    setStatementLoading(true)
+    setAccountStatement(null)
+    try {
+      const data = await dataApi.getCustomerAccountStatement(customer.id, { from, to, branch: branchFilter })
+      setAccountStatement(data)
+    } catch {
+      setAccountStatement({ error: 'تعذر تحميل كشف الحساب', services: [], ledger: [], totals: {} })
+    } finally {
+      setStatementLoading(false)
+    }
+  }
+
   const openDetailsModal = async (customer) => {
     setDetailsCustomer(customer)
-    setDetailsFinance({ loading: true, rows: [], totals: { total_price: 0, total_paid: 0, total_remaining: 0, count: 0 } })
-    const [payments, financeRows] = await Promise.all([
-      dataApi.getCustomerPayments(customer.id).catch(() => []),
-      dataApi.getFinanceRequests('', '', '', branchFilter).catch(() => []),
-    ])
-    setPaymentHistory(payments?.length ? payments : (customer.payments || []))
-    const matched = (financeRows || [])
-      .filter((r) => getCustomerFinanceMatch(r, customer))
-      .map((r) => ({ ...r, _amounts: getFinanceRowDisplayAmounts(r) }))
-      .sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')))
-    const totals = matched.reduce((acc, r) => {
-      acc.total_price += r._amounts.price
-      acc.total_paid += r._amounts.paid
-      acc.total_remaining += r._amounts.remaining
-      acc.count += 1
-      return acc
-    }, { total_price: 0, total_paid: 0, total_remaining: 0, count: 0 })
-    setDetailsFinance({ loading: false, rows: matched, totals })
+    setExpandedServiceKey(null)
     setShowDetailsModal(true)
+    await loadAccountStatement(customer)
   }
 
   const printCustomerDetails = async (customer) => {
-    let payList = await dataApi.getCustomerPayments(customer.id) || []
-    if (!payList?.length) payList = customer.payments || []
-    const c = customer
-    const payRows = payList.map((p) => `<tr><td>${parseFloat(p.amount).toFixed(2)}</td><td>${(p.details || '-').replace(/</g, '&lt;')}</td><td>${new Date(p.payment_date || p.paymentDate).toLocaleString('ar-SA')}</td></tr>`).join('')
-    const html = `<!DOCTYPE html><html dir="rtl"><head><meta charset="utf-8"><title>تفاصيل العميل - ${(c.client_name || '').replace(/</g, '&lt;')}</title>
-<style>body{font-family:Arial;padding:24px;direction:rtl}h2{margin-bottom:16px}table{width:100%;border-collapse:collapse;margin:12px 0}.row{margin:8px 0}.l{color:#666;width:140px;display:inline-block}.t{font-weight:bold;margin-bottom:12px}table td,table th{border:1px solid #ccc;padding:8px}th{background:#f0f0f0}</style></head><body>
-<h2>تفاصيل العميل: ${(c.client_name || '-').replace(/</g, '&lt;')}</h2>
-<div class="row"><span class="l">اسم العميل:</span>${(c.client_name || '-').replace(/</g, '&lt;')}</div>
-<div class="row"><span class="l">رقم قومي:</span>${(c.national_id || '-').replace(/</g, '&lt;')}</div>
-<div class="row"><span class="l">تليفون:</span>${(c.phone || '-').replace(/</g, '&lt;')}</div>
-<div class="row"><span class="l">بريد:</span>${(c.email || '-').replace(/</g, '&lt;')}</div>
-<div class="row"><span class="l">وظيفة:</span>${(c.job || '-').replace(/</g, '&lt;')}</div>
-<div class="row"><span class="l">عنوان:</span>${(c.address || '-').replace(/</g, '&lt;')}</div>
-<div class="row"><span class="l">إجمالي المبلغ:</span>${parseFloat(c.total_amount || 0).toFixed(2)} جنيه</div>
-<div class="row"><span class="l">المدفوع:</span>${parseFloat(c.paid_amount || 0).toFixed(2)} جنيه</div>
-<div class="row"><span class="l">المتبقى:</span>${getRemainingAmount(c).toFixed(2)} جنيه</div>
-<h3 class="t">سجل المدفوعات</h3>
-<table><tr><th>المبلغ</th><th>التفاصيل</th><th>التاريخ</th></tr>${payRows || '<tr><td colspan="3">لا توجد مدفوعات</td></tr>'}</table>
-</body></html>`
-    const w = window.open('', '_blank')
-    w.document.write(html)
-    w.document.close()
-    w.print()
-    w.close()
+    setDetailsCustomer(customer)
+    const data = await dataApi.getCustomerAccountStatement(customer.id, { branch: branchFilter })
+    const html = buildCustomerStatementPrintHtml(data)
+    printHtmlDocument(html, { title: 'كشف حساب عميل', autoPrint: true })
+  }
+
+  const printAccountStatement = () => {
+    if (!accountStatement) return
+    const html = buildCustomerStatementPrintHtml(accountStatement)
+    printHtmlDocument(html, { title: 'كشف حساب عميل', autoPrint: true })
+  }
+
+  const handleExportStatementExcel = () => {
+    if (!accountStatement || accountStatement.error) {
+      setError('لا يوجد كشف حساب للتصدير')
+      return
+    }
+    const result = exportCustomerStatementExcel(accountStatement)
+    if (!result.success) setError(result.error || 'فشل تصدير Excel')
+    else setSuccess(`تم تصدير ${result.filename}`)
+  }
+
+  const handleExportStatementPdf = () => {
+    if (!accountStatement || accountStatement.error) {
+      setError('لا يوجد كشف حساب للتصدير')
+      return
+    }
+    if (!exportCustomerStatementPdf(accountStatement)) {
+      setError('تعذر فتح معاينة PDF')
+    }
   }
 
   const openAccountsModal = async () => {
@@ -1079,6 +1287,7 @@ const CustomersList = ({ officeServicesMode = false }) => {
       </div>
 
       <div className="max-w-7xl mx-auto p-6">
+        {officeServicesMode && <MonthlyTargetProgress sectionKey="office_services" />}
         {selectedCustomer?.id ? (
           <div className="print-hide mb-4 flex justify-end">
             <button
@@ -1300,8 +1509,29 @@ const CustomersList = ({ officeServicesMode = false }) => {
           </div>
 
           {/* Right Panel - Form */}
-          <div className="lg:col-span-2">
+          <div className="lg:col-span-2" ref={officeFormRef}>
             <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-6">
+              {officeServicesMode && editingOfficeOrderId && (
+                <div className="mb-4 p-3 rounded-xl bg-amber-500/20 border border-amber-500/30 text-amber-100 text-sm flex flex-wrap items-center justify-between gap-2">
+                  <span>تعديل طلب: <span className="font-bold">{editingOfficeOrderLabel || editingOfficeOrderId}</span></span>
+                  <div className="flex gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteOfficeOrder({ request_id: editingOfficeOrderId, title: editingOfficeOrderLabel })}
+                      className="px-3 py-1.5 rounded-lg bg-red-600/60 hover:bg-red-600 text-red-100 text-xs font-medium"
+                    >
+                      حذف الطلب
+                    </button>
+                    <button
+                      type="button"
+                      onClick={clearOfficeOrderEdit}
+                      className="px-3 py-1.5 rounded-lg bg-slate-600/60 hover:bg-slate-600 text-slate-100 text-xs font-medium"
+                    >
+                      إلغاء التعديل
+                    </button>
+                  </div>
+                </div>
+              )}
               {error && (
                 <div className="mb-4 p-3 rounded-xl bg-red-500/20 border border-red-500/30 text-red-200 text-sm">
                   {error}
@@ -1554,6 +1784,19 @@ const CustomersList = ({ officeServicesMode = false }) => {
                       <p className="text-xs text-slate-500 mt-1">افتراضي بتاريخ اليوم ويمكن تغييره لخدمة اتعملت قبل التسجيل.</p>
                     </div>
                     <div>
+                      <label className="block text-sm font-medium text-slate-400 mb-1">عدد الخدمات</label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={serviceCount}
+                        onChange={(e) => setServiceCount(e.target.value.replace(/[^0-9]/g, '') || '1')}
+                        className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                        placeholder="1"
+                      />
+                      <p className="text-xs text-slate-500 mt-1">افتراضي 1 — لو نفس الخدمة اتكررت (مثلاً 5 دوسيهات) اكتب 5 والمبلغ الإجمالي في تكلفة الخدمة.</p>
+                    </div>
+                    <div>
                       <label className="block text-sm font-medium text-slate-400 mb-1">تكلفة الخدمة — إجمالي (أرقام فقط)<span className="text-red-500 text-xs mr-0.5">*</span></label>
                       <input
                         type="number"
@@ -1651,9 +1894,16 @@ const CustomersList = ({ officeServicesMode = false }) => {
                     )}
                   </>
                 )}
+                {officeServicesMode && (
+                  <ReceiptNumberField
+                    className="md:col-span-2"
+                    value={formData.receipt_number}
+                    onChange={(v) => setFormData((p) => ({ ...p, receipt_number: v }))}
+                  />
+                )}
                 <div className="md:col-span-2">
                   <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
-                    {loading ? 'جاري الحفظ...' : officeServicesMode ? 'تسجيل' : (selectedCustomer ? 'حفظ التعديلات' : 'التسجيل')}
+                    {loading ? 'جاري الحفظ...' : officeServicesMode ? (editingOfficeOrderId ? 'حفظ التعديلات' : 'تسجيل') : (selectedCustomer ? 'حفظ التعديلات' : 'التسجيل')}
                   </button>
                 </div>
               </form>
@@ -1662,141 +1912,193 @@ const CustomersList = ({ officeServicesMode = false }) => {
         </div>
       </div>
 
-      {/* Details Modal */}
+      {/* كشف حساب العميل */}
       {showDetailsModal && detailsCustomer && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
-          <div className="bg-slate-800 rounded-2xl border border-white/10 p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto">
-            <h3 className="text-xl font-bold text-white mb-4">تفاصيل - {detailsCustomer.client_name}</h3>
-            <div id="details-print-area" className="space-y-4 text-sm">
-              <div className="grid grid-cols-2 gap-3 text-slate-300">
-                {[
-                  ['اسم العميل', detailsCustomer.client_name],
-                  ['رقم قومي', detailsCustomer.national_id],
-                  ['تليفون', detailsCustomer.phone],
-                  ['بريد إلكتروني', detailsCustomer.email],
-                  ['وظيفة', detailsCustomer.job],
-                  ['تصنيف العميل', detailsCustomer.client_classification],
-                  ['عنوان', detailsCustomer.address],
-                  ['الحي السكني', detailsCustomer.neighborhood],
-                  ['المحافظة', detailsCustomer.region],
-                  ['المنطقة 1', detailsCustomer.area1],
-                  ['المنطقة 2', detailsCustomer.area2],
-                  ['سنة التخرج', detailsCustomer.graduation_year],
-                  ['ترخيص مزاولة مهنة', detailsCustomer.professional_license],
-                  ['قيد نقابة عامة', detailsCustomer.general_syndicate_registration],
-                  ['قيد نقابة فرعي', detailsCustomer.branch_syndicate_registration],
-                  ['النقابة الفرعية', detailsCustomer.branch_syndicate],
-                  ['الموقف من التكليف', detailsCustomer.appointment_position],
-                  ['سجل مدير من قبل', detailsCustomer.manager_record_before ? 'نعم' : 'لا'],
-                  ['عميل تساهيل', detailsCustomer.tasaheel_client ? 'نعم' : 'لا'],
-                  ['لجنة دخلاء', detailsCustomer.intrusion_committee ? 'نعم' : 'لا'],
-                  ['ملاحظات', detailsCustomer.notes],
-                ].map(([label, val]) => (
-                  <div key={label}><span className="text-slate-500">{label}:</span> <span className="text-white">{val || '-'}</span></div>
-                ))}
+          <div className="bg-slate-800 rounded-2xl border border-white/10 p-6 max-w-5xl w-full max-h-[92vh] overflow-y-auto statement-account-panel">
+            <div className="flex flex-wrap items-start justify-between gap-3 mb-4">
+              <div>
+                <h3 className="text-xl font-bold text-white">كشف حساب — {detailsCustomer.client_name}</h3>
+                <p className="text-slate-400 text-sm mt-1">{detailsCustomer.phone || '—'} · {detailsCustomer.national_id || '—'}</p>
               </div>
-              <div className="border-t border-white/10 pt-4">
-                <div className="grid grid-cols-2 gap-2 mb-2">
-                  <div>
-                    <span className="text-slate-500">إجمالي المبلغ:</span>{' '}
-                    <span className="text-white">
-                      {detailsFinance.totals.count > 0 ? detailsFinance.totals.total_price.toFixed(2) : parseFloat(detailsCustomer.total_amount || 0).toFixed(2)} جنيه
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">المبلغ المدفوع:</span>{' '}
-                    <span className="text-green-400">
-                      {detailsFinance.totals.count > 0 ? detailsFinance.totals.total_paid.toFixed(2) : parseFloat(detailsCustomer.paid_amount || 0).toFixed(2)} جنيه
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">المبلغ المتبقى:</span>{' '}
-                    <span className={(detailsFinance.totals.count > 0 ? detailsFinance.totals.total_remaining <= 0 : isFullyPaid(detailsCustomer)) ? 'text-green-400' : 'text-amber-400'}>
-                      {(detailsFinance.totals.count > 0 ? detailsFinance.totals.total_remaining : getRemainingAmount(detailsCustomer)).toFixed(2)} جنيه
-                    </span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">الحالة:</span>{' '}
-                    <span className={(detailsFinance.totals.count > 0 ? detailsFinance.totals.total_remaining <= 0 : isFullyPaid(detailsCustomer)) ? 'text-green-400 font-bold' : 'text-amber-400'}>
-                      {(detailsFinance.totals.count > 0 ? detailsFinance.totals.total_remaining <= 0 : isFullyPaid(detailsCustomer)) ? 'تم تحصيل المبلغ' : 'متبقى'}
-                    </span>
-                  </div>
+              <div className="flex flex-wrap items-end gap-2">
+                <div>
+                  <label className="block text-xs text-slate-500 mb-1">من</label>
+                  <input type="date" value={statementFrom} onChange={(e) => setStatementFrom(e.target.value)} className="bg-slate-700 border border-white/10 rounded-lg px-2 py-1.5 text-sm text-white" />
                 </div>
-                {detailsFinance.loading ? (
-                  <p className="text-slate-400 text-sm mb-2">جاري تحميل تفاصيل الماليات...</p>
-                ) : detailsFinance.rows.length > 0 ? (
-                  <div className="mb-3 rounded-xl bg-slate-700/30 border border-white/10 p-3">
-                    <h4 className="font-bold text-white mb-2">تفاصيل طلبات الماليات</h4>
-                    <div className="space-y-2 max-h-52 overflow-y-auto">
-                      {detailsFinance.rows.slice(0, 30).map((r) => (
-                        <div key={`${r.module_key}-${r.request_id}`} className="text-xs text-slate-200 border-b border-white/5 pb-1">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-cyan-300">{r.title || r.module_key || 'طلب'}</span>
-                            <span className="text-slate-400">{(r.updated_at || r.created_at || '').toString().slice(0, 10)}</span>
-                          </div>
-                          <div className="mt-1">
-                            السعر: <span className="text-white">{r._amounts.price.toFixed(2)}</span> | المدفوع: <span className="text-emerald-400">{r._amounts.paid.toFixed(2)}</span> | المتبقي: <span className="text-amber-400">{r._amounts.remaining.toFixed(2)}</span> | الحالة: <span className="text-slate-300">{r._amounts.status}</span>
-                          </div>
+                <div>
+                  <label className="block text-xs text-slate-500 mb-1">إلى</label>
+                  <input type="date" value={statementTo} onChange={(e) => setStatementTo(e.target.value)} className="bg-slate-700 border border-white/10 rounded-lg px-2 py-1.5 text-sm text-white" />
+                </div>
+                <button type="button" onClick={() => loadAccountStatement(detailsCustomer)} className="px-3 py-2 rounded-lg bg-slate-600 hover:bg-slate-500 text-white text-sm">تطبيق</button>
+              </div>
+            </div>
+
+            {statementLoading ? (
+              <p className="text-slate-400 py-8 text-center">جاري تحميل كشف الحساب...</p>
+            ) : accountStatement?.error ? (
+              <p className="text-red-400 py-6 text-center">{accountStatement.error}</p>
+            ) : (
+              <>
+                {(() => {
+                  const t = accountStatement?.totals || {}
+                  const cards = [
+                    { label: 'إجمالي الخدمات', value: formatStatementMoney(t.total_price), tone: 'default', unit: true },
+                    { label: 'المدفوع', value: formatStatementMoney(t.total_paid), tone: 'income', unit: true },
+                    { label: 'المتبقي', value: formatStatementMoney(t.total_remaining), tone: 'warning', unit: true },
+                    { label: 'صافي الربح', value: formatStatementMoney(t.net_profit), tone: Number(t.net_profit) >= 0 ? 'profit' : 'loss', unit: true },
+                    { label: 'مصاريف الخدمات', value: formatStatementMoney(t.total_service_expenses), tone: 'expense', unit: true },
+                    { label: 'مصروفات مسجلة', value: formatStatementMoney(t.total_recorded_expenses), tone: 'expense', unit: true },
+                    { label: 'إجمالي التكاليف', value: formatStatementMoney(t.total_expenses), tone: 'expense', unit: true },
+                    { label: 'عدد الخدمات', value: String(t.services_count || 0), tone: 'count', unit: false },
+                  ]
+                  return (
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4">
+                      {cards.map((card) => (
+                        <div key={card.label} className="statement-summary-card rounded-xl border p-3 text-center" data-tone={card.tone}>
+                          <p className="statement-summary-card__label text-[11px]">{card.label}</p>
+                          <p className="statement-summary-card__value text-lg font-bold mt-1">
+                            {card.value}
+                            {card.unit ? <span className="statement-summary-card__unit text-xs font-normal mr-1">ج.م</span> : null}
+                          </p>
                         </div>
                       ))}
                     </div>
-                  </div>
-                ) : null}
-                <h4 className="font-bold text-white mb-2">سجل المدفوعات</h4>
-                <div className="space-y-2">
-                  {paymentHistory.length === 0 ? (
-                    <p className="text-slate-500">لا توجد مدفوعات</p>
-                  ) : (
-                    paymentHistory.map((p, i) => (
-                      <div key={i} className="p-3 rounded-xl bg-slate-700/50 flex justify-between items-center">
-                        <div>
-                          <span className="text-cyan-300 font-medium">{parseFloat(p.amount).toFixed(2)} جنيه</span>
-                          {p.details && <p className="text-slate-400 text-xs mt-1">{p.details}</p>}
-                        </div>
-                        <span className="text-slate-400 text-sm">{new Date(p.payment_date || p.paymentDate).toLocaleString('ar-SA')}</span>
-                      </div>
-                    ))
-                  )}
+                  )
+                })()}
+
+                <h4 className="font-bold text-white mb-2 statement-section-title">تفصيل الخدمات والربح</h4>
+                <div className="overflow-x-auto rounded-xl border border-white/10 mb-4 statement-table-wrap">
+                  <table className="w-full text-xs text-right statement-table">
+                    <thead className="bg-slate-700/60 text-slate-300">
+                      <tr>
+                        <th className="p-2">الخدمة</th>
+                        <th className="p-2">التاريخ</th>
+                        <th className="p-2">المستحق</th>
+                        <th className="p-2">المدفوع</th>
+                        <th className="p-2">المتبقي</th>
+                        <th className="p-2">مصاريف خدمة</th>
+                        <th className="p-2">مصروفات</th>
+                        <th className="p-2">الربح</th>
+                        <th className="p-2 w-8"></th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(accountStatement?.services || []).length === 0 ? (
+                        <tr><td colSpan={9} className="p-4 text-center text-slate-500">لا توجد خدمات مسجلة لهذا العميل</td></tr>
+                      ) : (
+                        (accountStatement.services || []).map((s) => {
+                          const sk = `${s.module_key}-${s.request_id}`
+                          const open = expandedServiceKey === sk
+                          return (
+                            <Fragment key={sk}>
+                              <tr className="border-t border-white/5 hover:bg-slate-700/30">
+                                <td className="p-2 statement-service-name">{s.label}</td>
+                                <td className="p-2 statement-text-muted">{s.date || '—'}</td>
+                                <td className="p-2 statement-amt">{formatStatementMoney(s.price)}</td>
+                                <td className="p-2 statement-amt statement-amt--paid">{formatStatementMoney(s.paid)}</td>
+                                <td className="p-2 statement-amt statement-amt--remaining">{formatStatementMoney(s.remaining)}</td>
+                                <td className="p-2 statement-amt statement-amt--expense">{formatStatementMoney(s.service_expenses)}</td>
+                                <td className="p-2 statement-amt statement-amt--expense">{formatStatementMoney(s.recorded_expenses)}</td>
+                                <td className={`p-2 font-semibold statement-amt ${Number(s.profit) >= 0 ? 'statement-amt--profit' : 'statement-amt--loss'}`}>{formatStatementMoney(s.profit)}</td>
+                                <td className="p-2">
+                                  <button type="button" onClick={() => setExpandedServiceKey(open ? null : sk)} className="text-cyan-400 hover:text-cyan-300">{open ? '▲' : '▼'}</button>
+                                </td>
+                              </tr>
+                              {open && (
+                                <tr className="bg-slate-900/40">
+                                  <td colSpan={9} className="p-3">
+                                    <div className="grid md:grid-cols-2 gap-3">
+                                      <div>
+                                        <p className="text-slate-400 mb-1 font-medium">سدادات</p>
+                                        {(s.payments || []).length === 0 ? <p className="text-slate-600 text-xs">لا يوجد</p> : (s.payments || []).map((p) => (
+                                          <div key={p.id} className="text-xs text-slate-300 flex justify-between border-b border-white/5 py-1">
+                                            <span>{String(p.payment_date || '').slice(0, 10)} — {p.method || '—'}</span>
+                                            <span className="statement-amt statement-amt--paid">{formatStatementMoney(p.amount)}</span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                      <div>
+                                        <p className="text-slate-400 mb-1 font-medium">مصروفات</p>
+                                        {(s.expenses || []).length === 0 ? <p className="text-slate-600 text-xs">لا يوجد</p> : (s.expenses || []).map((e) => (
+                                          <div key={e.id} className="text-xs text-slate-300 flex justify-between border-b border-white/5 py-1">
+                                            <span>{String(e.expense_date || '').slice(0, 10)} — {e.expense_item || 'مصروف'}</span>
+                                            <span className="statement-amt statement-amt--expense">{formatStatementMoney(e.amount)}</span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    </div>
+                                  </td>
+                                </tr>
+                              )}
+                            </Fragment>
+                          )
+                        })
+                      )}
+                    </tbody>
+                  </table>
                 </div>
-              </div>
-            </div>
-            <div className="flex gap-2 mt-4">
-              <button
-                onClick={() => {
-                  const c = detailsCustomer
-                  const tf = detailsFinance?.totals || { total_price: 0, total_paid: 0, total_remaining: 0, count: 0 }
-                  const useFinanceTotals = Number(tf.count || 0) > 0
-                  const payRows = paymentHistory.map((p) => `<tr><td>${parseFloat(p.amount).toFixed(2)}</td><td>${p.details || '-'}</td><td>${new Date(p.payment_date || p.paymentDate).toLocaleString('ar-SA')}</td></tr>`).join('')
-                  const financeRows = (detailsFinance?.rows || []).slice(0, 50).map((r) => `<tr><td>${r.title || r.module_key || '-'}</td><td>${(r.updated_at || r.created_at || '').toString().slice(0, 10)}</td><td>${Number(r?._amounts?.price || 0).toFixed(2)}</td><td>${Number(r?._amounts?.paid || 0).toFixed(2)}</td><td>${Number(r?._amounts?.remaining || 0).toFixed(2)}</td><td>${r?._amounts?.status || '-'}</td></tr>`).join('')
-                  const html = `<!DOCTYPE html><html dir="rtl"><head><meta charset="utf-8"><title>تفاصيل العميل - ${c.client_name}</title>
-<style>body{font-family:Arial;padding:24px;direction:rtl}h2{margin-bottom:16px}table{width:100%;border-collapse:collapse;margin:12px 0}.row{margin:8px 0}.l{color:#666;width:140px;display:inline-block}.t{font-weight:bold;margin-bottom:12px}table td,table th{border:1px solid #ccc;padding:8px}th{background:#f0f0f0}</style></head><body>
-<h2>تفاصيل العميل: ${c.client_name || '-'}</h2>
-<div class="row"><span class="l">اسم العميل:</span>${c.client_name || '-'}</div>
-<div class="row"><span class="l">رقم قومي:</span>${c.national_id || '-'}</div>
-<div class="row"><span class="l">تليفون:</span>${c.phone || '-'}</div>
-<div class="row"><span class="l">بريد:</span>${c.email || '-'}</div>
-<div class="row"><span class="l">وظيفة:</span>${c.job || '-'}</div>
-<div class="row"><span class="l">عنوان:</span>${c.address || '-'}</div>
-<div class="row"><span class="l">تصنيف:</span>${c.client_classification || '-'}</div>
-<div class="row"><span class="l">إجمالي المبلغ:</span>${useFinanceTotals ? Number(tf.total_price || 0).toFixed(2) : parseFloat(c.total_amount || 0).toFixed(2)} جنيه</div>
-<div class="row"><span class="l">المدفوع:</span>${useFinanceTotals ? Number(tf.total_paid || 0).toFixed(2) : parseFloat(c.paid_amount || 0).toFixed(2)} جنيه</div>
-<div class="row"><span class="l">المتبقى:</span>${useFinanceTotals ? Number(tf.total_remaining || 0).toFixed(2) : getRemainingAmount(c).toFixed(2)} جنيه</div>
-<div class="row"><span class="l">الحالة:</span>${(useFinanceTotals ? Number(tf.total_remaining || 0) <= 0 : isFullyPaid(c)) ? 'تم تحصيل المبلغ' : 'متبقى'}</div>
-${financeRows ? `<h3 class="t">تفاصيل طلبات الماليات</h3><table><tr><th>النوع/العنوان</th><th>التاريخ</th><th>السعر</th><th>المدفوع</th><th>المتبقي</th><th>الحالة</th></tr>${financeRows}</table>` : ''}
-<h3 class="t">سجل المدفوعات</h3>
-<table><tr><th>المبلغ</th><th>التفاصيل</th><th>التاريخ</th></tr>${payRows || '<tr><td colspan="3">لا توجد مدفوعات</td></tr>'}</table>
-</body></html>`
-                  const w = window.open('', '_blank')
-                  w.document.write(html)
-                  w.document.close()
-                  w.print()
-                  w.close()
-                }}
-                className="flex-1 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-medium"
-              >
-                اطبع
+
+                <h4 className="font-bold text-white mb-2 statement-section-title">حركة الحساب</h4>
+                <div className="overflow-x-auto rounded-xl border border-white/10 mb-4 max-h-56 overflow-y-auto statement-table-wrap">
+                  <table className="w-full text-xs text-right statement-table">
+                    <thead className="bg-slate-700/60 text-slate-300 sticky top-0">
+                      <tr>
+                        <th className="p-2">التاريخ</th>
+                        <th className="p-2">البيان</th>
+                        <th className="p-2">{LEDGER_COL_CHARGE}</th>
+                        <th className="p-2">{LEDGER_COL_PAYMENT}</th>
+                        <th className="p-2">مصروف</th>
+                        <th className="p-2">الرصيد</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(accountStatement?.ledger || []).length === 0 ? (
+                        <tr><td colSpan={6} className="p-4 text-center text-slate-500">لا توجد حركات</td></tr>
+                      ) : (
+                        (accountStatement.ledger || []).map((l, i) => (
+                          <tr key={`${l.sort_key || i}`} className="border-t border-white/5">
+                            <td className="p-2 statement-text-muted">{l.date || '—'}</td>
+                            <td className="p-2 statement-desc">{l.description}</td>
+                            <td className="p-2 statement-amt statement-amt--charge">{l.debit > 0 ? formatStatementMoney(l.debit) : '—'}</td>
+                            <td className="p-2 statement-amt statement-amt--paid">{l.credit > 0 ? formatStatementMoney(l.credit) : '—'}</td>
+                            <td className="p-2 statement-amt statement-amt--expense">{l.expense > 0 ? formatStatementMoney(l.expense) : '—'}</td>
+                            <td className="p-2 font-medium statement-amt statement-amt--balance">{formatStatementMoney(l.balance)}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {(accountStatement?.customer_payments || []).length > 0 && (
+                  <>
+                    <h4 className="font-bold text-white mb-2">سدادات مباشرة على حساب العميل</h4>
+                    <div className="space-y-2 mb-4">
+                      {accountStatement.customer_payments.map((p, i) => (
+                        <div key={i} className="p-2 rounded-lg bg-slate-700/40 flex justify-between text-sm">
+                          <span className="text-emerald-400">{formatStatementMoney(p.amount)} ج.م</span>
+                          <span className="text-slate-400">{p.details || '—'}</span>
+                          <span className="text-slate-500">{p.payment_date}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </>
+            )}
+
+            <div className="flex flex-wrap gap-2 mt-4 print-hide">
+              <button type="button" onClick={printAccountStatement} disabled={!accountStatement || statementLoading || accountStatement?.error} className="flex-1 min-w-[120px] py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 disabled:opacity-50 text-white font-medium">
+                طباعة
               </button>
-              <button onClick={() => setShowDetailsModal(false)} className="flex-1 py-2 rounded-xl bg-slate-600 hover:bg-slate-500 text-white">
+              <button type="button" onClick={handleExportStatementPdf} disabled={!accountStatement || statementLoading || accountStatement?.error} className="flex-1 min-w-[120px] py-2 rounded-xl bg-blue-700 hover:bg-blue-600 disabled:opacity-50 text-white font-medium">
+                تصدير PDF
+              </button>
+              <button type="button" onClick={handleExportStatementExcel} disabled={!accountStatement || statementLoading || accountStatement?.error} className="flex-1 min-w-[120px] py-2 rounded-xl bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 text-white font-medium">
+                تصدير Excel
+              </button>
+              <button type="button" onClick={() => { setShowDetailsModal(false); setAccountStatement(null) }} className="flex-1 min-w-[120px] py-2 rounded-xl bg-slate-600 hover:bg-slate-500 text-white">
                 إغلاق
               </button>
             </div>
@@ -1937,11 +2239,7 @@ ${financeRows ? `<h3 class="t">تفاصيل طلبات الماليات</h3><tab
 <style>body{font-family:Arial;padding:20px;direction:rtl}table{width:100%;border-collapse:collapse}td,th{border:1px solid #ccc;padding:8px}th{background:#f0f0f0}</style></head>
 <body><h2>إجمالي العملاء - العدد: ${c.length}</h2>
 <table><tr><th>#</th><th>الاسم</th><th>رقم قومي</th><th>تليفون</th><th>بريد</th><th>وظيفة</th><th>عنوان</th><th>إجمالي</th><th>مدفوع</th></tr>${rows}</table></body></html>`
-                  const w = window.open('', '_blank')
-                  w.document.write(html)
-                  w.document.close()
-                  w.print()
-                  w.close()
+                  printHtmlDocument(html, { title: 'طباعة', autoPrint: true })
                 }}
                 className="flex-1 py-2 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-medium"
               >
@@ -1958,11 +2256,7 @@ ${financeRows ? `<h3 class="t">تفاصيل طلبات الماليات</h3><tab
 <style>body{font-family:Arial;padding:20px;direction:rtl}table{width:100%;border-collapse:collapse}td,th{border:1px solid #ccc;padding:8px}th{background:#f0f0f0}</style></head>
 <body><h2>إجمالي العملاء - العدد: ${c.length}</h2>
 <table><tr><th>#</th><th>الاسم</th><th>رقم قومي</th><th>تليفون</th><th>بريد</th><th>وظيفة</th><th>عنوان</th><th>إجمالي</th><th>مدفوع</th></tr>${rows}</table></body></html>`
-                  const w = window.open('', '_blank')
-                  w.document.write(html)
-                  w.document.close()
-                  w.print()
-                  w.close()
+                  printHtmlDocument(html, { title: 'طباعة', autoPrint: true })
                 }}
                 className="flex-1 py-2 rounded-xl bg-red-600 hover:bg-red-500 text-white font-medium"
               >
@@ -1981,7 +2275,10 @@ ${financeRows ? `<h3 class="t">تفاصيل طلبات الماليات</h3><tab
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
           <div className="bg-slate-800 rounded-2xl border border-white/10 p-6 max-w-5xl w-full max-h-[90vh] overflow-y-auto">
             <div className="flex items-center justify-between gap-3 mb-4">
-              <h3 className="text-xl font-bold text-white">متابعة كل الطلبات — خدمات مكتبية</h3>
+              <div>
+                <h3 className="text-xl font-bold text-white">متابعة كل الطلبات — خدمات مكتبية</h3>
+                <p className="text-slate-400 text-xs mt-1">انقر مرة لعرض التفاصيل — انقر مرتين لفتح الطلب في النموذج للتعديل</p>
+              </div>
               <div className="flex gap-2">
                 <button
                   type="button"
@@ -2029,17 +2326,25 @@ ${financeRows ? `<h3 class="t">تفاصيل طلبات الماليات</h3><tab
                       (() => {
                         const amounts = getOfficeFinanceDisplayAmounts(r)
                         const serviceDateLabel = getOfficeServiceDate(r)
+                        const units = normalizeOfficeServiceCount(parseOfficeExtraPayload(r).service_count)
                         return (
                       <div
                         key={`${r.module_key}-${r.request_id}`}
                         onClick={() => openOfficeOrderDetails(r)}
+                        onDoubleClick={() => openOfficeOrderInForm(r)}
+                        title="انقر مرتين لفتح الطلب للتعديل"
                         className={`p-3 rounded-xl cursor-pointer transition-all ${
                           selectedOfficeOrder?.request_id === r.request_id ? 'bg-cyan-500/20 border border-cyan-500/40' : 'bg-slate-700/30 hover:bg-slate-700/50 border border-transparent'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2 flex-wrap">
                           <span className="font-medium text-white">{r.customer_name || 'بدون اسم'}</span>
-                          <span className="text-cyan-300 text-xs font-bold">{r.title || 'خدمات مكتبية'}</span>
+                          <span className="text-cyan-300 text-xs font-bold">
+                            {r.title || 'خدمات مكتبية'}
+                            {units > 1 && (
+                              <span className="mr-1 px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-200 border border-amber-400/40">({units})</span>
+                            )}
+                          </span>
                         </div>
                         <p className="text-xs text-slate-400 mt-1">{r.customer_phone || r.customer_national_id || ''}</p>
                         <p className="text-xs text-slate-400 mt-1">تاريخ الخدمة: <span className="text-slate-200">{serviceDateLabel || '-'}</span></p>
@@ -2092,6 +2397,22 @@ ${financeRows ? `<h3 class="t">تفاصيل طلبات الماليات</h3><tab
                     <div className="rounded-xl bg-slate-800/50 border border-white/10 p-4">
                       <h4 className="font-bold text-white mb-1">{officeOrderDetails?.customer_name || selectedOfficeOrder.customer_name || 'بدون اسم'}</h4>
                       <p className="text-slate-400 text-sm">{officeOrderDetails?.title || selectedOfficeOrder.title || '-'}</p>
+                      <div className="flex flex-wrap gap-2 mt-3">
+                        <button
+                          type="button"
+                          onClick={() => openOfficeOrderInForm(selectedOfficeOrder)}
+                          className="px-3 py-1.5 rounded-lg bg-cyan-600/60 hover:bg-cyan-600 text-cyan-100 text-xs font-medium"
+                        >
+                          فتح للتعديل
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteOfficeOrder(selectedOfficeOrder)}
+                          className="px-3 py-1.5 rounded-lg bg-red-600/60 hover:bg-red-600 text-red-100 text-xs font-medium"
+                        >
+                          حذف الطلب
+                        </button>
+                      </div>
                       <div className="grid grid-cols-2 gap-2 mt-3 text-sm">
                         <span className="text-slate-400">تاريخ الخدمة:</span>
                         <span className="text-white">{serviceDateLabel || '-'}</span>

@@ -386,6 +386,70 @@ class EmployeeHoliday(models.Model):
         ordering = ['-updated_at']
 
 
+class EmployeeCustodyRecord(models.Model):
+    id = models.CharField(primary_key=True, max_length=36)
+    employee_name = models.CharField(max_length=255, blank=True, null=True)
+    amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    purpose = models.TextField(blank=True, null=True)
+    custody_date = models.CharField(max_length=20, blank=True, null=True)
+    return_date = models.CharField(max_length=20, blank=True, null=True)
+    status = models.CharField(max_length=20, blank=True, null=True, default='active')
+    branch = models.CharField(max_length=20, blank=True, null=True)
+    created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
+    created_by_username = models.CharField(max_length=255, blank=True, null=True)
+    created_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        managed = False
+        db_table = 'employee_custody_records'
+        ordering = ['-updated_at']
+
+
+class EmployeeCustodyAccount(models.Model):
+    id = models.CharField(primary_key=True, max_length=36)
+    employee_profile_id = models.CharField(max_length=36, blank=True, null=True)
+    employee_id = models.CharField(max_length=50, blank=True, null=True)
+    employee_name = models.CharField(max_length=255, blank=True, null=True)
+    branch = models.CharField(max_length=20, blank=True, null=True)
+    status = models.CharField(max_length=20, blank=True, null=True, default='open')
+    balance = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    total_issued = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    total_settled = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    opened_at = models.CharField(max_length=20, blank=True, null=True)
+    closed_at = models.CharField(max_length=20, blank=True, null=True)
+    created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
+    created_by_username = models.CharField(max_length=255, blank=True, null=True)
+    created_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        managed = False
+        db_table = 'employee_custody_accounts'
+        ordering = ['-updated_at']
+
+
+class EmployeeCustodyMovement(models.Model):
+    id = models.CharField(primary_key=True, max_length=36)
+    account_id = models.CharField(max_length=36, blank=True, null=True)
+    movement_type = models.CharField(max_length=20, blank=True, null=True)
+    amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    purpose = models.TextField(blank=True, null=True)
+    settlement_notes = models.TextField(blank=True, null=True)
+    treasury_transaction_id = models.CharField(max_length=36, blank=True, null=True)
+    movement_date = models.CharField(max_length=20, blank=True, null=True)
+    branch = models.CharField(max_length=20, blank=True, null=True)
+    created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
+    created_by_username = models.CharField(max_length=255, blank=True, null=True)
+    created_at = models.DateTimeField(null=True, blank=True)
+    updated_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        managed = False
+        db_table = 'employee_custody_movements'
+        ordering = ['-movement_date', '-updated_at']
+
+
 class EmployeePayrollCycle(models.Model):
     id = models.CharField(primary_key=True, max_length=36)
     cycle_month = models.CharField(max_length=20, blank=True, null=True)
@@ -495,6 +559,8 @@ class TreasuryTransaction(models.Model):
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
     created_at = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(null=True, blank=True)
+    receipt_number = models.CharField(max_length=100, blank=True, null=True)
+    status = models.CharField(max_length=20, blank=True, null=True, default='active')
 
     class Meta:
         managed = False
@@ -521,6 +587,7 @@ class FinanceRequestIndex(models.Model):
     created_at = models.DateTimeField(null=True, blank=True)
     updated_at = models.DateTimeField(null=True, blank=True)
     extra_payload = models.TextField(blank=True, null=True)
+    receipt_number = models.CharField(max_length=100, blank=True, null=True)
 
     class Meta:
         managed = False
@@ -540,6 +607,7 @@ class FinancePaymentTransaction(models.Model):
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
     created_at = models.DateTimeField(null=True, blank=True)
+    status = models.CharField(max_length=20, blank=True, null=True, default='active')
 
     class Meta:
         managed = False
@@ -581,6 +649,7 @@ class FinanceExpenseTransaction(models.Model):
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
     created_at = models.DateTimeField(null=True, blank=True)
+    status = models.CharField(max_length=20, blank=True, null=True, default='active')
 
     class Meta:
         managed = False

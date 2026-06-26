@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { getEmployeeClosingReport } from '../api/dataApi'
 import { branchLabelShortAr } from '../utils/branchLabels'
+import { printHtmlDocument } from '../utils/openHtmlDocument'
 import DataTable from './DataTable'
 import LoadingSpinner from './LoadingSpinner'
 
@@ -28,6 +29,13 @@ const MODULE_AR = {
 }
 
 const moduleLabel = (k) => MODULE_AR[k] || k || '—'
+
+const treasuryMethodLabel = (pm) => {
+  const m = String(pm || '').trim().toLowerCase()
+  if (m === 'bank') return 'بنك / فيزا'
+  if (m === 'cash_to_bank' || m === 'bank_to_cash') return 'نقل'
+  return 'كاش'
+}
 
 const branchLabelAr = (b) => {
   const s = String(b || '').trim()
@@ -62,15 +70,8 @@ const buildPrintCss = (thermal) => {
 
 const openPrint = (title, innerBodyHtml, thermal) => {
   const html = `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"/><title>${esc(title)}</title>
-    <style>${buildPrintCss(thermal)}</style></head><body>${innerBodyHtml}</body></html>`
-  const w = window.open('', '_blank', 'noopener,noreferrer,width=820,height=900')
-  if (!w) return false
-  w.document.open()
-  w.document.write(html)
-  w.document.close()
-  w.addEventListener('afterprint', () => { try { w.close() } catch (_) {} })
-  setTimeout(() => { try { if (!w.closed) w.print() } catch (_) {} }, 300)
-  return true
+    <style>${buildPrintCss(thermal)}</style></head><body>${innerBodyHtml}<script>window.onload=function(){setTimeout(function(){window.print();},200);};<\/script></body></html>`
+  return printHtmlDocument(html, { title, delayPrintMs: 200 })
 }
 
 /**
@@ -116,6 +117,7 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
   const periodCash = Number(report?.totals?.payments_cash_total || 0)
   const periodBank = Number(report?.totals?.payments_bank_total || 0)
   const periodTotal = Number(report?.totals?.payments_total || 0)
+  const periodTreasuryExp = Number(report?.totals?.treasury_expenses_total || 0)
 
   const openEmployeeTransactions = (username) => {
     const u = String(username || '').trim()
@@ -156,13 +158,23 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
       <div class="meta">الفترة: من ${df} إلى ${dt} — الفرع: ${br}</div>
       <div class="tot">عدد الطلبات التي سجّل عليها سدادات: ${selected.distinct_requests_count || 0}</div>
       <div class="tot">إجمالي المدفوعات المحصّلة: ${Number(selected.payments_total || 0).toFixed(2)} ج.م</div>
+      <div class="tot">منها سدادات طلبات: ${Number(selected.payments_finance_total || 0).toFixed(2)} ج.م — إيداعات خزنة: ${Number(selected.treasury_deposits_total || 0).toFixed(2)} ج.م</div>
       <div class="tot">تحصيل كاش الفترة: ${Number(selected.payments_cash_total || 0).toFixed(2)} ج.م</div>
       <div class="tot">تحصيل بنك / فيزا الفترة: ${Number(selected.payments_bank_total || 0).toFixed(2)} ج.م</div>
       <div class="tot">إجمالي مصاريف الخدمة (من بيانات الطلب): ${Number(selected.expenses_total || 0).toFixed(2)} ج.م</div>
+      <div class="tot">مصروفات من الخزنة: ${Number(selected.treasury_expenses_total || 0).toFixed(2)} ج.م</div>
       ${Number(selected.finance_expenses_logged_total || 0) > 0 ? `<div class="tot">مصروفات إضافية مسجّلة من الماليات: ${Number(selected.finance_expenses_logged_total || 0).toFixed(2)} ج.م (لا تُخصم من الصافي هنا)</div>` : ''}
-      <div class="tot">صافي يُسلَّم (تحصيل − مصاريف الخدمة): ${Number(selected.net_handover || 0).toFixed(2)} ج.م</div>
-      <h2 style="font-size:${thermal ? 11 : 15}px;margin:12px 0 4px">سدادات</h2>
+      <div class="tot">صافي يُسلَّم (تحصيل − مصاريف الخدمة − مصروفات الخزنة): ${Number(selected.net_handover || 0).toFixed(2)} ج.م</div>
+      <h2 style="font-size:${thermal ? 11 : 15}px;margin:12px 0 4px">سدادات طلبات</h2>
       <table><thead><tr><th>تاريخ</th><th>نوع</th><th>الطلب</th><th>العميل</th><th>مبلغ</th><th>طريقة</th></tr></thead><tbody>${payRows || '<tr><td colspan="6">لا توجد سدادات</td></tr>'}</tbody></table>
+      <h2 style="font-size:${thermal ? 11 : 15}px;margin:12px 0 4px">إيداعات من الخزنة</h2>
+      <table><thead><tr><th>تاريخ</th><th>قسم</th><th>البند</th><th>مبلغ</th><th>طريقة</th></tr></thead><tbody>${(selected.treasury_deposits || []).map((t) => `<tr>
+        <td>${esc((t.transaction_date || '').toString().slice(0, 10))}</td>
+        <td>${esc(t.section || '')}</td>
+        <td>${esc((t.category || '').slice(0, 80))}</td>
+        <td>${Number(t.amount || 0).toFixed(2)}</td>
+        <td>${esc(treasuryMethodLabel(t.payment_method))}</td>
+      </tr>`).join('') || '<tr><td colspan="5">لا توجد</td></tr>'}</tbody></table>
       <h2 style="font-size:${thermal ? 11 : 15}px;margin:12px 0 4px">مصاريف الخدمة (من الطلب)</h2>
       <table><thead><tr><th>نوع</th><th>الطلب</th><th>العميل</th><th>مصاريف الخدمة</th></tr></thead><tbody>${(selected.service_expense_breakdown || []).map((r) => `<tr>
         <td>${esc(moduleLabel(r.module_key))}</td>
@@ -170,12 +182,20 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
         <td>${esc(r.customer_name || '')}</td>
         <td>${Number(r.service_expenses || 0).toFixed(2)}</td>
       </tr>`).join('') || '<tr><td colspan="4">لا بيانات</td></tr>'}</tbody></table>
-      <h2 style="font-size:${thermal ? 11 : 15}px;margin:12px 0 4px">مصروفات مسجّلة من الماليات</h2>
+      <h2 style="font-size:${thermal ? 11 : 15}px;margin:12px 0 4px">مصروفات من الخزنة</h2>
+      <table><thead><tr><th>تاريخ</th><th>قسم</th><th>البند</th><th>مبلغ</th><th>طريقة</th></tr></thead><tbody>${(selected.treasury_expenses || []).map((t) => `<tr>
+        <td>${esc((t.transaction_date || '').toString().slice(0, 10))}</td>
+        <td>${esc(t.section || '')}</td>
+        <td>${esc((t.category || '').slice(0, 80))}</td>
+        <td>${Number(t.amount || 0).toFixed(2)}</td>
+        <td>${esc(treasuryMethodLabel(t.payment_method))}</td>
+      </tr>`).join('') || '<tr><td colspan="5">لا توجد</td></tr>'}</tbody></table>
+      <h2 style="font-size:${thermal ? 11 : 15}px;margin:12px 0 4px">مصروفات مسجّلة من الماليات (طلبات)</h2>
       <table><thead><tr><th>تاريخ</th><th>نوع</th><th>الطلب</th><th>البند</th><th>مبلغ</th></tr></thead><tbody>${expRows || '<tr><td colspan="5">لا توجد</td></tr>'}</tbody></table>
       <div class="sig">${esc(signatureLine || 'توقيع الموظف')}</div>
       <div class="footer">تساهيل — وثيقة تقفيل</div>`
     if (!openPrint(`تقفيل ${selected.username}`, body, thermal)) {
-      showToast?.('السماح بالنوافذ المنبثقة للطباعة', 'error')
+      showToast?.('تعذر فتح معاينة الطباعة', 'error')
     }
   }
 
@@ -189,24 +209,26 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
       <td>${r.distinct_requests_count ?? 0}</td>
       <td>${Number(r.payments_total || 0).toFixed(2)}</td>
       <td>${Number(r.expenses_total || 0).toFixed(2)}</td>
+      <td>${Number(r.treasury_expenses_total || 0).toFixed(2)}</td>
       <td>${Number(r.net_handover || 0).toFixed(2)}</td>
     </tr>`).join('')
     const t = report?.totals || {}
     const body = `
       <h1>صافي اليوم — جميع الحسابات</h1>
       <div class="meta">من ${df} إلى ${dt} — الفرع: ${br}</div>
-      <p class="tot">إجمالي التحصيلات (كل السدادات): ${Number(t.payments_total || 0).toFixed(2)} ج.م</p>
+      <p class="tot">إجمالي التحصيلات (سدادات + إيداعات خزنة): ${Number(t.payments_total || 0).toFixed(2)} ج.م</p>
       <p class="tot">تحصيل كاش الفترة: ${Number(t.payments_cash_total || 0).toFixed(2)} ج.م</p>
       <p class="tot">تحصيل بنك / فيزا الفترة: ${Number(t.payments_bank_total || 0).toFixed(2)} ج.م</p>
       <p class="tot">إجمالي مصاريف الخدمة (من الطلبات التي حصل عليها سداد): ${Number(t.expenses_total || 0).toFixed(2)} ج.م</p>
-      <p class="tot">صافي الربح (تحصيل − مصاريف الخدمة): ${Number(t.net_profit || 0).toFixed(2)} ج.م</p>
-      <table><thead><tr><th>اسم الحساب</th><th>طلبات (بها سداد)</th><th>التحصيل</th><th>مصاريف الخدمة</th><th>صافي التسليم</th></tr></thead><tbody>
-      ${rows || '<tr><td colspan="5">لا بيانات</td></tr>'}
+      <p class="tot">مصروفات من الخزنة: ${Number(t.treasury_expenses_total || 0).toFixed(2)} ج.م</p>
+      <p class="tot">صافي الربح (تحصيل − مصاريف الخدمة − مصروفات الخزنة): ${Number(t.net_profit || 0).toFixed(2)} ج.م</p>
+      <table><thead><tr><th>اسم الحساب</th><th>طلبات (بها سداد)</th><th>التحصيل</th><th>مصاريف الخدمة</th><th>مصروفات الخزنة</th><th>صافي التسليم</th></tr></thead><tbody>
+      ${rows || '<tr><td colspan="6">لا بيانات</td></tr>'}
       </tbody></table>
       <div class="sig">${esc(signatureLine || '')}</div>
       <div class="footer">تساهيل — ملخص تقفيل يومي</div>`
     if (!openPrint('صافي اليوم — تقفيل موظفين', body, thermal)) {
-      showToast?.('السماح بالنوافذ المنبثقة للطباعة', 'error')
+      showToast?.('تعذر فتح معاينة الطباعة', 'error')
     }
   }
 
@@ -274,6 +296,12 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
 
       <PeriodPaymentCards cash={periodCash} bank={periodBank} total={periodTotal} titlePrefix="تحصيل الفترة" />
 
+      <div className="rounded-xl border border-rose-500/40 bg-rose-100/90 p-4 max-w-md">
+        <p className="text-xs font-semibold text-rose-800">مصروفات من الخزنة (الفترة)</p>
+        <p className="text-2xl font-bold text-rose-900">{periodTreasuryExp.toFixed(2)}</p>
+        <p className="text-[11px] text-rose-700/80 mt-1">إيداعات ومصروفات مباشرة من شاشة الخزنة — تُخصم من صافي التسليم</p>
+      </div>
+
       <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/20 p-4">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
           <h2 className="text-lg font-bold text-emerald-200">صافي اليوم (كل الحسابات)</h2>
@@ -299,6 +327,7 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
           <div className="flex flex-wrap gap-4 text-sm text-slate-200 mb-3">
             <span>إجمالي التحصيلات: <strong className="text-emerald-300">{Number(report.totals.payments_total || 0).toFixed(2)}</strong> ج.م</span>
             <span>مصاريف الخدمة (من الطلبات): <strong className="text-rose-300">{Number(report.totals.expenses_total || 0).toFixed(2)}</strong> ج.م</span>
+            <span>مصروفات الخزنة: <strong className="text-orange-300">{Number(report.totals.treasury_expenses_total || 0).toFixed(2)}</strong> ج.م</span>
             <span>صافي الربح: <strong className="text-cyan-300">{Number(report.totals.net_profit || 0).toFixed(2)}</strong> ج.م</span>
           </div>
         )}
@@ -310,6 +339,7 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
             { key: 'payments_cash_total', label: 'كاش الفترة', render: (v) => Number(v || 0).toFixed(2) },
             { key: 'payments_bank_total', label: 'بنك / فيزا الفترة', render: (v) => Number(v || 0).toFixed(2) },
             { key: 'expenses_total', label: 'مصاريف الخدمة', render: (v) => Number(v || 0).toFixed(2) },
+            { key: 'treasury_expenses_total', label: 'مصروفات الخزنة', render: (v) => Number(v || 0).toFixed(2) },
             { key: 'net_handover', label: 'صافي التسليم', render: (v) => <span className="font-semibold text-cyan-200">{Number(v || 0).toFixed(2)}</span> },
             {
               key: 'tx_actions',
@@ -359,7 +389,11 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
             <div className="flex flex-wrap gap-4 text-sm text-slate-200 mb-4">
               <span>طلبات (فيها سداد مسجّل): <strong>{selected.distinct_requests_count ?? 0}</strong></span>
               <span>التحصيل: <strong className="text-emerald-300">{Number(selected.payments_total || 0).toFixed(2)}</strong> ج.م</span>
+              {Number(selected.treasury_deposits_total || 0) > 0 ? (
+                <span className="text-slate-400">إيداعات خزنة: <strong className="text-emerald-200">{Number(selected.treasury_deposits_total || 0).toFixed(2)}</strong> ج.م</span>
+              ) : null}
               <span>مصاريف الخدمة (من الطلب): <strong className="text-rose-300">{Number(selected.expenses_total || 0).toFixed(2)}</strong> ج.م</span>
+              <span>مصروفات الخزنة: <strong className="text-orange-300">{Number(selected.treasury_expenses_total || 0).toFixed(2)}</strong> ج.م</span>
               {Number(selected.finance_expenses_logged_total || 0) > 0 ? (
                 <span className="text-slate-400">مصروفات مالية مسجّلة (منفصلة): <strong>{Number(selected.finance_expenses_logged_total || 0).toFixed(2)}</strong> ج.م</span>
               ) : null}
@@ -372,7 +406,7 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
               titlePrefix="تحصيل الموظف في الفترة"
               compact
             />
-            <h3 className="text-slate-300 font-medium mb-2">سدادات</h3>
+            <h3 className="text-slate-300 font-medium mb-2">سدادات طلبات</h3>
             <DataTable
               columns={[
                 { key: 'payment_date', label: 'التاريخ', render: (v) => (v || '').toString().slice(0, 10) },
@@ -396,7 +430,31 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
               data={selected.service_expense_breakdown || []}
               emptyMessage="لا توجد طلبات بمصاريف خدمة في السدادات لهذا الحساب"
             />
-            <h3 className="text-slate-300 font-medium mb-2 mt-6">مصروفات مسجّلة من الماليات (إن وُجدت)</h3>
+            <h3 className="text-slate-300 font-medium mb-2 mt-6">إيداعات من الخزنة</h3>
+            <DataTable
+              columns={[
+                { key: 'transaction_date', label: 'التاريخ', render: (v) => (v || '').toString().slice(0, 10) },
+                { key: 'section', label: 'القسم', render: (v) => v || '—' },
+                { key: 'category', label: 'البند', render: (v) => v || '—' },
+                { key: 'amount', label: 'المبلغ', render: (v) => Number(v || 0).toFixed(2) },
+                { key: 'payment_method', label: 'طريقة', render: (v) => treasuryMethodLabel(v) },
+              ]}
+              data={selected.treasury_deposits || []}
+              emptyMessage="لا إيداعات خزنة في الفترة"
+            />
+            <h3 className="text-slate-300 font-medium mb-2 mt-6">مصروفات من الخزنة</h3>
+            <DataTable
+              columns={[
+                { key: 'transaction_date', label: 'التاريخ', render: (v) => (v || '').toString().slice(0, 10) },
+                { key: 'section', label: 'القسم', render: (v) => v || '—' },
+                { key: 'category', label: 'البند', render: (v) => v || '—' },
+                { key: 'amount', label: 'المبلغ', render: (v) => Number(v || 0).toFixed(2) },
+                { key: 'payment_method', label: 'طريقة', render: (v) => treasuryMethodLabel(v) },
+              ]}
+              data={selected.treasury_expenses || []}
+              emptyMessage="لا مصروفات خزنة في الفترة"
+            />
+            <h3 className="text-slate-300 font-medium mb-2 mt-6">مصروفات مسجّلة من الماليات (طلبات)</h3>
             <DataTable
               columns={[
                 { key: 'expense_date', label: 'التاريخ', render: (v) => (v || '').toString().slice(0, 10) },
@@ -413,7 +471,9 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
       </div>
 
       <p className="text-slate-500 text-xs">
-        عمود «مصاريف الخدمة» يُجمع من حقل مصاريف الخدمة على سجل الطلب (ترخيص / تسويق / استشارة …) للطلبات التي سجّل عليها الموظف سداداً في الفترة. جدول «مصروفات مسجّلة من الماليات» يعرض السطور الإضافية من شاشة الماليات فقط ولا يُخصم من الصافي في الأعلى.
+        التحصيل يشمل سدادات الطلبات + إيداعات الخزنة المباشرة (بدون تكرار سدادات الطلبات المرتبطة تلقائياً بالخزنة).
+        عمود «مصاريف الخدمة» من بيانات الطلب. «مصروفات الخزنة» تُخصم من صافي التسليم.
+        جدول «مصروفات مسجّلة من الماليات» للطلبات فقط ولا يُخصم من الصافي في الأعلى.
       </p>
     </div>
   )

@@ -6,6 +6,7 @@ import axios from 'axios'
 import { formatHistoryDisplayLabel } from '../utils/customerServiceLabels'
 import { inferTreasurySection } from '../utils/treasurySectionInfer'
 import { isDataBranchSlug } from '../utils/branchLabels'
+import { extractReceiptNumber, parseReceiptFromLocationData } from '../utils/receiptNumber'
 
 // In dev with Vite, use relative URL so /api is proxied to backend (avoids CORS + wrong host)
 const getApiUrl = () => {
@@ -87,10 +88,19 @@ const appendProfileFormData = (payload = {}) => {
 }
 
 export const getMyProfile = async () => {
+  if (isElectron() && !(await useApiForData())) {
+    return await window.electronAPI.dbGetAppCache?.('my_profile') || null
+  }
   try {
     const { data } = await api().get('/api/profile/')
+    if (isElectron() && window.electronAPI?.dbSetAppCache && data) {
+      await window.electronAPI.dbSetAppCache('my_profile', data)
+    }
     return data || null
   } catch (err) {
+    if (isElectron() && window.electronAPI?.dbGetAppCache) {
+      return await window.electronAPI.dbGetAppCache('my_profile')
+    }
     return null
   }
 }
@@ -158,13 +168,44 @@ export const normalizeSearchQuery = (s) => {
 
 const PREFER_API_KEY = 'prefer_api_for_data'
 let _useApiCache = null
+let _apiOnlineCache = true
+const _connectionListeners = new Set()
+
+/** تحديث حالة اتصال API (الديسكتوب: أونلاين افتراضياً، أوفلاين عند انقطاع الشبكة). */
+export const refreshApiConnectionState = async () => {
+  if (!isElectron()) {
+    _apiOnlineCache = true
+    return true
+  }
+  try {
+    const online = !!(await window.electronAPI.syncIsOnline?.())
+    const prev = _apiOnlineCache
+    _apiOnlineCache = online
+    if (prev !== online) {
+      _useApiCache = null
+      _connectionListeners.forEach((fn) => { try { fn(online) } catch (_) {} })
+    }
+    return online
+  } catch {
+    _apiOnlineCache = false
+    return false
+  }
+}
+
+export const onApiConnectionChange = (fn) => {
+  _connectionListeners.add(fn)
+  return () => _connectionListeners.delete(fn)
+}
+
+export const isApiOnline = () => _apiOnlineCache
+
 /** للواجهات التي تحتاج معرفة مصدر البيانات (محلي مقابل API). */
 export const useApiForData = async () => {
   if (!isElectron()) return true
   if (typeof localStorage !== 'undefined' && localStorage.getItem(PREFER_API_KEY) === '1') return true
-  if (_useApiCache !== null) return _useApiCache
-  _useApiCache = await window.electronAPI.dbInitFailed()
-  return _useApiCache
+  if (await window.electronAPI.dbInitFailed()) return true
+  await refreshApiConnectionState()
+  return _apiOnlineCache
 }
 export const setPreferApiForData = (v) => {
   if (typeof localStorage === 'undefined') return
@@ -194,31 +235,69 @@ const extractFinanceCustomerName = (payload = {}, moduleKey = '') => {
 export const legalConsultationFinanceSyncPayload = (netAmount, paidAmount, clientPayload = {}) => ({
   price: netAmount,
   paid_amount: paidAmount,
+  receipt_number: clientPayload.receipt_number || '',
   client_data: {
     client_name: clientPayload.client_name || '',
     client_phone: clientPayload.client_phone || clientPayload.phone || '',
     national_id: clientPayload.national_id || '',
     client_address: clientPayload.client_address || '',
+    receipt_number: clientPayload.receipt_number || '',
   },
 })
 
 export const pharmacyLicenseFinanceSyncPayload = (row = {}, extra = {}) => {
+  const resolved = resolvePharmacyLicenseClientFields(row)
+  const receiptNumber = row.receipt_number || parseReceiptFromLocationData(row.location_data) || ''
   const base = {
     price: row.net_amount,
     paid_amount: row.amount_paid,
-    client_name: row.client_name || '',
-    client_mobile: row.client_mobile || '',
-    client_national_id: row.client_national_id || '',
-    client_address: row.client_address || '',
+    receipt_number: receiptNumber,
+    client_name: resolved.client_name || '',
+    client_mobile: resolved.client_mobile || '',
+    client_national_id: resolved.client_national_id || '',
+    client_address: resolved.client_address || '',
+    location_data: row.location_data,
     client_data: {
-      client_name: row.client_name || '',
-      client_phone: row.client_mobile || '',
-      national_id: row.client_national_id || '',
-      client_address: row.client_address || '',
+      client_name: resolved.client_name || '',
+      client_phone: resolved.client_mobile || '',
+      national_id: resolved.client_national_id || '',
+      client_address: resolved.client_address || '',
+      receipt_number: receiptNumber,
     },
   }
   return { ...base, ...extra }
 }
+
+export const parsePharmacyLocationData = (raw) => {
+  if (!raw) return {}
+  if (typeof raw === 'object') return raw
+  try {
+    return JSON.parse(String(raw))
+  } catch {
+    return {}
+  }
+}
+
+/** يملأ client_* من owner_name في location_data (مخازن / صاحب رخصة). */
+export const resolvePharmacyLicenseClientFields = (row = {}) => {
+  const ld = parsePharmacyLocationData(row.location_data)
+  const pick = (...vals) => {
+    for (const v of vals) {
+      const s = String(v ?? '').trim()
+      if (s) return s
+    }
+    return ''
+  }
+  return {
+    client_name: pick(row.client_name, ld.owner_name, ld.pharmacy_owner, ld.license_applicant) || null,
+    client_mobile: pick(row.client_mobile, ld.owner_mobile, ld.client_phone) || null,
+    client_national_id: pick(row.client_national_id, ld.owner_national_id, ld.national_id) || null,
+    client_address: pick(row.client_address, ld.owner_address, ld.shop_address) || null,
+    client_email: pick(row.client_email, ld.owner_email) || null,
+  }
+}
+
+export { financeRowMatchesCustomer } from '../utils/financeCustomerMatch'
 
 const extractFinanceContact = (payload = {}, moduleKey = '') => {
   const cd = payload?.client_data || {}
@@ -249,6 +328,7 @@ export const syncFinanceRequestRecord = async ({ moduleKey, requestId, title = '
   let paidAmount = Math.round(Number(payload?.paid_amount || 0) * 100) / 100
   const customerName = extractFinanceCustomerName(payload, moduleKey)
   const contact = extractFinanceContact(payload, moduleKey)
+  const receiptNumber = extractReceiptNumber(payload, moduleKey)
   const upsertPayload = {
     module_key: moduleKey,
     request_id: requestId,
@@ -257,6 +337,7 @@ export const syncFinanceRequestRecord = async ({ moduleKey, requestId, title = '
     customer_phone: contact.phone || '',
     customer_national_id: contact.national_id || '',
     customer_address: contact.address || '',
+    receipt_number: receiptNumber,
     price,
     paid_amount: paidAmount,
   }
@@ -278,6 +359,10 @@ export const syncFinanceRequestRecord = async ({ moduleKey, requestId, title = '
     if (payload.submitted_paid_amount != null && String(payload.submitted_paid_amount).trim() !== '') {
       ep.submitted_paid_amount = Math.round(Number(payload.submitted_paid_amount) * 100) / 100
     }
+    const serviceCount = Math.max(1, Math.round(Number(payload?.service_count ?? 1)))
+    if (!Number.isNaN(serviceCount) && serviceCount >= 1) {
+      ep.service_count = serviceCount
+    }
     if (Object.prototype.hasOwnProperty.call(payload, 'daily_withholding')) {
       const raw = payload.daily_withholding
       if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
@@ -290,6 +375,9 @@ export const syncFinanceRequestRecord = async ({ moduleKey, requestId, title = '
           if (reason) ep[reasonKey] = reason
         }
       }
+    }
+    if (payload.client_data && typeof payload.client_data === 'object') {
+      ep.client_data = payload.client_data
     }
     upsertPayload.extra_payload = JSON.stringify(ep)
   } else if (
@@ -375,13 +463,76 @@ export async function syncFinancePharmacyLegalAwaitingTreasury({
       category: treasuryCategory,
       payment_method: syncPayload?.payment_method || 'cash',
       transaction_date: new Date().toISOString().slice(0, 10),
-      notes: `${(title || '').trim()} — ${String(nameHint).trim()}`.trim(),
+      notes: `${(title || '').trim()} — ${String(nameHint).trim()} | سداد طلب ${moduleKey}/${rid}`.trim(),
       from_page: treasuryFromPage,
       linked_module_key: moduleKey,
       linked_request_id: rid,
     })
   }
   return { syncRes, pendRes, delta, targetPaid, alreadyApproved }
+}
+
+/** خدمات مكتبية: تحديث طلب موجود — يُحدّث فهرس الماليات ويرسل فرق الإيداع للخزنة إن زاد المدفوع. */
+export async function syncFinanceOfficeServiceAwaitingTreasury({
+  requestId,
+  title,
+  syncPayload,
+  paymentMethod = 'cash',
+  serviceDate = '',
+  selectedService = '',
+  selectedServiceCode = '',
+  clientName = '',
+}) {
+  const rid = String(requestId || '').trim()
+  const targetSubmitted = Math.round(Number(syncPayload?.submitted_paid_amount ?? 0) * 100) / 100
+  let alreadyApproved = 0
+  let extra = {}
+  try {
+    const d = await getFinanceRequestDetails('office_service', rid)
+    alreadyApproved = Math.round(Number(d?.paid_amount ?? 0) * 100) / 100
+    if (d?.extra_payload) {
+      try {
+        extra = typeof d.extra_payload === 'string' ? JSON.parse(d.extra_payload) : (d.extra_payload || {})
+      } catch (_) {}
+    }
+  } catch (_) {}
+  const oldSubmitted = Math.round(Number(extra?.submitted_paid_amount ?? alreadyApproved) * 100) / 100
+  const newWh = Math.max(0, Number(syncPayload?.daily_withholding ?? 0) || 0)
+  const oldWh = Math.max(0, Number(extra?.pending_daily_withholding ?? extra?.daily_withholding ?? 0))
+  const payload = {
+    ...syncPayload,
+    paid_amount: alreadyApproved,
+    submitted_paid_amount: targetSubmitted,
+  }
+  const syncRes = await syncFinanceRequestRecord({ moduleKey: 'office_service', requestId: rid, title, payload })
+  let pendRes = null
+  let treasuryDelta = 0
+  if (syncRes?.success !== false) {
+    const oldTreasuryTarget = Math.max(0, Math.round((oldSubmitted - oldWh) * 100) / 100)
+    const newTreasuryTarget = Math.max(0, Math.round((targetSubmitted - newWh) * 100) / 100)
+    treasuryDelta = Math.max(0, Math.round((newTreasuryTarget - oldTreasuryTarget) * 100) / 100)
+    if (treasuryDelta > 0.001) {
+      const financeLinkNote = ` | office_service/${rid}`
+      const baseNote = `${String(clientName || '').trim()} - ${selectedService || title || 'خدمات مكتبية'}`
+      const dateNote = serviceDate ? ` | تاريخ الخدمة: ${serviceDate}` : ''
+      const whNote = newWh > 0 ? ` | صافٍ خزنة بعد خصم مستقطعات يومية (${newWh.toFixed(2)})` : ''
+      const serviceCount = Math.max(1, Math.round(Number(syncPayload?.service_count ?? extra?.service_count ?? 1)))
+      const countNote = serviceCount > 1 ? ` | (${serviceCount})` : ''
+      const notes = `${baseNote}${dateNote}${whNote}${countNote}${financeLinkNote} | تعديل طلب`
+      pendRes = await createPendingTreasuryRequest({
+        type: 'deposit',
+        amount: treasuryDelta,
+        payment_method: paymentMethod === 'انستاباى' || paymentMethod === 'bank' ? 'bank' : 'cash',
+        from_page: 'خدمات مكتبية',
+        linked_module_key: 'office_service',
+        linked_request_id: rid,
+        category: selectedServiceCode ? `${selectedService} (${selectedServiceCode})` : (selectedService || title),
+        notes,
+        transaction_date: serviceDate || new Date().toISOString().slice(0, 10),
+      })
+    }
+  }
+  return { syncRes, pendRes, treasuryDelta, targetSubmitted, alreadyApproved, oldSubmitted }
 }
 
 /** تحديث أو إلغاء مستقطعات يومية على طلب مالي موجود (يُحدّث extra_payload عبر نفس مسار التسجيل). */
@@ -591,6 +742,34 @@ export const getCustomerPayments = async (customerId) => {
   return data || []
 }
 
+export const getCustomerAccountStatement = async (customerId, { from = '', to = '', branch = null } = {}) => {
+  const params = {}
+  if (from) params.from = from
+  if (to) params.to = to
+  if (branch) params.branch = branch
+  if (isElectron() && !(await useApiForData())) {
+    const customers = await window.electronAPI.dbGetCustomers('', false, branch, 5000, 0)
+    const list = Array.isArray(customers) ? customers : (customers?.items || [])
+    const customer = list.find((c) => c.id === customerId)
+    if (!customer) return { error: 'العميل غير موجود', services: [], ledger: [], totals: {} }
+    const { buildCustomerStatementOffline } = await import('../utils/customerAccountStatement')
+    return buildCustomerStatementOffline(customer, {
+      branchFilter: branch,
+      dateFrom: from,
+      dateTo: to,
+      getFinanceRequests: (s, mk, st, br, skip) => getFinanceRequests(s, mk, st, br, skip),
+      getFinanceRequestTransactions: (mk, rid) => getFinanceRequestTransactions(mk, rid),
+      getCustomerPayments: (id) => getCustomerPayments(id),
+    })
+  }
+  try {
+    const { data } = await api().get(`/api/core/customers/${customerId}/account-statement/`, { params })
+    return data || { services: [], ledger: [], totals: {} }
+  } catch (err) {
+    return { error: err?.response?.data?.error || getNetworkErrorMessage(err), services: [], ledger: [], totals: {} }
+  }
+}
+
 export const addCustomerPayment = async (customerId, amount, details = '') => {
   const userContext = withUserContext({})
   if (isElectron() && !(await useApiForData())) {
@@ -709,15 +888,29 @@ export const updateEstablishmentTypesOrder = async (order) => {
 }
 
 export const getOfficeServiceTypes = async () => {
+  if (isElectron() && !(await useApiForData())) {
+    const raw = await window.electronAPI.dbGetOfficeServiceTypesLocal?.() || []
+    return normalizeOfficeServiceTypes(raw)
+  }
   try {
     const { data } = await api().get('/api/core/office-service-types/')
+    if (isElectron() && window.electronAPI?.dbSetAppCache) {
+      await window.electronAPI.dbSetAppCache('office_service_types', data || [])
+    }
     return normalizeOfficeServiceTypes(data || [])
   } catch {
+    if (isElectron() && window.electronAPI?.dbGetOfficeServiceTypesLocal) {
+      const raw = await window.electronAPI.dbGetOfficeServiceTypesLocal() || []
+      return normalizeOfficeServiceTypes(raw)
+    }
     return []
   }
 }
 
 export const addOfficeServiceType = async ({ name, code = '' }) => {
+  if (isElectron() && !(await useApiForData())) {
+    return await window.electronAPI.dbAddOfficeServiceTypeLocal(name, code)
+  }
   try {
     const { data } = await api().post('/api/core/office-service-types/add/', { name, code })
     return data || { success: false, error: 'فشل إضافة الخدمة' }
@@ -727,6 +920,9 @@ export const addOfficeServiceType = async ({ name, code = '' }) => {
 }
 
 export const deleteOfficeServiceType = async (name) => {
+  if (isElectron() && !(await useApiForData())) {
+    return await window.electronAPI.dbDeleteOfficeServiceTypeLocal(name)
+  }
   try {
     const { data } = await api().delete(`/api/core/office-service-types/${encodeURIComponent(name)}/delete/`)
     return data || { success: true }
@@ -756,7 +952,8 @@ export const getPharmacyLicenseByEstablishment = async (establishmentId) => {
 }
 
 export const createPharmacyLicense = async (licenseData) => {
-  const data = withUserContext(licenseData)
+  const resolved = resolvePharmacyLicenseClientFields(licenseData || {})
+  const data = withUserContext({ ...(licenseData || {}), ...resolved })
   if (isElectron() && !(await useApiForData())) {
     return await window.electronAPI.dbCreatePharmacyLicense(data)
   }
@@ -765,10 +962,12 @@ export const createPharmacyLicense = async (licenseData) => {
 }
 
 export const updatePharmacyLicense = async (id, data) => {
+  const resolved = resolvePharmacyLicenseClientFields(data || {})
+  const payload = { ...(data || {}), ...resolved }
   if (isElectron() && !(await useApiForData())) {
-    return await window.electronAPI.dbUpdatePharmacyLicense(id, data)
+    return await window.electronAPI.dbUpdatePharmacyLicense(id, payload)
   }
-  const res = await api().patch(`/api/core/pharmacy-licenses/${id}/`, data)
+  const res = await api().patch(`/api/core/pharmacy-licenses/${id}/`, payload)
   return { success: res.data?.success !== false }
 }
 
@@ -826,24 +1025,36 @@ export const dismissAlert = async (moduleKey, recordId) => {
 
 // --- Manager Registration Pharmacy (تسجيل مدير للصيدليات) ---
 export const getManagerRegistrationPharmacies = async (branchFilter = null) => {
+  if (isElectron() && !(await useApiForData())) {
+    return await window.electronAPI.dbGetManagerRegistrationPharmacies(branchFilter) || []
+  }
   try {
     const { data } = await api().get('/api/core/manager-registration-pharmacy/', {
       params: { branch: branchFilter || '' },
     })
     return data || []
   } catch {
+    if (isElectron() && window.electronAPI?.dbGetManagerRegistrationPharmacies) {
+      return await window.electronAPI.dbGetManagerRegistrationPharmacies(branchFilter) || []
+    }
     return []
   }
 }
 
 export const createManagerRegistrationPharmacy = async (payload) => {
   const data = withUserContext(payload)
+  if (isElectron() && !(await useApiForData())) {
+    return await window.electronAPI.dbCreateManagerRegistrationPharmacy(data)
+  }
   const { data: res } = await api().post('/api/core/manager-registration-pharmacy/create/', data)
   return res
 }
 
 export const updateManagerRegistrationPharmacy = async (id, payload) => {
   const data = withUserContext(payload)
+  if (isElectron() && !(await useApiForData())) {
+    return await window.electronAPI.dbUpdateManagerRegistrationPharmacy(id, data)
+  }
   try {
     const { data: res } = await api().patch(`/api/core/manager-registration-pharmacy/${encodeURIComponent(id)}/`, data)
     return res || { success: true }
@@ -853,6 +1064,9 @@ export const updateManagerRegistrationPharmacy = async (id, payload) => {
 }
 
 export const deleteManagerRegistrationPharmacy = async (id) => {
+  if (isElectron() && !(await useApiForData())) {
+    return await window.electronAPI.dbDeleteManagerRegistrationPharmacy(id)
+  }
   try {
     const { data: res } = await api().delete(`/api/core/manager-registration-pharmacy/${encodeURIComponent(id)}/`)
     return res || { success: true }
@@ -1315,13 +1529,69 @@ export const updateFacilitySearchRequest = async (id, data) => {
 
 // --- Employee Accounts ---
 export const getEmployeeAccountProfiles = async (search = '', branchFilter = null) => {
+  void branchFilter
   if (isElectron() && !(await useApiForData())) return await window.electronAPI.dbGetEmployeeAccountProfiles(search, branchFilter)
   try {
-    const { data } = await api().get('/api/core/employee-accounts/profiles/', { params: { search, branch: branchFilter || '' } })
+    const { data } = await api().get('/api/core/employee-accounts/profiles/', { params: { search, branch: '' } })
     return data || []
   } catch (err) {
     return []
   }
+}
+
+/** قائمة موظفين للعهدة: ملفات حسابات الموظفين + مستخدمي النظام (بدون تكرار بالاسم). */
+export const getCustodyEmployeeOptions = async () => {
+  const profiles = await getEmployeeAccountProfiles('', null)
+  let users = []
+  try {
+    if (isElectron() && !(await useApiForData()) && window.electronAPI?.dbGetEmployees) {
+      users = (await window.electronAPI.dbGetEmployees()) || []
+    } else {
+      const { data } = await api().get('/api/employees/')
+      users = data?.results || data || []
+    }
+  } catch {
+    users = []
+  }
+
+  const options = []
+  const namesSeen = new Set()
+
+  for (const p of profiles || []) {
+    if (p.is_active === false || p.is_active === 0) continue
+    const name = String(p.employee_name || '').trim()
+    if (!name) continue
+    const key = name.toLowerCase()
+    if (namesSeen.has(key)) continue
+    namesSeen.add(key)
+    options.push({
+      optionKey: `profile:${p.id}`,
+      employee_profile_id: p.id,
+      employee_id: p.employee_id || '',
+      employee_name: name,
+      label: name + (p.employee_id ? ` (${p.employee_id})` : ''),
+      source: 'profile',
+    })
+  }
+
+  for (const u of users || []) {
+    if (u.is_active === false || u.is_active === 0) continue
+    const name = String(u.username || '').trim()
+    if (!name) continue
+    const key = name.toLowerCase()
+    if (namesSeen.has(key)) continue
+    namesSeen.add(key)
+    options.push({
+      optionKey: `user:${u.id}`,
+      employee_profile_id: '',
+      employee_id: '',
+      employee_name: name,
+      label: `${name} (حساب نظام)`,
+      source: 'user',
+    })
+  }
+
+  return options.sort((a, b) => a.employee_name.localeCompare(b.employee_name, 'ar'))
 }
 
 export const createEmployeeAccountProfile = async (payload) => {
@@ -1463,6 +1733,122 @@ export const deleteEmployeeHoliday = async (id) => {
   try {
     await api().delete(`/api/core/employee-accounts/holidays/${id}/`)
     return { success: true }
+  } catch (err) {
+    return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
+  }
+}
+
+export const getEmployeeCustodyRecords = async ({ branchFilter = null, status = '' } = {}) => {
+  if (isElectron() && !(await useApiForData())) {
+    return await window.electronAPI.dbGetEmployeeCustodyRecords(branchFilter, status)
+  }
+  try {
+    const { data } = await api().get('/api/core/employee-custody/', {
+      params: { branch: branchFilter || '', status: status || '' },
+    })
+    return data || []
+  } catch (err) {
+    return []
+  }
+}
+
+export const createEmployeeCustodyRecord = async (payload) => {
+  const data = withUserContext(payload)
+  if (isElectron() && !(await useApiForData())) return await window.electronAPI.dbCreateEmployeeCustodyRecord(data)
+  try {
+    const { data: res } = await api().post('/api/core/employee-custody/', data)
+    return res
+  } catch (err) {
+    return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
+  }
+}
+
+export const returnEmployeeCustodyRecord = async (id, payload = {}) => {
+  const data = { ...payload, mark_returned: true }
+  if (isElectron() && !(await useApiForData())) return await window.electronAPI.dbReturnEmployeeCustodyRecord(id, data)
+  try {
+    await api().patch(`/api/core/employee-custody/${id}/`, data)
+    return { success: true }
+  } catch (err) {
+    return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
+  }
+}
+
+export const deleteEmployeeCustodyRecord = async (id) => {
+  if (isElectron() && !(await useApiForData())) return await window.electronAPI.dbDeleteEmployeeCustodyRecord(id)
+  try {
+    await api().delete(`/api/core/employee-custody/${id}/`)
+    return { success: true }
+  } catch (err) {
+    return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
+  }
+}
+
+export const getEmployeeCustodyAccounts = async ({ branchFilter = null, status = '' } = {}) => {
+  if (isElectron() && !(await useApiForData())) {
+    return await window.electronAPI.dbGetEmployeeCustodyAccounts(branchFilter, status)
+  }
+  try {
+    const { data } = await api().get('/api/core/employee-custody/accounts/', {
+      params: { branch: branchFilter || '', status: status || '' },
+    })
+    return data || []
+  } catch (err) {
+    return []
+  }
+}
+
+export const getEmployeeCustodyMovements = async (accountId) => {
+  if (isElectron() && !(await useApiForData())) {
+    return await window.electronAPI.dbGetEmployeeCustodyMovements(accountId)
+  }
+  try {
+    const { data } = await api().get(`/api/core/employee-custody/accounts/${encodeURIComponent(accountId)}/movements/`)
+    return data || []
+  } catch (err) {
+    return []
+  }
+}
+
+export const issueEmployeeCustody = async (payload) => {
+  const data = withUserContext(payload)
+  if (isElectron() && !(await useApiForData())) return await window.electronAPI.dbIssueEmployeeCustody(data)
+  try {
+    const { data: res } = await api().post('/api/core/employee-custody/issue/', data)
+    return res
+  } catch (err) {
+    return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
+  }
+}
+
+export const settleEmployeeCustody = async (payload) => {
+  const data = withUserContext(payload)
+  if (isElectron() && !(await useApiForData())) return await window.electronAPI.dbSettleEmployeeCustody(data)
+  try {
+    const { data: res } = await api().post('/api/core/employee-custody/settle/', data)
+    return res
+  } catch (err) {
+    return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
+  }
+}
+
+export const returnEmployeeCustody = async (payload) => {
+  const data = withUserContext(payload)
+  if (isElectron() && !(await useApiForData())) return await window.electronAPI.dbReturnEmployeeCustody(data)
+  try {
+    const { data: res } = await api().post('/api/core/employee-custody/return/', data)
+    return res
+  } catch (err) {
+    return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
+  }
+}
+
+export const adjustCustodyRemainderToTreasury = async (payload) => {
+  const data = withUserContext(payload)
+  if (isElectron() && !(await useApiForData())) return await window.electronAPI.dbAdjustCustodyRemainderToTreasury(data)
+  try {
+    const { data: res } = await api().post('/api/core/employee-custody/adjust-remainder/', data)
+    return res
   } catch (err) {
     return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
   }
@@ -1961,18 +2347,61 @@ export const approvePendingTreasuryRequest = async (req, branchFilter = null) =>
       window.electronAPI?.dbAddFinancePayment
     ) {
       const payMk = lkDep === 'office_service' ? 'office_service' : lkDep
-      const payRes = await window.electronAPI.dbAddFinancePayment(payMk, ridDep, {
-        amount: Number(r.amount || 0),
-        payment_date: r.transaction_date || new Date().toISOString().slice(0, 10),
-        payment_method: r.payment_method || 'cash',
-        notes: `${r.notes || ''} (موافقة إيداع معلق)`.trim(),
-        branch: branchFilter || r.branch || null,
-        created_by_user_id: r.created_by_user_id ?? null,
-        created_by_username: r.created_by_username ?? null,
-      })
-      if (!payRes?.success) return payRes
-      if (payMk === 'office_service') {
+      const pendingAmt = Math.round(Number(r.amount || 0) * 100) / 100
+      if (payMk === 'office_service' && pendingAmt <= 0.001) {
+        let gross = 0
+        try {
+          const det = await getFinanceRequestDetails(payMk, ridDep)
+          const extra = det?.extra_payload
+            ? (typeof det.extra_payload === 'string' ? JSON.parse(det.extra_payload) : det.extra_payload)
+            : {}
+          gross = Math.max(
+            0,
+            Math.round(Number(extra?.submitted_paid_amount || extra?.pending_daily_withholding || 0) * 100) / 100,
+          )
+        } catch (_) {}
+        if (gross > 0.001) {
+          const linkNote = ` | office_service/${ridDep}`
+          const baseNotes = String(r.notes || '').trim()
+          const whNote = ` | مستقطعات يومية (${gross.toFixed(2)})`
+          const fromPage = r.from_page ? ` (من صفحة ${r.from_page})` : ''
+          const depRes = await createTreasuryTransaction({
+            transaction_type: 'deposit',
+            amount: gross,
+            category: r.category || 'فواتير توفيق اوضاع',
+            payment_method: r.payment_method || 'cash',
+            notes: `${baseNotes}${whNote} | إيداع مدفوع — يُخصم بالمستقطعات (لا يُحسب في الرصيد/الربح)${fromPage}${linkNote}`,
+            transaction_date: r.transaction_date || new Date().toISOString().slice(0, 10),
+            branchFilter,
+          })
+          if (!depRes?.success) return depRes
+          const payRes = await window.electronAPI.dbAddFinancePayment(payMk, ridDep, {
+            amount: gross,
+            payment_date: r.transaction_date || new Date().toISOString().slice(0, 10),
+            payment_method: r.payment_method || 'cash',
+            notes: `${r.notes || ''} (موافقة إيداع معلق — مستقطعات يومية)`.trim(),
+            branch: branchFilter || r.branch || null,
+            created_by_user_id: r.created_by_user_id ?? null,
+            created_by_username: r.created_by_username ?? null,
+            skip_treasury: true,
+          })
+          if (!payRes?.success) return payRes
+        }
         await promoteOfficePendingDailyWithholding(payMk, ridDep)
+      } else {
+        const payRes = await window.electronAPI.dbAddFinancePayment(payMk, ridDep, {
+          amount: pendingAmt,
+          payment_date: r.transaction_date || new Date().toISOString().slice(0, 10),
+          payment_method: r.payment_method || 'cash',
+          notes: `${r.notes || ''} (موافقة إيداع معلق)`.trim(),
+          branch: branchFilter || r.branch || null,
+          created_by_user_id: r.created_by_user_id ?? null,
+          created_by_username: r.created_by_username ?? null,
+        })
+        if (!payRes?.success) return payRes
+        if (payMk === 'office_service') {
+          await promoteOfficePendingDailyWithholding(payMk, ridDep)
+        }
       }
     } else {
       const txRes = await createTreasuryTransaction({
@@ -2044,27 +2473,7 @@ export const rejectPendingTreasuryRequest = async (req, options = {}) => {
       const mk = (r.linked_module_key || '').trim()
       const rid = (r.linked_request_id || '').trim()
       if (typ === 'deposit' && mk && rid && mk !== 'inventory_sale') {
-        const amt = Number(r.amount || 0)
-        if (amt > 0) {
-          const detail = await getFinanceRequestDetails(mk, rid)
-          if (detail && detail.paid_amount != null) {
-            const newPaid = Math.max(0, Math.round((Number(detail.paid_amount) - amt) * 100) / 100)
-            const price = Number(detail.price || 0)
-            await upsertFinanceRequest({
-              module_key: mk,
-              request_id: rid,
-              title: detail.title || '',
-              customer_name: detail.customer_name || '',
-              customer_phone: detail.customer_phone || '',
-              customer_national_id: detail.customer_national_id || '',
-              customer_address: detail.customer_address || '',
-              price,
-              paid_amount: newPaid,
-              branch: detail.branch,
-            })
-          }
-        }
-        await clearOfficePendingDailyWithholding(mk, rid, true)
+        await deleteFinanceRequest(mk, rid)
       }
     } catch (_) { /* فشل التعديل المحلي لا يمنع إتمام الرفض */ }
     return { success: true }
@@ -2147,9 +2556,21 @@ export const getFinanceSummary = async (branchFilter = null, skipSync = false) =
     const params = { branch: branchFilter || '' }
     if (skipSync) params.skip_sync = '1'
     const { data } = await api().get('/api/core/finance/dashboard/summary/', { params })
-    return data || { total_requests: 0, total_price: 0, total_paid: 0, total_remaining: 0, total_expenses: 0, total_client_money_remaining_with_us: 0 }
+    return data || { total_requests: 0, total_price: 0, total_paid: 0, total_remaining: 0, total_expenses: 0, total_service_expenses: 0, total_client_money_remaining_with_us: 0, net_profit: 0 }
   } catch (err) {
-    return { total_requests: 0, total_price: 0, total_paid: 0, total_remaining: 0, total_expenses: 0, total_client_money_remaining_with_us: 0 }
+    return { total_requests: 0, total_price: 0, total_paid: 0, total_remaining: 0, total_expenses: 0, total_service_expenses: 0, total_client_money_remaining_with_us: 0, net_profit: 0 }
+  }
+}
+
+export const deleteFinanceRequest = async (moduleKey, requestId) => {
+  if (isElectron() && !(await useApiForData())) {
+    return await window.electronAPI?.dbDeleteFinanceRequest?.(moduleKey, requestId) ?? { success: false, error: 'غير متاح' }
+  }
+  try {
+    await api().delete(`/api/core/finance/requests/${encodeURIComponent(moduleKey)}/${encodeURIComponent(requestId)}/`)
+    return { success: true }
+  } catch (err) {
+    return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
   }
 }
 
@@ -2197,6 +2618,22 @@ export const getFinanceExpensesTotalInPeriod = async (dateFrom, dateTo, branchFi
 }
 
 /** تقرير تقفيل الموظفين (سدادات/مصروفات الطلبات المالية حسب المستخدم والفترة). */
+export const getFinanceProfitReport = async (dateFrom, dateTo, branchFilter = null) => {
+  if (isElectron() && !(await useApiForData())) {
+    if (typeof window.electronAPI?.dbGetFinanceProfitReport === 'function') {
+      return await window.electronAPI.dbGetFinanceProfitReport(dateFrom, dateTo, branchFilter)
+    }
+  }
+  try {
+    const { data } = await api().get('/api/core/finance/profit-report/', {
+      params: { date_from: dateFrom || '', date_to: dateTo || '', branch: branchFilter || '' },
+    })
+    return data || null
+  } catch (err) {
+    return null
+  }
+}
+
 export const getEmployeeClosingReport = async ({ dateFrom, dateTo, username = '', branchFilter = null } = {}) => {
   const payload = { dateFrom, dateTo, username, branchFilter }
   if (isElectron() && !(await useApiForData())) {
@@ -2219,22 +2656,44 @@ export const getEmployeeClosingReport = async ({ dateFrom, dateTo, username = ''
 }
 
 export const getMonthlyTargetsProgress = async (month = '', branchFilter = null) => {
+  if (isElectron() && !(await useApiForData())) {
+    const cached = await window.electronAPI.dbGetAppCache?.('monthly_targets_progress')
+    return cached || { month: '', targets: {} }
+  }
   try {
     const params = {}
     if (month) params.month = month
     if (branchFilter) params.branch = branchFilter
     const { data } = await api().get('/api/core/finance/monthly-targets/progress/', { params })
+    if (isElectron() && window.electronAPI?.dbSetAppCache) {
+      await window.electronAPI.dbSetAppCache('monthly_targets_progress', data || { month: '', targets: {} })
+    }
     return data || { month: '', targets: {} }
   } catch (_) {
+    if (isElectron() && window.electronAPI?.dbGetAppCache) {
+      const cached = await window.electronAPI.dbGetAppCache('monthly_targets_progress')
+      if (cached) return cached
+    }
     return { month: '', targets: {} }
   }
 }
 
 export const getMonthlyTargetsSettings = async () => {
+  if (isElectron() && !(await useApiForData())) {
+    const cached = await window.electronAPI.dbGetAppCache?.('monthly_targets_settings')
+    return cached || { monthly_targets: {} }
+  }
   try {
     const { data } = await api().get('/api/manager/monthly-targets/')
+    if (isElectron() && window.electronAPI?.dbSetAppCache) {
+      await window.electronAPI.dbSetAppCache('monthly_targets_settings', data || { monthly_targets: {} })
+    }
     return data || { monthly_targets: {} }
   } catch (err) {
+    if (isElectron() && window.electronAPI?.dbGetAppCache) {
+      const cached = await window.electronAPI.dbGetAppCache('monthly_targets_settings')
+      if (cached) return cached
+    }
     return { monthly_targets: {}, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
   }
 }
@@ -2276,7 +2735,19 @@ export const getFinanceRequests = async (search = '', moduleKey = '', status = '
     const params = { search, module_key: moduleKey, status, branch: branchFilter || '' }
     if (skipSync) params.skip_sync = '1'
     const { data } = await api().get('/api/core/finance/requests/', { params })
-    return data || []
+    return (data || []).map((r) => {
+      const s = String(r?.status || '').trim().toLowerCase()
+      const cancelled = s === 'cancelled' || s === 'ملغي'
+      if (!cancelled) return r
+      return {
+        ...r,
+        status: 'cancelled',
+        price: 0,
+        paid_amount: 0,
+        remaining_amount: 0,
+        extra_payload: null,
+      }
+    })
   } catch (err) {
     return []
   }

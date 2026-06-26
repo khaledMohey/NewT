@@ -5,6 +5,8 @@ import AutoCompleteInput from '../../components/AutoCompleteInput'
 import LogoImg from '../../components/LogoImg'
 import BranchFilter from '../../components/BranchFilter'
 import NeighborhoodSelect from '../../components/NeighborhoodSelect'
+import ReceiptNumberField from '../../components/ReceiptNumberField'
+import { validateReceiptNumber } from '../../utils/receiptNumber'
 
 const REGISTRATION_TYPES = {
   owner: { id: 'owner', title: 'صاحب', label: 'صاحب' },
@@ -25,6 +27,7 @@ const initialPharmacistData = {
   graduation_year: '',
   intruders_committee: false,
   manager_registered_before: false,
+  receipt_number: '',
 }
 
 const initialRequestData = {
@@ -198,6 +201,8 @@ const PharmacistRegistration = ({ pageTitle = 'تسجيل صيدلي', pageSubti
     e.preventDefault()
     setError('')
     setSuccess('')
+    const receiptErr = validateReceiptNumber(pharmacistData.receipt_number)
+    if (receiptErr) { setError(receiptErr); return }
     setLoading(true)
     try {
       const payload = {
@@ -439,7 +444,12 @@ const PharmacistRegistration = ({ pageTitle = 'تسجيل صيدلي', pageSubti
                   </div>
                 </div>
 
-                <div className="pt-6 border-t border-white/10">
+                <ReceiptNumberField
+                  className="pt-6 border-t border-white/10 md:col-span-2"
+                  value={pharmacistData.receipt_number}
+                  onChange={(v) => setPharmacistData((p) => ({ ...p, receipt_number: v }))}
+                />
+                <div className="pt-6 border-t border-white/10 md:col-span-2">
                   <button
                     type="submit"
                     disabled={loading}

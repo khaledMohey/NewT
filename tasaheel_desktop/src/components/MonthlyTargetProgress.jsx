@@ -6,6 +6,8 @@ const TITLES = {
   orders: 'تارجت الطلبات',
   offers: 'تارجت العروض',
   efficiency: 'تارجت رفع كفاءة',
+  office_services: 'تارجت الخدمات المكتبية',
+  manager_registration: 'تارجت تسجيل مدير',
 }
 
 const fmt = (n) => Number(n || 0).toFixed(2)

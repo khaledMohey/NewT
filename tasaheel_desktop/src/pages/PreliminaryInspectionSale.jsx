@@ -6,6 +6,8 @@ import AutoCompleteInput from '../components/AutoCompleteInput'
 import LogoImg from '../components/LogoImg'
 import BranchFilter from '../components/BranchFilter'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
+import ReceiptNumberField from '../components/ReceiptNumberField'
+import { validateReceiptNumber } from '../utils/receiptNumber'
 import {
   migrateLegacyNotes,
   mergeDraftIntoStoredNotes,
@@ -13,6 +15,10 @@ import {
   getNoteAuthorFromWindow,
 } from '../utils/timestampedNotes'
 import TimestampedNotesBlock from '../components/TimestampedNotesBlock'
+import OrderClassSelect from '../components/OrderClassSelect'
+import MarketingRecordsSidebarFilters from '../components/MarketingRecordsSidebarFilters'
+import { filterMarketingOfferRecords, getRecordOrderClass, normalizeOrderClass } from '../utils/orderClass'
+import { applyMoneyFieldChange, formatMoneyFieldsInObject } from '../utils/numberFormat'
 
 const initialClientData = {
   client_name: '',
@@ -29,7 +35,7 @@ const initialClientData = {
   notes_log: [],
   registration_date: '',
   is_done: false,
-  offer_category: '',
+  receipt_number: '',
 }
 
 const initialPharmacistData = {
@@ -44,6 +50,7 @@ const initialPharmacistData = {
 }
 
 const initialMarketingData = {
+  order_class: '',
   address: '',
   shop_area: '',
   shop_finishing: '',
@@ -60,21 +67,25 @@ const initialMarketingData = {
   location: '',
 }
 
-const Input = ({ label, name, value, onChange, type = 'text', placeholder = '', required = false, ...rest }) => (
+const Input = ({ label, name, value, onChange, type = 'text', placeholder = '', required = false, formatNumber = false, ...rest }) => {
+  if (formatNumber) {
+    const handleChange = (e) => {
+      onChange({ target: { name, value: applyMoneyFieldChange(name, e.target.value) } })
+    }
+    return (
+      <div>
+        <label className="block text-sm font-medium text-slate-400 mb-1">{label}{required && <span className="text-red-500 text-xs mr-0.5">*</span>}</label>
+        <input name={name} inputMode="decimal" lang="en" autoComplete="off" value={value ?? ''} onChange={handleChange} placeholder={placeholder} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500" required={required} {...rest} />
+      </div>
+    )
+  }
+  return (
   <div>
     <label className="block text-sm font-medium text-slate-400 mb-1">{label}{required && <span className="text-red-500 text-xs mr-0.5">*</span>}</label>
-    <input
-      name={name}
-      value={value ?? ''}
-      onChange={onChange}
-      type={type}
-      placeholder={placeholder}
-      className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500"
-      required={required}
-      {...rest}
-    />
+    <input name={name} value={value ?? ''} onChange={onChange} type={type} placeholder={placeholder} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500" required={required} {...rest} />
   </div>
-)
+  )
+}
 
 const buildMapsUrl = (address) => {
   const trimmed = (address || '').trim()
@@ -103,12 +114,15 @@ const PreliminaryInspectionSale = () => {
   const messageRef = useRef(null)
   const [sortOrder, setSortOrder] = useState('newest_first')
   const [clientNotesDraft, setClientNotesDraft] = useState('')
+  const [classFilter, setClassFilter] = useState('')
+  const [statusFilter, setStatusFilter] = useState('')
 
   const sortedRecords = useMemo(() => {
     const dateKey = (r) => (r.updated_at || r.created_at || '').toString()
-    const sorted = [...savedRecords].sort((a, b) => dateKey(b).localeCompare(dateKey(a)))
+    const list = filterMarketingOfferRecords(savedRecords, { classFilter, statusFilter })
+    const sorted = [...list].sort((a, b) => dateKey(b).localeCompare(dateKey(a)))
     return sortOrder === 'oldest_first' ? sorted.reverse() : sorted
-  }, [savedRecords, sortOrder])
+  }, [savedRecords, sortOrder, classFilter, statusFilter])
 
   const fetchSavedRecords = async (search) => {
     const q = (search !== undefined ? search : recordsSearch).trim()
@@ -152,7 +166,7 @@ const PreliminaryInspectionSale = () => {
     if (selectedRecord) {
       const cd = selectedRecord.client_data || {}
       const merged = migrateLegacyNotes(
-        { ...initialClientData, ...cd },
+        formatMoneyFieldsInObject({ ...initialClientData, ...cd }),
         'notes',
         'notes_log',
         selectedRecord.updated_at || selectedRecord.created_at
@@ -164,7 +178,12 @@ const PreliminaryInspectionSale = () => {
       })
       setClientNotesDraft('')
       setPharmacistData({ ...initialPharmacistData, ...(selectedRecord.pharmacist_data || {}) })
-      setMarketingData({ ...initialMarketingData, ...(selectedRecord.marketing_data || {}) })
+      const md = selectedRecord.marketing_data || {}
+      setMarketingData(formatMoneyFieldsInObject({
+        ...initialMarketingData,
+        ...md,
+        order_class: normalizeOrderClass(md.order_class || md.class || cd.offer_category),
+      }))
     }
   }, [selectedRecord])
 
@@ -229,19 +248,25 @@ const PreliminaryInspectionSale = () => {
     e.preventDefault()
     setError('')
     setSuccess('')
+    const receiptErr = validateReceiptNumber(clientData.receipt_number)
+    if (receiptErr) { setError(receiptErr); return }
     setLoading(true)
     try {
       const author = getNoteAuthorFromWindow()
       const workingClient = mergeDraftIntoStoredNotes(clientData, 'notes', 'notes_log', clientNotesDraft, { by: author })
       const payload = {
         id: selectedRecord?.id,
-        client_data: {
+        client_data: formatMoneyFieldsInObject({
           ...workingClient,
           registration_date: workingClient.registration_date || (!selectedRecord?.id ? new Date().toISOString().split('T')[0] : ''),
           is_done: !!workingClient.is_done,
-        },
+          offer_category: normalizeOrderClass(marketingData.order_class),
+        }),
         pharmacist_data: pharmacistData,
-        marketing_data: marketingData,
+        marketing_data: formatMoneyFieldsInObject({
+          ...marketingData,
+          order_class: normalizeOrderClass(marketingData.order_class),
+        }),
         price: 0,
         paid_amount: 0,
         media_json: { video: mediaVideo?.name || null, images: mediaImages.filter(Boolean).map((f) => f?.name).filter(Boolean) },
@@ -384,6 +409,16 @@ const PreliminaryInspectionSale = () => {
                   <option value="oldest_first">من الأقدم للأحدث</option>
                 </select>
               </div>
+              <MarketingRecordsSidebarFilters
+                classFilter={classFilter}
+                onClassFilterChange={setClassFilter}
+                statusFilter={statusFilter}
+                onStatusFilterChange={setStatusFilter}
+                onClear={() => {
+                  setClassFilter('')
+                  setStatusFilter('')
+                }}
+              />
               <div className="max-h-40 overflow-y-auto space-y-1">
                 {fetchingRecords ? (
                   <p className="text-slate-500 text-sm py-2">جاري التحميل...</p>
@@ -401,6 +436,9 @@ const PreliminaryInspectionSale = () => {
                       }`}
                     >
                       {r.client_data?.client_name || r.pharmacist_data?.owner_name || r.id?.slice(0, 8)}
+                      {getRecordOrderClass(r) ? (
+                        <span className="text-amber-300/90 text-xs mr-1"> · Class {getRecordOrderClass(r)}</span>
+                      ) : null}
                     </div>
                   ))
                 )}
@@ -440,21 +478,7 @@ const PreliminaryInspectionSale = () => {
                     />
                     <Input label="وظيفة العميل" name="client_job" value={clientData.client_job} onChange={handleClientChange} />
                     <Input label="تليفون العميل" name="client_phone" value={clientData.client_phone} onChange={handleClientChange} required />
-                    <Input label="المبلغ المطلوب" name="requested_amount" type="number" value={clientData.requested_amount} onChange={handleClientChange} placeholder="رقم العميل — لا يظهر في الماليات" />
-                    <div>
-                      <label className="block text-sm font-medium text-slate-400 mb-1">الفئة</label>
-                      <select
-                        name="offer_category"
-                        value={clientData.offer_category || ''}
-                        onChange={handleClientChange}
-                        className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white focus:outline-none focus:border-cyan-500"
-                      >
-                        <option value="">— اختر —</option>
-                        <option value="A">A</option>
-                        <option value="B">B</option>
-                        <option value="C">C</option>
-                      </select>
-                    </div>
+                    <Input label="المبلغ المطلوب" name="requested_amount" formatNumber value={clientData.requested_amount} onChange={handleClientChange} placeholder="رقم العميل — لا يظهر في الماليات" />
                     <Input label="حالة الطلب" name="order_status" value={clientData.order_status} onChange={handleClientChange} />
                     <Input label="صفة العميل" name="client_role" value={clientData.client_role} onChange={handleClientChange} />
                     <Input label="تاريخ تسجيل الطلب" name="registration_date" type="date" value={clientData.registration_date || (!selectedRecord?.id ? new Date().toISOString().split('T')[0] : '')} onChange={handleClientChange} />
@@ -510,6 +534,12 @@ const PreliminaryInspectionSale = () => {
                     <span className="w-1 h-6 rounded-full bg-cyan-500" />
                     ٣ — بيانات التسويق
                   </h2>
+                  <div className="mb-4 max-w-xs">
+                    <OrderClassSelect
+                      value={marketingData.order_class}
+                      onChange={(v) => setMarketingData((p) => ({ ...p, order_class: v }))}
+                    />
+                  </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="md:col-span-2">
                       <Input label="العنوان" name="address" value={marketingData.address} onChange={handleMarketingChange} />
@@ -530,7 +560,7 @@ const PreliminaryInspectionSale = () => {
                     <Input label="تشطيب المحل" name="shop_finishing" value={marketingData.shop_finishing} onChange={handleMarketingChange} />
                     <Input label="نوع العرض" name="offer_type" value={marketingData.offer_type} onChange={handleMarketingChange} />
                     <Input label="تفاصيل الإيجار" name="rent_details" value={marketingData.rent_details} onChange={handleMarketingChange} />
-                    <Input label="المبلغ المطلوب للبيع" name="required_selling_price" value={marketingData.required_selling_price} onChange={handleMarketingChange} />
+                    <Input label="المبلغ المطلوب للبيع" name="required_selling_price" formatNumber value={marketingData.required_selling_price} onChange={handleMarketingChange} />
                     <Input label="شارع رئيسي أو فرعي؟" name="main_or_secondary_street" value={marketingData.main_or_secondary_street} onChange={handleMarketingChange} />
                     <Input label="عدد الأدوار" name="floors_count" value={marketingData.floors_count} onChange={handleMarketingChange} />
                     <Input label="متوسط مبيعات أقرب صيدلية" name="avg_sales_nearest_pharmacy" value={marketingData.avg_sales_nearest_pharmacy} onChange={handleMarketingChange} />
@@ -574,7 +604,12 @@ const PreliminaryInspectionSale = () => {
                   </div>
                 </div>
 
-                <div className="pt-6 border-t border-white/10">
+                <ReceiptNumberField
+                  className="pt-6 border-t border-white/10 md:col-span-2"
+                  value={clientData.receipt_number}
+                  onChange={(v) => setClientData((p) => ({ ...p, receipt_number: v }))}
+                />
+                <div className="pt-6 border-t border-white/10 md:col-span-2">
                   <button
                     type="submit"
                     disabled={loading}

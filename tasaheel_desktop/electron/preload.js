@@ -19,6 +19,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   syncPull: () => ipcRenderer.invoke('sync:pull'),
   syncFull: () => ipcRenderer.invoke('sync:full'),
   syncIsOnline: () => ipcRenderer.invoke('sync:isOnline'),
+  onConnectionChanged: (cb) => {
+    const handler = (_e, payload) => { try { cb(payload?.online) } catch (err) {} }
+    ipcRenderer.on('connection:changed', handler)
+    return () => ipcRenderer.removeListener('connection:changed', handler)
+  },
+  onSyncProgress: (cb) => {
+    const handler = (_e, payload) => { try { cb(payload || {}) } catch (err) {} }
+    ipcRenderer.on('sync:progress', handler)
+    return () => ipcRenderer.removeListener('sync:progress', handler)
+  },
   syncTreasuryNow: () => ipcRenderer.invoke('sync:treasuryNow'),
   onTreasurySynced: (cb) => {
     const handler = () => { try { cb() } catch (e) {} }
@@ -111,6 +121,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   dbCreateEmployeeHoliday: (data) => ipcRenderer.invoke('db:createEmployeeHoliday', data),
   dbUpdateEmployeeHoliday: (id, data) => ipcRenderer.invoke('db:updateEmployeeHoliday', id, data),
   dbDeleteEmployeeHoliday: (id) => ipcRenderer.invoke('db:deleteEmployeeHoliday', id),
+  dbGetEmployeeCustodyRecords: (branch, status) => ipcRenderer.invoke('db:getEmployeeCustodyRecords', branch, status),
+  dbCreateEmployeeCustodyRecord: (data) => ipcRenderer.invoke('db:createEmployeeCustodyRecord', data),
+  dbReturnEmployeeCustodyRecord: (id, data) => ipcRenderer.invoke('db:returnEmployeeCustodyRecord', id, data),
+  dbDeleteEmployeeCustodyRecord: (id) => ipcRenderer.invoke('db:deleteEmployeeCustodyRecord', id),
+  dbGetEmployeeCustodyAccounts: (branch, status) => ipcRenderer.invoke('db:getEmployeeCustodyAccounts', branch, status),
+  dbGetEmployeeCustodyMovements: (accountId) => ipcRenderer.invoke('db:getEmployeeCustodyMovements', accountId),
+  dbIssueEmployeeCustody: (data) => ipcRenderer.invoke('db:issueEmployeeCustody', data),
+  dbReturnEmployeeCustody: (data) => ipcRenderer.invoke('db:returnEmployeeCustody', data),
+  dbAdjustCustodyRemainderToTreasury: (data) => ipcRenderer.invoke('db:adjustCustodyRemainderToTreasury', data),
+  dbSettleEmployeeCustody: (data) => ipcRenderer.invoke('db:settleEmployeeCustody', data),
   dbGetEmployeePayrollCycles: () => ipcRenderer.invoke('db:getEmployeePayrollCycles'),
   dbGetEmployeePayrollCycleLines: (cycleId) => ipcRenderer.invoke('db:getEmployeePayrollCycleLines', cycleId),
   dbComputeEmployeePayroll: (payload) => ipcRenderer.invoke('db:computeEmployeePayroll', payload),
@@ -135,6 +155,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   dbDeleteFinancePayment: (paymentId) => ipcRenderer.invoke('db:deleteFinancePayment', paymentId),
   dbUpdateFinancePayment: (paymentId, payload) => ipcRenderer.invoke('db:updateFinancePayment', paymentId, payload),
   dbDeleteFinanceExpense: (expenseId) => ipcRenderer.invoke('db:deleteFinanceExpense', expenseId),
+  dbDeleteFinanceRequest: (moduleKey, requestId) => ipcRenderer.invoke('db:deleteFinanceRequest', moduleKey, requestId),
   dbUpdateFinanceExpense: (expenseId, payload) => ipcRenderer.invoke('db:updateFinanceExpense', expenseId, payload),
   dbGetFinanceRequestTransactions: (moduleKey, requestId) => ipcRenderer.invoke('db:getFinanceRequestTransactions', moduleKey, requestId),
   dbGetEmployeeClosingReport: (payload) => ipcRenderer.invoke('db:getEmployeeClosingReport', payload),
@@ -181,4 +202,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
   dbGetLegalConsultations: (search, branch) => ipcRenderer.invoke('db:getLegalConsultations', search, branch),
   dbCreateLegalConsultation: (data) => ipcRenderer.invoke('db:createLegalConsultation', data),
   dbUpdateLegalConsultation: (id, data) => ipcRenderer.invoke('db:updateLegalConsultation', id, data),
+
+  dbGetManagerRegistrationPharmacies: (branch) => ipcRenderer.invoke('db:getManagerRegistrationPharmacies', branch),
+  dbCreateManagerRegistrationPharmacy: (data) => ipcRenderer.invoke('db:createManagerRegistrationPharmacy', data),
+  dbUpdateManagerRegistrationPharmacy: (id, data) => ipcRenderer.invoke('db:updateManagerRegistrationPharmacy', id, data),
+  dbDeleteManagerRegistrationPharmacy: (id) => ipcRenderer.invoke('db:deleteManagerRegistrationPharmacy', id),
+  dbGetOfficeServiceTypesLocal: () => ipcRenderer.invoke('db:getOfficeServiceTypesLocal'),
+  dbAddOfficeServiceTypeLocal: (name, code) => ipcRenderer.invoke('db:addOfficeServiceTypeLocal', name, code),
+  dbDeleteOfficeServiceTypeLocal: (name) => ipcRenderer.invoke('db:deleteOfficeServiceTypeLocal', name),
+  dbSetAppCache: (key, obj) => ipcRenderer.invoke('db:setAppCache', key, obj),
+  dbGetAppCache: (key) => ipcRenderer.invoke('db:getAppCache', key),
 })

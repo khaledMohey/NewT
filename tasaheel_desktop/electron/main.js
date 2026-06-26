@@ -9,6 +9,60 @@ const safeLog = (fn, ...args) => { try { fn(...args) } catch (e) {} }
 let mainWindow
 let db
 let syncEngine
+let apiOnline = true
+let syncInProgress = false
+
+const SYNC_INTERVAL_MS = 5 * 60 * 1000
+const CONNECTION_CHECK_MS = 30 * 1000
+
+function notifyConnectionChanged(online) {
+  if (mainWindow?.webContents && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send('connection:changed', { online: !!online })
+  }
+}
+
+function emitSyncProgress(payload) {
+  if (mainWindow?.webContents && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send('sync:progress', payload || {})
+  }
+}
+
+async function runFullSync() {
+  if (syncInProgress) return { success: false, skipped: true }
+  syncInProgress = true
+  emitSyncProgress({ phase: 'start' })
+  const results = { success: false }
+  try {
+    if (db?.sqliteOnlyMode) {
+      await db._syncOfflineToPg().catch((e) => safeLog(console.error, 'DB sync:', e))
+    }
+    if (syncEngine && apiOnline) {
+      const syncRes = await syncEngine.syncStepByStep((p) => {
+        emitSyncProgress(p)
+        if (p.phase === 'step_done' && p.treasury && p.ok !== false) {
+          mainWindow?.webContents?.send('treasury:synced')
+        }
+      })
+      if (syncRes?.pull_treasury?.success && mainWindow?.webContents) {
+        mainWindow.webContents.send('treasury:synced')
+      }
+      results.success = true
+      results.sync = syncRes
+      emitSyncProgress({ phase: 'done' })
+    } else if (!syncEngine) {
+      results.success = false
+    } else {
+      results.success = true
+      results.offline = true
+    }
+  } catch (error) {
+    safeLog(console.error, 'Sync error:', error)
+    results.error = error?.message || String(error)
+  } finally {
+    syncInProgress = false
+  }
+  return results
+}
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -70,20 +124,42 @@ app.whenReady().then(async () => {
     syncEngine = db ? new SyncEngine(db) : null
     safeLog(console.log, 'Sync engine initialized')
     
-    // Start sync interval (every 2 minutes) + initial sync when online
+    // مزامنة دورية كل 5 دقائق + مراقبة اتصال API
     const runSync = async () => {
+      if (syncInProgress) return
       try {
-        const isOnline = syncEngine ? await syncEngine.checkOnline() : (db?.pool != null)
-        if (db?.pool) await db._syncOfflineToPg().catch((e) => safeLog(console.error, 'DB sync:', e))
-        if (syncEngine && isOnline) {
-          const result = await syncEngine.sync()
-          if (result?.treasury?.pull?.success && mainWindow?.webContents) mainWindow.webContents.send('treasury:synced')
+        if (syncEngine) {
+          const online = await syncEngine.checkOnline()
+          const was = apiOnline
+          apiOnline = !!online
+          if (was !== apiOnline) notifyConnectionChanged(apiOnline)
+          if (apiOnline && was === false) {
+            await runFullSync()
+            return
+          }
         }
+        if (apiOnline) await runFullSync()
       } catch (error) { safeLog(console.error, 'Sync error:', error) }
     }
+
+    const monitorConnection = async () => {
+      if (!syncEngine || syncInProgress) return
+      try {
+        const online = await syncEngine.checkOnline()
+        const was = apiOnline
+        apiOnline = !!online
+        if (was !== apiOnline) {
+          notifyConnectionChanged(apiOnline)
+          if (apiOnline) await runFullSync()
+        }
+      } catch (_) {}
+    }
+
     if (db || syncEngine) {
-      setInterval(runSync, 60000)
+      setInterval(runSync, SYNC_INTERVAL_MS)
+      setInterval(monitorConnection, CONNECTION_CHECK_MS)
       setTimeout(runSync, 3000)
+      setTimeout(monitorConnection, 1500)
     }
   } catch (error) {
     safeLog(console.error, 'Sync engine initialization error:', error)
@@ -190,7 +266,8 @@ ipcMain.handle('db:getSyncStatus', async () => {
 })
 
 ipcMain.handle('db:getPendingOfflineCount', () => db?.getPendingOfflineCount?.() ?? 0)
-ipcMain.handle('db:isDbConnected', () => db?.isConnected?.() ?? false)
+ipcMain.handle('db:isDbConnected', () => apiOnline)
+ipcMain.handle('db:getApiOnline', () => apiOnline)
 ipcMain.handle('db:syncOfflineNow', async () => {
   if (!db) return { success: false }
   try {
@@ -212,8 +289,7 @@ ipcMain.handle('sync:pull', async () => {
 })
 
 ipcMain.handle('sync:isOnline', async () => {
-  if (!syncEngine) return false
-  return await syncEngine.checkOnline()
+  return !!apiOnline
 })
 
 ipcMain.handle('sync:treasuryNow', async () => {
@@ -226,24 +302,8 @@ ipcMain.handle('sync:treasuryNow', async () => {
 })
 
 ipcMain.handle('sync:full', async () => {
-  const results = { db: false, sync: false, treasury: false }
-  try {
-    if (db) {
-      await db._syncOfflineToPg()
-      results.db = true
-    }
-    if (syncEngine) {
-      const syncRes = await syncEngine.sync()
-      if (syncRes?.treasury?.pull?.success && mainWindow?.webContents) {
-        mainWindow.webContents.send('treasury:synced')
-      }
-      results.sync = true
-      results.treasury = !!syncRes?.treasury?.pull?.success
-    }
-    return { success: true, ...results }
-  } catch (e) {
-    return { success: false, error: e?.message || String(e), ...results }
-  }
+  if (syncEngine) apiOnline = await syncEngine.checkOnline()
+  return runFullSync()
 })
 
 ipcMain.handle('auth:setToken', (event, token) => {
@@ -842,6 +902,96 @@ ipcMain.handle('db:deleteEmployeeHoliday', async (event, id) => {
   }
 })
 
+ipcMain.handle('db:getEmployeeCustodyRecords', async (event, branch, status) => {
+  if (!db) return []
+  try {
+    return await db.getEmployeeCustodyRecords({ branchFilter: branch || null, status: status || '' })
+  } catch (error) {
+    return []
+  }
+})
+
+ipcMain.handle('db:createEmployeeCustodyRecord', async (event, data) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.createEmployeeCustodyRecord(data)
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('db:returnEmployeeCustodyRecord', async (event, id, data) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.returnEmployeeCustodyRecord(id, data)
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('db:deleteEmployeeCustodyRecord', async (event, id) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.deleteEmployeeCustodyRecord(id)
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('db:getEmployeeCustodyAccounts', async (event, branch, status) => {
+  if (!db) return []
+  try {
+    return await db.getEmployeeCustodyAccounts({ branchFilter: branch || null, status: status || '' })
+  } catch (error) {
+    return []
+  }
+})
+
+ipcMain.handle('db:getEmployeeCustodyMovements', async (event, accountId) => {
+  if (!db) return []
+  try {
+    return await db.getEmployeeCustodyMovements(accountId)
+  } catch (error) {
+    return []
+  }
+})
+
+ipcMain.handle('db:issueEmployeeCustody', async (event, data) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.issueEmployeeCustody(data)
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('db:settleEmployeeCustody', async (event, data) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.settleEmployeeCustody(data)
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('db:returnEmployeeCustody', async (event, data) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.returnEmployeeCustody(data)
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
+ipcMain.handle('db:adjustCustodyRemainderToTreasury', async (event, data) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    return await db.adjustCustodyRemainderToTreasury(data)
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
 ipcMain.handle('db:getEmployeePayrollCycles', async () => {
   if (!db) return []
   try {
@@ -1231,6 +1381,20 @@ ipcMain.handle('db:deleteFinanceExpense', async (event, expenseId) => {
   }
 })
 
+ipcMain.handle('db:deleteFinanceRequest', async (event, moduleKey, requestId) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try {
+    const result = await db.deleteFinanceRequest(moduleKey, requestId)
+    if (result?.success && syncEngine) {
+      await syncEngine.pushFinanceRequestCancel(moduleKey, requestId)
+      await syncEngine.pushFinanceRequestSync()
+    }
+    return result
+  } catch (error) {
+    return { success: false, error: error.message }
+  }
+})
+
 ipcMain.handle('db:updateFinanceExpense', async (event, expenseId, payload) => {
   if (!db) return { success: false, error: 'DB unavailable' }
   try {
@@ -1327,4 +1491,41 @@ ipcMain.handle('db:createLegalConsultation', async (event, data) => {
 ipcMain.handle('db:updateLegalConsultation', async (event, id, data) => {
   if (!db) return { success: false, error: 'DB unavailable' }
   try { return await db.updateLegalConsultation(id, data) } catch (e) { return { success: false, error: e.message } }
+})
+
+ipcMain.handle('db:getManagerRegistrationPharmacies', async (event, branchFilter) => {
+  if (!db) return []
+  try { return await db.getManagerRegistrationPharmacies(branchFilter || null) } catch { return [] }
+})
+ipcMain.handle('db:createManagerRegistrationPharmacy', async (event, data) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try { return await db.createManagerRegistrationPharmacy(data) } catch (e) { return { success: false, error: e.message } }
+})
+ipcMain.handle('db:updateManagerRegistrationPharmacy', async (event, id, data) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try { return await db.updateManagerRegistrationPharmacy(id, data) } catch (e) { return { success: false, error: e.message } }
+})
+ipcMain.handle('db:deleteManagerRegistrationPharmacy', async (event, id) => {
+  if (!db) return { success: false, error: 'DB unavailable' }
+  try { return await db.deleteManagerRegistrationPharmacy(id) } catch (e) { return { success: false, error: e.message } }
+})
+ipcMain.handle('db:getOfficeServiceTypesLocal', async () => {
+  if (!db) return []
+  try { return await db.getOfficeServiceTypesLocal() } catch { return [] }
+})
+ipcMain.handle('db:addOfficeServiceTypeLocal', async (event, name, code) => {
+  if (!db) return { success: false }
+  try { return await db.addOfficeServiceTypeLocal(name, code || '') } catch (e) { return { success: false, error: e.message } }
+})
+ipcMain.handle('db:deleteOfficeServiceTypeLocal', async (event, name) => {
+  if (!db) return { success: false }
+  try { return await db.deleteOfficeServiceTypeLocal(name) } catch (e) { return { success: false, error: e.message } }
+})
+ipcMain.handle('db:setAppCache', async (event, key, obj) => {
+  if (!db) return
+  try { db.setAppCache(key, obj) } catch (_) {}
+})
+ipcMain.handle('db:getAppCache', async (event, key) => {
+  if (!db) return null
+  try { return db.getAppCache(key) } catch { return null }
 })

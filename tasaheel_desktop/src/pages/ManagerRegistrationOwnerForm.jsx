@@ -12,6 +12,8 @@ import {
   syncFinanceRequestRecord,
 } from '../api/dataApi'
 import { useToast } from '../contexts/ToastContext'
+import ReceiptNumberField from '../components/ReceiptNumberField'
+import { validateReceiptNumber, normalizeReceiptNumber } from '../utils/receiptNumber'
 
 const GOVERNORATE_OPTIONS = [
   'القاهرة', 'الجيزة', 'القليوبية', 'الإسكندرية', 'البحيرة', 'كفر الشيخ', 'الدقهلية',
@@ -30,6 +32,7 @@ const initialForm = {
   pharmacy_name: '',
   establishment_id: '',
   manager_needed_date: '',
+  receipt_number: '',
 }
 
 function toDateInputValue(s) {
@@ -78,6 +81,7 @@ export default function ManagerRegistrationOwnerForm() {
       pharmacy_name: (fd.pharmacy_name || '').trim(),
       establishment_id: (fd.establishment_id || '').trim(),
       manager_needed_date: toDateInputValue(rec?.manager_needed_date ?? fd.manager_needed_date),
+      receipt_number: (fd.receipt_number || '').trim(),
     })
     setEstablishmentSearch('')
     setErrors({})
@@ -101,6 +105,8 @@ export default function ManagerRegistrationOwnerForm() {
     if (generalNo && !/^\d+$/.test(generalNo)) e.owner_general_syndicate_number = 'أرقام فقط'
     const professionalNo = String(form.owner_professional_license_number || '').trim()
     if (professionalNo && !/^\d+$/.test(professionalNo)) e.owner_professional_license_number = 'أرقام فقط'
+    const receiptErr = validateReceiptNumber(form.receipt_number)
+    if (receiptErr) e.receipt_number = receiptErr
     setErrors(e)
     return Object.keys(e).length === 0
   }
@@ -129,6 +135,7 @@ export default function ManagerRegistrationOwnerForm() {
         pharmacy_name: (form.pharmacy_name || '').trim(),
         establishment_id: (form.establishment_id || '').trim() || undefined,
         manager_needed_date: managerNeededDate,
+        receipt_number: normalizeReceiptNumber(form.receipt_number),
       },
       manager_needed_date: managerNeededDate || null,
     }
@@ -163,7 +170,10 @@ export default function ManagerRegistrationOwnerForm() {
           payload: {
             price: 0,
             paid_amount: 0,
-            client_data: { client_name: form.owner_name.trim() },
+            client_data: {
+              client_name: form.owner_name.trim(),
+              receipt_number: normalizeReceiptNumber(form.receipt_number),
+            },
           },
         })
       }
@@ -362,6 +372,14 @@ export default function ManagerRegistrationOwnerForm() {
               </p>
             </div>
           </div>
+
+          <ReceiptNumberField
+            className="md:col-span-2 mt-6"
+            value={form.receipt_number}
+            onChange={(v) => setField('receipt_number', v)}
+            inputClassName={inputClass}
+          />
+          {errors.receipt_number && <p className="text-red-400 text-xs mt-1 md:col-span-2">{errors.receipt_number}</p>}
 
           <div className="mt-8 flex flex-wrap gap-3">
             {selectedListRequestId ? (
