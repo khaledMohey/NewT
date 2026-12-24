@@ -6,6 +6,7 @@ import { ThemeProvider, useTheme } from './contexts/ThemeContext'
 import { ToastProvider } from './contexts/ToastContext'
 import { LanguageProvider } from './contexts/LanguageContext'
 import ProtectedRoute from './components/ProtectedRoute'
+import { PHARMACY_LICENSE_ACCESS_CODES } from './config/dashboardPermissions'
 import Navbar from './components/Navbar'
 import Login from './pages/Login'
 import EmployeeRegistration from './pages/EmployeeRegistration'
@@ -14,11 +15,15 @@ import SyncStatus from './components/SyncStatus'
 import CustomersList from './pages/CustomersList'
 import EstablishmentsList from './pages/EstablishmentsList'
 import PharmacyLicenses from './pages/PharmacyLicenses'
+import PharmacyLicenseCustomers from './pages/PharmacyLicenseCustomers'
+import PharmacyLicenseAlerts from './pages/PharmacyLicenseAlerts'
+import PharmacyLicenseDashboard from './pages/PharmacyLicenseDashboard'
 import StoreLicenses from './pages/StoreLicenses'
 import MarketingOrders from './pages/MarketingOrders'
 import TashteebatOrders from './pages/TashteebatOrders'
 import EfficiencyImprovement from './pages/EfficiencyImprovement'
 import OfficeServices from './pages/OfficeServices'
+import OfficeWarehouse from './pages/OfficeWarehouse'
 import ManagerRegistration from './pages/ManagerRegistration'
 import ManagerRegistrationPharmacyForm from './pages/ManagerRegistrationPharmacyForm'
 import ManagerRegistrationOwnerForm from './pages/ManagerRegistrationOwnerForm'
@@ -55,6 +60,7 @@ import Dashboard from './pages/Dashboard'
 import MonthlyTargetsAdmin from './pages/MonthlyTargetsAdmin'
 import AdminDataReset from './pages/AdminDataReset'
 import LogoImg from './components/LogoImg'
+import AuthSessionGuard from './components/AuthSessionGuard'
 import { getLogoSrc } from './utils/logoUrl'
 import { refreshApiConnectionState, onApiConnectionChange } from './api/dataApi'
 import i18n from './i18n'
@@ -116,7 +122,8 @@ function App() {
     <ToastProvider>
     <AuthProvider>
       <Router>
-        <div className="min-h-screen bg-gradient-to-br from-blue-50 to-blue-100 relative">
+        <AuthSessionGuard />
+        <div className="min-h-screen bg-slate-950 relative">
           {/* خلفية اللوجو - طبقة blur */}
           <LogoBackground />
           <div className="relative z-10">
@@ -130,12 +137,16 @@ function App() {
             <Route path="/admin/data-reset" element={<ProtectedRoute adminOnly><AdminDataReset /></ProtectedRoute>} />
             <Route path="/customers" element={<ProtectedRoute permission="customers"><CustomersList /></ProtectedRoute>} />
             <Route path="/establishments" element={<ProtectedRoute permission="establishments"><EstablishmentsList /></ProtectedRoute>} />
-            <Route path="/pharmacy-licenses" element={<ProtectedRoute permission="pharmacy-licenses"><PharmacyLicenses /></ProtectedRoute>} />
+            <Route path="/pharmacy-licenses" element={<ProtectedRoute permissionAny={PHARMACY_LICENSE_ACCESS_CODES}><PharmacyLicenses /></ProtectedRoute>} />
+            <Route path="/pharmacy-licenses/customers" element={<ProtectedRoute permissionAny={PHARMACY_LICENSE_ACCESS_CODES}><PharmacyLicenseCustomers /></ProtectedRoute>} />
+            <Route path="/pharmacy-licenses/alerts" element={<ProtectedRoute permissionAny={PHARMACY_LICENSE_ACCESS_CODES}><PharmacyLicenseAlerts /></ProtectedRoute>} />
+            <Route path="/pharmacy-licenses/dashboard" element={<ProtectedRoute permissionAny={PHARMACY_LICENSE_ACCESS_CODES}><PharmacyLicenseDashboard /></ProtectedRoute>} />
             <Route path="/store-licenses" element={<ProtectedRoute permission="store-licenses"><StoreLicenses /></ProtectedRoute>} />
             <Route path="/marketing-orders" element={<ProtectedRoute permission="marketing-orders"><MarketingOrders /></ProtectedRoute>} />
             <Route path="/tashteebat-orders" element={<ProtectedRoute permission="marketing-orders"><TashteebatOrders /></ProtectedRoute>} />
             <Route path="/efficiency-improvement" element={<ProtectedRoute permission="marketing-orders"><EfficiencyImprovement /></ProtectedRoute>} />
             <Route path="/office-services" element={<ProtectedRoute permissionAny={['office-services', 'marketing-orders']}><OfficeServices /></ProtectedRoute>} />
+            <Route path="/office-warehouse" element={<ProtectedRoute permissionAny={['office-warehouse', 'office-services', 'marketing-orders']}><OfficeWarehouse /></ProtectedRoute>} />
             <Route path="/manager-registration" element={<ProtectedRoute permissionAny={['manager-registration', 'marketing-orders']}><ManagerRegistration /></ProtectedRoute>} />
             <Route path="/manager-registration/pharmacies" element={<ProtectedRoute permissionAny={['manager-registration', 'marketing-orders']}><ManagerRegistrationPharmacyForm /></ProtectedRoute>} />
             <Route path="/manager-registration/owner" element={<ProtectedRoute permissionAny={['manager-registration', 'marketing-orders']}><ManagerRegistrationOwnerForm /></ProtectedRoute>} />

@@ -1,9 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useToast } from '../contexts/ToastContext'
 import { useAuth } from '../contexts/AuthContext'
 import LoadingSpinner from '../components/LoadingSpinner'
 import DataTable from '../components/DataTable'
+import FilterableReportTable, {
+  countActiveColumnFilters,
+  filterReportRows,
+} from '../components/reports/FilterableReportTable'
 import BranchFilter from '../components/BranchFilter'
 import { branchLabelShortAr } from '../utils/branchLabels'
 import { buildFinanceReceiptMap, enrichTreasuryRowsWithReceipt, parseFinanceLinkFromTreasuryNotes } from '../utils/treasuryReceiptNumber'
@@ -65,6 +69,10 @@ import { printHtmlDocument } from '../utils/openHtmlDocument'
 import { CUSTODY_TREASURY_SECTION } from '../utils/custodyConstants'
 import { printCustodyIssueReceipt } from '../utils/custodyIssuePrint'
 import { normalizeReceiptNumber } from '../utils/receiptNumber'
+import { akTechCreditHtml } from '../utils/akTechBrand'
+
+const receiptAkTechCredit = (thermal) =>
+  akTechCreditHtml({ logoHeight: thermal ? 22 : 30, fontSize: thermal ? 9 : 11, marginTop: thermal ? 4 : 8 })
 
 const isCustodyTreasuryType = (type) => type === 'custody_issue' || type === 'custody_return'
 
@@ -229,6 +237,7 @@ ${customerName ? `<div class="customer">اسم العميل: ${escReceipt(custom
 <div class="nizair"><div class="nh">نظير</div>${nizairHtml}</div>
 <hr class="rule" />
 <p class="footer">شكراً لتعاملكم معنا</p>
+${receiptAkTechCredit(thermal)}
 </div>`
     : `<div class="sheet"><div class="card">
 ${receiptLogoMarkup(logoUrl)}
@@ -242,6 +251,7 @@ ${customerName ? `<div class="customer">اسم العميل: ${escReceipt(custom
 <div class="meta">${escReceipt(dateStr)}</div>
 <div class="nizair"><div class="nh">نظير</div>${nizairHtml}</div>
 <p class="footer">شكراً لتعاملكم معنا</p>
+${receiptAkTechCredit(thermal)}
 </div></div>`
   return `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>إيصال — ${escReceipt(RECEIPT_COMPANY)}</title><style>${css}</style></head><body>${inner}<script>window.onload=function(){setTimeout(function(){window.print();},120);};<\/script></body></html>`
 }
@@ -309,6 +319,7 @@ ${customerName ? `<div class="customer">اسم العميل: ${escReceipt(custom
 <div class="nizair"><div class="nh">نظير</div>${nizairHtml}</div>
 <hr class="rule" />
 <p class="footer">شكراً لتعاملكم معنا</p>
+${receiptAkTechCredit(thermal)}
 </div>`
   }
   return `<div class="sheet"><div class="card">
@@ -323,6 +334,7 @@ ${customerName ? `<div class="customer">اسم العميل: ${escReceipt(custom
 <div class="meta">${escReceipt(dateStr)}</div>
 <div class="nizair"><div class="nh">نظير</div>${nizairHtml}</div>
 <p class="footer">شكراً لتعاملكم معنا</p>
+${receiptAkTechCredit(thermal)}
 </div></div>`
 }
 
@@ -349,7 +361,7 @@ const formatTreasuryDateTime = (v) => {
 /** محتوى مطبوعة حركة الخزنة (يُستخدم في نافذة الطباعة والمعاينة). */
 const buildTreasuryMovementInnerHtml = (thermal, row, paymentMethodLabel) => {
   const logoUrl = resolveReceiptLogoUrl()
-  const amountDisplay = Number(row.amount || 0).toLocaleString('ar-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  const amountDisplay = formatMoneyDisplay(row.amount || 0)
   const txDate = escReceipt(String(row.transaction_date || '').slice(0, 10) || '—')
   const typeAr = escReceipt(treasuryTypeLabelAr(row.transaction_type))
   const pm = escReceipt(paymentMethodLabel || row.payment_method || '—')
@@ -373,7 +385,7 @@ const buildTreasuryMovementInnerHtml = (thermal, row, paymentMethodLabel) => {
   const updatedAt = escReceipt(formatTreasuryDateTime(row.updated_at))
   const printedAt = escReceipt(new Date().toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' }))
   const expFrom = row.expense_from_amount != null && row.expense_from_amount !== ''
-    ? Number(row.expense_from_amount).toLocaleString('ar-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    ? formatMoneyDisplay(row.expense_from_amount)
     : ''
   const expFromRow = expFrom
     ? (thermal
@@ -405,6 +417,7 @@ ${expFromRow}
 <hr class="rule" />
 <div class="meta">أُنشئت: ${createdAt}<br/>آخر تحديث: ${updatedAt}<br/>طباعة: ${printedAt}</div>
 <p class="footer">مطابقة للسجل — ${idFull}</p>
+${receiptAkTechCredit(true)}
 </div>`
   }
 
@@ -436,6 +449,7 @@ ${expFromRow}
 <span><em>وقت الطباعة:</em> ${printedAt}</span>
 </div>
 <p class="footer">وثيقة مرجعية لحركة مسجلة في الخزنة — تساهيل</p>
+${receiptAkTechCredit(false)}
 </div></div>`
 }
 
@@ -546,6 +560,7 @@ thead th{background:#f1f5f9}tfoot td{font-weight:700;background:#f8fafc}
     <tfoot><tr><td>الإجمالي</td><td>${Number(t.requests_count || 0)}</td><td>${formatMoney(t.paid_total || 0)}</td><td>${formatMoney(t.deposits_total || 0)}</td><td>${formatMoney(t.paid_plus_deposits || 0)}</td><td>${formatMoney(t.expenses_total || 0)}</td><td>${formatMoney(t.profit || 0)}</td><td>—</td></tr></tfoot>
   </table>
   <div class="foot">وقت الطباعة: ${printedAt}</div>
+  ${receiptAkTechCredit(thermal)}
 </div>`
   return `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>حسابات الأقسام — ${escReceipt(RECEIPT_COMPANY)}</title><style>${css}</style></head><body>${inner}<script>window.onload=function(){setTimeout(function(){window.print();},120);};<\/script></body></html>`
 }
@@ -605,36 +620,46 @@ ${r} .mono { font-family: ui-monospace, monospace; font-size: 11px; }
   return base + (thermal ? thermalCss : a4Css)
 }
 
+const extraPayloadCache = new WeakMap()
+
+const getParsedExtraPayload = (row) => {
+  if (!row || typeof row !== 'object') return {}
+  if (extraPayloadCache.has(row)) return extraPayloadCache.get(row)
+  let parsed = {}
+  try {
+    const raw = row.extra_payload
+    if (raw) parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
+    if (!parsed || typeof parsed !== 'object') parsed = {}
+  } catch {
+    parsed = {}
+  }
+  extraPayloadCache.set(row, parsed)
+  return parsed
+}
+
 /** مستقطعات يومية من extra_payload (لا تمر على الخزنة) */
 const parseFinanceExtraPayload = (row) => {
-  const raw = row?.extra_payload
-  if (!raw) return { amount: null, reason: '' }
-  try {
-    const o = typeof raw === 'string' ? JSON.parse(raw) : raw
-    const v = o?.daily_withholding
-    const reason = String(o?.daily_withholding_reason || '').trim()
-    if (v === undefined || v === null || v === '') return { amount: null, reason }
-    const n = Number(v)
-    return {
-      amount: Number.isNaN(n) || n < 0 ? null : n,
-      reason,
-    }
-  } catch {
-    return { amount: null, reason: '' }
+  const o = getParsedExtraPayload(row)
+  const v = o?.daily_withholding
+  const reason = String(o?.daily_withholding_reason || '').trim()
+  if (v === undefined || v === null || v === '') return { amount: null, reason }
+  const n = Number(v)
+  return {
+    amount: Number.isNaN(n) || n < 0 ? null : n,
+    reason,
   }
 }
 
 const getOfficeServiceExpenseBudget = (row) => {
-  if ((row?.module_key || '') !== 'office_service') return 0
-  try {
-    const raw = row?.extra_payload
-    const o = raw ? (typeof raw === 'string' ? JSON.parse(raw) : raw) : {}
-    const v = Number(o?.service_expenses || 0)
-    return Number.isNaN(v) || v < 0 ? 0 : v
-  } catch {
-    return 0
-  }
+  const mk = String(row?.module_key || '').trim()
+  if (!['office_service', 'pharmacy_license', 'pharmacy_licenses', 'legal_consultation'].includes(mk)) return 0
+  const o = getParsedExtraPayload(row)
+  const v = Number(o?.service_expenses || 0)
+  return Number.isNaN(v) || v < 0 ? 0 : v
 }
+
+const isPharmacyLikeFinanceModule = (mk) =>
+  mk === 'pharmacy_license' || mk === 'pharmacy_licenses' || mk === 'legal_consultation'
 
 const indexAmountsAreZeroed = (row) => {
   const p = Math.max(0, Number(row?.price || 0))
@@ -654,13 +679,7 @@ const isFinanceRequestCancelled = (row) => {
 
 const parseOfficeExtraPayload = (row) => {
   if (isFinanceRequestCancelled(row) || indexAmountsAreZeroed(row)) return {}
-  try {
-    const raw = row?.extra_payload
-    if (!raw) return {}
-    return typeof raw === 'string' ? JSON.parse(raw) : (raw || {})
-  } catch {
-    return {}
-  }
+  return getParsedExtraPayload(row)
 }
 
 const derivePaymentStatus = (price, paid, remaining) => {
@@ -679,17 +698,17 @@ const getFinanceDisplayAmounts = (row) => {
     return { gross: 0, service_expenses: 0, net: 0, price: 0, paid: 0, remaining: 0, status: 'ملغي' }
   }
   const mk = String(row?.module_key || '').trim()
-  if (mk === 'office_service') {
+  if (mk === 'office_service' || isPharmacyLikeFinanceModule(mk)) {
     const ep = parseOfficeExtraPayload(row)
     const net = Math.max(0, Number(ep.net_amount ?? row?.price ?? 0))
     const serviceExpenses = Math.max(0, Number(ep.service_expenses ?? 0))
     const gross = ep.service_gross != null && String(ep.service_gross).trim() !== ''
       ? Math.max(0, Number(ep.service_gross))
       : Math.max(0, net + serviceExpenses)
-    let paid = Math.max(0, Number(row?.paid_amount || 0))
+    let approvedPaid = Math.max(0, Number(row?.paid_amount || 0))
     const submitted = Math.max(0, Number(ep?.submitted_paid_amount || 0))
-    if (submitted > paid) paid = submitted
-    const remaining = Math.max(0, net - paid)
+    const paid = approvedPaid > 0.001 ? approvedPaid : Math.max(approvedPaid, submitted)
+    const remaining = Math.max(0, gross - paid)
     return {
       gross,
       service_expenses: serviceExpenses,
@@ -697,7 +716,7 @@ const getFinanceDisplayAmounts = (row) => {
       price: gross,
       paid,
       remaining,
-      status: derivePaymentStatus(net, paid, remaining),
+      status: derivePaymentStatus(gross, paid, remaining),
     }
   }
   const gross = Math.max(0, Number(row?.price || 0))
@@ -714,6 +733,47 @@ const getFinanceDisplayAmounts = (row) => {
     remaining,
     status: derivePaymentStatus(gross, paid, remaining),
   }
+}
+
+const getClientMoneyRemainingFromRow = (row) => {
+  if (isFinanceRequestCancelled(row)) return 0
+  const approvedPaid = Math.max(0, Number(row?.paid_amount || 0))
+  if (approvedPaid <= 0.001) return 0
+  const mk = String(row?.module_key || '').trim()
+  let serviceBudget = 0
+  if (mk === 'office_service' || isPharmacyLikeFinanceModule(mk)) {
+    serviceBudget = getOfficeServiceExpenseBudget(row)
+  }
+  if (serviceBudget > 0.001) {
+    return Math.max(0, Math.round((approvedPaid - serviceBudget) * 100) / 100)
+  }
+  return Math.round(approvedPaid * 100) / 100
+}
+
+const isSubsequentPartialTreasuryDeposit = (tx, financeLookup, allTxs) => {
+  if ((tx?.transaction_type || '') !== 'deposit' || isTreasuryRowCancelled(tx)) return false
+  const [mk, rid] = parseFinanceLinkFromTreasuryNotes(tx?.notes)
+  if (!mk || !rid) return false
+  const canon = mk === 'pharmacy_license' ? 'pharmacy_licenses' : mk
+  const req = financeLookup.get(`${canon}:${rid}`) || financeLookup.get(`${mk}:${rid}`)
+  if (!req || isFinanceRequestCancelled(req)) return false
+  const amt = Number(tx.amount_value ?? tx.amount ?? 0)
+  if (!(amt > 0.001)) return false
+  const paidApproved = Number(req.paid_amount || 0)
+  if (paidApproved > amt + 0.001) return true
+  const linkTokens = [
+    `${mk}/${rid}`,
+    `${canon}/${rid}`,
+    `pharmacy_licenses/${rid}`,
+    `pharmacy_license/${rid}`,
+    `office_service/${rid}`,
+  ]
+  return (allTxs || []).some((t) => {
+    if (t.id === tx.id || isTreasuryRowCancelled(t) || t.transaction_type !== 'deposit') return false
+    if (!(Number(t.amount_value ?? t.amount ?? 0) > 0.001)) return false
+    const note = String(t.notes || '')
+    return linkTokens.some((tok) => note.includes(tok))
+  })
 }
 
 const resolveFinanceRequestPaymentStatus = (row) => getFinanceDisplayAmounts(row).status
@@ -740,23 +800,84 @@ const isTreasuryRowCancelled = (row) => {
   return note.includes('[ملغي]')
 }
 
-/** إذا الخزنة ملغية والفهرس لسه قديم — نعرض الطلب ملغي وأصفار */
-const applyTreasuryCancelledToFinanceRequests = (reqs, transactions) => {
-  const cancelledKeys = new Set()
-  for (const tx of transactions || []) {
-    if (!isTreasuryRowCancelled(tx)) continue
-    const [mk, rid] = parseFinanceLinkFromTreasuryNotes(tx?.notes)
-    if (mk && rid) cancelledKeys.add(`${mk}:${rid}`)
+const REQUEST_ID_IN_NOTE_RE = /\/([0-9a-fA-F-]{36})/g
+
+const financeLinkKeys = (mk, rid) => {
+  const canon = mk === 'pharmacy_license' ? 'pharmacy_licenses' : mk
+  return [`${mk}:${rid}`, `${canon}:${rid}`, `pharmacy_licenses:${rid}`, `pharmacy_license:${rid}`]
+}
+
+const financeLinkTokens = (mk, rid) => financeLinkKeys(mk, rid).map((key) => key.replace(':', '/'))
+
+const indexTreasuryNotesByRequestId = (notes) => {
+  const map = new Map()
+  for (const note of notes || []) {
+    const text = String(note || '')
+    if (!text) continue
+    REQUEST_ID_IN_NOTE_RE.lastIndex = 0
+    const seen = new Set()
+    let match
+    while ((match = REQUEST_ID_IN_NOTE_RE.exec(text))) {
+      const rid = match[1]
+      if (!rid || seen.has(rid)) continue
+      seen.add(rid)
+      const list = map.get(rid)
+      if (list) list.push(text)
+      else map.set(rid, [text])
+    }
   }
-  if (!cancelledKeys.size) return reqs || []
+  return map
+}
+
+const notesContainFinanceLink = (notes, mk, rid) => {
+  const tokens = financeLinkTokens(mk, rid)
+  return (notes || []).some((note) => tokens.some((tok) => String(note || '').includes(tok)))
+}
+
+const buildTreasuryFinanceLinkIndex = (transactions) => {
+  const activeNotes = []
+  const cancelledNotes = []
+  for (const tx of transactions || []) {
+    const note = String(tx?.notes || '')
+    if (!note) continue
+    if (isTreasuryRowCancelled(tx)) {
+      cancelledNotes.push(note)
+      continue
+    }
+    if ((tx?.transaction_type || '') === 'deposit' && Number(tx.amount_value ?? tx.amount ?? 0) > 0.001) {
+      activeNotes.push(note)
+    }
+  }
+  return {
+    activeByRid: indexTreasuryNotesByRequestId(activeNotes),
+    cancelledByRid: indexTreasuryNotesByRequestId(cancelledNotes),
+  }
+}
+
+const requestHasActiveLinkedTreasuryDeposit = (mk, rid, transactions, linkIndex = null) => {
+  if (linkIndex?.activeByRid) {
+    return notesContainFinanceLink(linkIndex.activeByRid.get(String(rid || '')) || [], mk, rid)
+  }
+  const tokens = financeLinkTokens(mk, rid)
+  return (transactions || []).some((tx) => {
+    if (isTreasuryRowCancelled(tx) || (tx?.transaction_type || '') !== 'deposit') return false
+    if (!(Number(tx.amount_value ?? tx.amount ?? 0) > 0.001)) return false
+    const note = String(tx.notes || '')
+    return tokens.some((tok) => note.includes(tok))
+  })
+}
+
+/** لا نُلغي الطلب في الواجهة بسبب إيداع خزنة ملغي واحد — نعتمد على فهرس الماليات (مدفوع/حالة) من السيرفر. */
+const applyTreasuryCancelledToFinanceRequests = (reqs, transactions) => {
+  const linkIndex = buildTreasuryFinanceLinkIndex(transactions)
   return (reqs || []).map((r) => {
+    if (isFinanceRequestCancelled(r)) return r
     const mk = String(r?.module_key || '').trim()
     const rid = String(r?.request_id || '').trim()
     if (!mk || !rid) return r
-    if (!cancelledKeys.has(`${mk}:${rid}`) && !cancelledKeys.has(`pharmacy_license:${rid}`) && !cancelledKeys.has(`pharmacy_licenses:${rid}`)) {
-      return r
-    }
-    if (isFinanceRequestCancelled(r)) return r
+    if (requestHasActiveLinkedTreasuryDeposit(mk, rid, transactions, linkIndex)) return r
+    if (Number(r.paid_amount || 0) > 0.001) return r
+    if (!notesContainFinanceLink(linkIndex.cancelledByRid.get(rid) || [], mk, rid)) return r
     return {
       ...r,
       status: 'cancelled',
@@ -824,6 +945,16 @@ const isOfficeWithholdingSettlementTx = (t) => {
 
 const treasuryAmountForTotals = (t) =>
   isOfficeWithholdingSettlementTx(t) ? 0 : Number(t?.amount || 0)
+
+const getRequestClientMoneyRemaining = (merged, requestTransactions) => {
+  const paid = Number(getFinanceDisplayAmounts(merged).paid || 0)
+  if (paid <= 0.001) return 0
+  const serviceExp = Math.max(
+    getOfficeServiceExpenseBudget(merged),
+    Number(requestTransactions?.totals?.total_service_expenses || 0),
+  )
+  return Math.max(0, Math.round((paid - serviceExp) * 100) / 100)
+}
 
 /** ميزانية مصروفات الخدمة من extra_payload — نأخذ الأعلى بين صف القائمة وصف التفاصيل إن وُجد فرق (نقص حقل في أحد الاستجابات). */
 const getOfficeServiceExpenseBudgetMerged = (detailsRow, listRow) =>
@@ -907,7 +1038,7 @@ const Finances = () => {
   const [search, setSearch] = useState('')
   const [summary, setSummary] = useState({ current_balance: 0, total_deposits: 0, total_expenses: 0, total_cash: 0, total_bank: 0, transactions_count: 0 })
   const [transactions, setTransactions] = useState([])
-  const [financeSummary, setFinanceSummary] = useState({ total_requests: 0, total_price: 0, total_paid: 0, total_remaining: 0, total_expenses: 0, total_service_expenses: 0, total_client_money_remaining_with_us: 0, net_profit: 0 })
+  const [financeSummary, setFinanceSummary] = useState({ total_requests: 0, total_price: 0, total_paid: 0, total_remaining: 0, total_expenses: 0, total_service_expenses: 0, total_service_expenses_unspent: 0, total_client_money_remaining_with_us: 0, net_profit: 0 })
   const [financeRequests, setFinanceRequests] = useState([])
   const [financeSearch, setFinanceSearch] = useState('')
   const [selectedServiceCategory, setSelectedServiceCategory] = useState('')
@@ -918,7 +1049,7 @@ const Finances = () => {
   const [selectedDebtorName, setSelectedDebtorName] = useState('')
   const [requestTransactions, setRequestTransactions] = useState({ payments: [], expenses: [], totals: { total_payments: 0, total_expenses: 0, client_money_remaining_with_us: 0 } })
   const [paymentForm, setPaymentForm] = useState({ amount: '', payment_date: new Date().toISOString().slice(0, 10), payment_method: 'cash', notes: '' })
-  const [expenseForm, setExpenseForm] = useState({ amount: '', expense_item: '', expense_date: new Date().toISOString().slice(0, 10), notes: '' })
+  const [expenseForm, setExpenseForm] = useState({ amount: '', expense_item: '', expense_date: new Date().toISOString().slice(0, 10), payment_method: 'cash', notes: '' })
   const [formData, setFormData] = useState({
     transaction_type: 'deposit',
     amount: '',
@@ -963,11 +1094,13 @@ const Finances = () => {
   const [treasuryLineItems, setTreasuryLineItems] = useState({ deposit: [], expense: [] })
   const [treasuryCategoryFilter, setTreasuryCategoryFilter] = useState('')
   const [treasurySectionFilter, setTreasurySectionFilter] = useState('')
+  const [treasuryColumnFilters, setTreasuryColumnFilters] = useState({})
   const [financeSections, setFinanceSections] = useState(() => loadFinanceSections())
   const [financeSectionAddModal, setFinanceSectionAddModal] = useState({ open: false, label: '' })
   const [financeSectionDeleteModal, setFinanceSectionDeleteModal] = useState({ open: false, sectionToDelete: '' })
   const [treasuryAddLineModal, setTreasuryAddLineModal] = useState({ open: false, label: '', kind: 'deposit' })
   const [paymentMethods, setPaymentMethods] = useState(() => loadPaymentMethods())
+  const [treasuryDeletePrompt, setTreasuryDeletePrompt] = useState(null)
   const [showDailyWithholdingModal, setShowDailyWithholdingModal] = useState(false)
   const [showSectionsAccountsModal, setShowSectionsAccountsModal] = useState(false)
   const [sectionsAccountsLoading, setSectionsAccountsLoading] = useState(false)
@@ -1129,30 +1262,64 @@ const Finances = () => {
     await loadPendingRequests()
   }
 
-  const loadData = async ({ silent = false } = {}) => {
-    if (!silent) setLoading(true)
-    const [s, t, reqs] = await Promise.all([
-      getTreasurySummary(branchFilter),
-      getTreasuryTransactions(search, branchFilter),
-      getFinanceRequests('', '', '', branchFilter, true),
-    ])
-    const mergedReqs = applyTreasuryCancelledToFinanceRequests(Array.isArray(reqs) ? reqs : [], Array.isArray(t) ? t : [])
-    const receiptMap = buildFinanceReceiptMap(mergedReqs)
-    setSummary(s || { current_balance: 0, total_deposits: 0, total_expenses: 0, total_cash: 0, total_bank: 0, transactions_count: 0 })
-    setTransactions(enrichTreasuryRowsWithReceipt(Array.isArray(t) ? t : [], receiptMap))
-    setFinanceRequests(mergedReqs)
-    if (!silent) setLoading(false)
+  const fetchWithRetry = async (fn) => {
+    try {
+      return await fn()
+    } catch {
+      return await fn()
+    }
   }
 
-  const loadFinanceData = async () => {
-    const [sum, reqs, t] = await Promise.all([
-      getFinanceSummary(branchFilter, true),
-      getFinanceRequests(financeSearch, '', '', branchFilter, true),
-      getTreasuryTransactions('', branchFilter),
-    ])
-    setFinanceSummary(sum || { total_requests: 0, total_price: 0, total_paid: 0, total_remaining: 0, total_expenses: 0, total_client_money_remaining_with_us: 0 })
-    setFinanceRequests(applyTreasuryCancelledToFinanceRequests(Array.isArray(reqs) ? reqs : [], Array.isArray(t) ? t : []))
-    setFinanceRequestsPage(1)
+  const loadData = async ({ silent = false } = {}) => {
+    if (!silent) setLoading(true)
+    try {
+      const s = await fetchWithRetry(() => getTreasurySummary(branchFilter, { strict: true }))
+      setSummary(s || { current_balance: 0, total_deposits: 0, total_expenses: 0, total_cash: 0, total_bank: 0, transactions_count: 0 })
+      if (!silent) setLoading(false)
+      const [t, reqs] = await Promise.all([
+        fetchWithRetry(() => getTreasuryTransactions(search, branchFilter, { strict: true })),
+        fetchWithRetry(() => getFinanceRequests('', '', '', branchFilter, false, { strict: true })),
+      ])
+      const mergedReqs = applyTreasuryCancelledToFinanceRequests(Array.isArray(reqs) ? reqs : [], Array.isArray(t) ? t : [])
+      const receiptMap = buildFinanceReceiptMap(mergedReqs)
+      const nextTransactions = enrichTreasuryRowsWithReceipt(Array.isArray(t) ? t : [], receiptMap)
+      startTransition(() => {
+        setTransactions(nextTransactions)
+        setFinanceRequests(mergedReqs)
+      })
+    } catch {
+      if (!silent) setLoading(false)
+      if (!silent) showToast('تعذر تحميل بيانات الماليات. حدّث الصفحة وحاول مرة أخرى.', 'error')
+      try {
+        await loadFinanceData({ refreshLists: true, silent: true })
+      } catch {
+        // الرسالة ظهرت بالفعل، والقوائم تفضل زي ما هي لحد إعادة المحاولة
+      }
+    }
+  }
+
+  const loadFinanceData = async ({ refreshLists = true, silent = false } = {}) => {
+    try {
+      const summaryPromise = fetchWithRetry(() => getFinanceSummary(branchFilter, false, { strict: true }))
+      if (!refreshLists) {
+        const sum = await summaryPromise
+        setFinanceSummary(sum || { total_requests: 0, total_price: 0, total_paid: 0, total_remaining: 0, total_expenses: 0, total_client_money_remaining_with_us: 0 })
+        return
+      }
+      const reqsPromise = fetchWithRetry(() => getFinanceRequests(financeSearch, '', '', branchFilter, false, { strict: true }))
+      const txPromise = fetchWithRetry(() => getTreasuryTransactions('', branchFilter, { strict: true }))
+      const sum = await summaryPromise
+      setFinanceSummary(sum || { total_requests: 0, total_price: 0, total_paid: 0, total_remaining: 0, total_expenses: 0, total_client_money_remaining_with_us: 0 })
+      const [reqs, t] = await Promise.all([reqsPromise, txPromise])
+      const mergedReqs = applyTreasuryCancelledToFinanceRequests(Array.isArray(reqs) ? reqs : [], Array.isArray(t) ? t : [])
+      startTransition(() => {
+        setFinanceRequests(mergedReqs)
+        setFinanceRequestsPage(1)
+      })
+    } catch (err) {
+      if (!silent) showToast('تعذر تحميل الطلبات المالية. حدّث الصفحة وحاول مرة أخرى.', 'error')
+      if (silent) throw err
+    }
   }
 
   const loadSectionsAccounts = async (next = sectionsAccountsFilter) => {
@@ -1200,7 +1367,7 @@ const Finances = () => {
   useEffect(() => {
     if (isResettingFinancesRef.current) return
     loadData()
-    loadFinanceData()
+    loadFinanceData({ refreshLists: false }).catch(() => {})
   }, [branchFilter])
 
   const handleResetFinancesPage = async () => {
@@ -1214,6 +1381,7 @@ const Finances = () => {
     setSelectedServiceCategory('')
     setSortOrderTreasury('newest_first')
     setSortOrderRequests('newest_first')
+    setTreasuryColumnFilters({})
 
     setSelectedRequest(null)
     setSelectedDetails(null)
@@ -1498,7 +1666,7 @@ const Finances = () => {
     const requestExpensesRounded = Math.round(Number(financeExpensesInPeriod || 0) * 100) / 100
     const isDateFiltered = !!(treasuryDateFrom || treasuryDateTo)
     const netWithPayments = isDateFiltered
-      ? Math.round((depositsRounded + paymentsRounded - expensesRounded - requestExpensesRounded) * 100) / 100
+      ? Math.round((depositsRounded + paymentsRounded - expensesRounded) * 100) / 100
       : depositsRounded - expensesRounded
     return {
       current_balance: netWithPayments,
@@ -1513,13 +1681,25 @@ const Finances = () => {
   const treasuryProfitSummary = useMemo(() => {
     const deposits = Number(treasuryDisplaySummary.total_deposits || 0)
     const treasuryExpenses = Number(treasuryDisplaySummary.total_expenses || 0)
-    const serviceExpenses = Number(financeSummary.total_service_expenses || 0)
+    const serviceExpenses = Number(
+      financeSummary.total_service_expenses_unspent ?? financeSummary.total_service_expenses ?? 0,
+    )
     const depositsAfterService = Math.round((deposits - serviceExpenses) * 100) / 100
     const netProfit = Math.round((depositsAfterService - treasuryExpenses) * 100) / 100
     return { deposits, serviceExpenses, depositsAfterService, treasuryExpenses, netProfit }
   }, [treasuryDisplaySummary, financeSummary.total_service_expenses])
 
   const financeRequestLookup = useMemo(() => buildFinanceRequestLookup(financeRequests), [financeRequests])
+
+  const handleTreasuryColumnFilterChange = useCallback((tableId, colKey, value) => {
+    const k = `${tableId}::${colKey}`
+    setTreasuryColumnFilters((prev) => {
+      const next = { ...prev }
+      if (value == null || value === '') delete next[k]
+      else next[k] = value
+      return next
+    })
+  }, [])
 
   const transactionsWithBalance = useMemo(() => {
     const treasuryCurrent = Number(treasuryDisplaySummary.current_balance || 0)
@@ -1533,14 +1713,209 @@ const Finances = () => {
     })
   }, [filteredTransactions, treasuryDisplaySummary.current_balance, financeRequestLookup])
 
+  const treasuryTableRows = useMemo(
+    () =>
+      transactionsWithBalance.map((row) => {
+        const cancelled = isTreasuryRowCancelled(row)
+        const status = row.payment_status || resolveTreasuryPaymentStatus(row, financeRequestLookup)
+        return {
+          ...row,
+          type_label: treasuryTypeLabelAr(row.transaction_type),
+          payment_method_label: getPaymentMethodLabel(row.payment_method || 'cash', selectablePaymentMethods),
+          amount_value: cancelled ? 0 : Number(row.amount || 0),
+          payment_status_label: status || '—',
+          section_label: (row.section || '').trim() || '—',
+          category_label: (row.category || '').trim() || '—',
+          receipt_number_label: (row.receipt_number || '').trim() || '—',
+          user_label: (row.created_by_username || '').trim() || '—',
+          notes_label: (row.notes || '').trim() || '—',
+        }
+      }),
+    [transactionsWithBalance, financeRequestLookup, selectablePaymentMethods],
+  )
+
+  const treasuryTableColumns = useMemo(
+    () => [
+      {
+        key: 'transaction_date',
+        label: 'التاريخ',
+        filterType: 'date',
+        headerClassName: 'whitespace-nowrap',
+        cellClassName: 'whitespace-nowrap',
+        render: (v) => v || '—',
+      },
+      {
+        key: 'type_label',
+        label: 'النوع',
+        filterType: 'choice',
+        headerClassName: 'whitespace-nowrap',
+        cellClassName: 'whitespace-nowrap',
+        render: (_, row) => (
+          <span
+            className={`px-2 py-1 rounded text-xs ${
+              row.transaction_type === 'deposit'
+                ? 'bg-emerald-100 text-emerald-800'
+                : row.transaction_type === 'expense'
+                  ? 'bg-rose-100 text-rose-800'
+                  : 'bg-violet-100 text-violet-800'
+            }`}
+          >
+            {row.type_label}
+          </span>
+        ),
+      },
+      {
+        key: 'payment_method_label',
+        label: 'طريقة الدفع',
+        filterType: 'choice',
+        headerClassName: 'whitespace-nowrap',
+        cellClassName: 'whitespace-nowrap',
+        render: (_, row) => {
+          const pm = row.payment_method || 'cash'
+          const isTransfer =
+            String(pm).startsWith('transfer:') || pm === 'cash_to_bank' || pm === 'bank_to_cash'
+          return (
+            <span
+              className={`inline-flex whitespace-nowrap px-2 py-1 rounded text-xs ${
+                isTransfer ? 'bg-violet-100 text-violet-800' : 'bg-indigo-100 text-indigo-800'
+              }`}
+            >
+              {row.payment_method_label}
+            </span>
+          )
+        },
+      },
+      {
+        key: 'amount_value',
+        label: 'المبلغ',
+        filterType: 'number',
+        headerClassName: 'whitespace-nowrap',
+        cellClassName: 'whitespace-nowrap',
+        render: (v) => <span className="font-semibold">{formatMoney(v)}</span>,
+      },
+      {
+        key: 'payment_status_label',
+        label: 'الحالة',
+        filterType: 'choice',
+        headerClassName: 'whitespace-nowrap',
+        cellClassName: 'whitespace-nowrap',
+        render: (v, row) => {
+          const status = v && v !== '—' ? v : resolveTreasuryPaymentStatus(row, financeRequestLookup)
+          if (!status || status === '—') return <span className="text-slate-500">—</span>
+          return renderFinancePaymentStatusBadge(status)
+        },
+      },
+      {
+        key: 'section_label',
+        label: 'القسم',
+        filterType: 'choice',
+        headerClassName: 'max-w-[8rem]',
+        cellClassName: 'max-w-[8rem] truncate',
+        render: (v) => <span title={v || ''}>{v}</span>,
+      },
+      {
+        key: 'category_label',
+        label: 'البند',
+        filterType: 'choice',
+        headerClassName: 'max-w-[9rem]',
+        cellClassName: 'max-w-[9rem] truncate',
+        render: (v) => <span title={v || ''}>{v}</span>,
+      },
+      {
+        key: 'receipt_number_label',
+        label: 'رقم الايصال',
+        filterType: 'choice',
+        headerClassName: 'whitespace-nowrap',
+        cellClassName: 'whitespace-nowrap',
+        render: (v) => v,
+      },
+      {
+        key: 'user_label',
+        label: 'المستخدم',
+        filterType: 'choice',
+        headerClassName: 'max-w-[7rem]',
+        cellClassName: 'max-w-[7rem] truncate',
+        render: (v) => <span title={v || ''}>{v}</span>,
+      },
+      {
+        key: 'balance_after',
+        label: 'الرصيد بعد',
+        filterType: 'number',
+        summable: false,
+        headerClassName: 'whitespace-nowrap',
+        cellClassName: 'whitespace-nowrap',
+        render: (v) => <span className="font-semibold text-cyan-300">{formatMoney(v)}</span>,
+      },
+      {
+        key: 'notes_label',
+        label: 'ملاحظات',
+        filterType: 'choice',
+        headerClassName: 'min-w-[10rem] max-w-[14rem]',
+        cellClassName: 'min-w-[10rem] max-w-[14rem]',
+        render: (v) => {
+          const s = String(v || '').trim()
+          if (!s || s === '—') return '—'
+          return (
+            <span className="block truncate" title={s}>
+              {s}
+            </span>
+          )
+        },
+      },
+      {
+        key: 'actions',
+        label: 'إجراءات',
+        filterable: false,
+        headerClassName: 'whitespace-nowrap sticky left-0 z-10 bg-slate-800/95',
+        cellClassName: 'whitespace-nowrap sticky left-0 z-10 bg-slate-900/95 group-hover:bg-slate-800/30',
+        render: (_, row) => (
+          <div className="flex flex-wrap gap-1">
+            <button
+              type="button"
+              onClick={() => setTreasuryPrintModal({ open: true, row, paper: 'a4' })}
+              className="px-2 py-1 rounded bg-teal-600 hover:bg-teal-500 text-white text-xs"
+            >
+              طباعة
+            </button>
+            <button
+              type="button"
+              onClick={() => openTreasuryEdit(row)}
+              className="px-2 py-1 rounded bg-slate-600 hover:bg-slate-500 text-white text-xs"
+            >
+              تعديل
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDeleteTreasury(row)}
+              className="px-2 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white text-xs"
+            >
+              حذف
+            </button>
+          </div>
+        ),
+      },
+    ],
+    [financeRequestLookup],
+  )
+
+  const treasuryColumnFilteredRows = useMemo(
+    () => filterReportRows(treasuryTableRows, 'treasury-movements', treasuryTableColumns, treasuryColumnFilters),
+    [treasuryTableRows, treasuryTableColumns, treasuryColumnFilters],
+  )
+
+  const treasuryActiveColumnFilterCount = useMemo(
+    () => countActiveColumnFilters(treasuryColumnFilters),
+    [treasuryColumnFilters],
+  )
+
   const treasuryTransactionsTotalPages = useMemo(
-    () => Math.max(1, Math.ceil(transactionsWithBalance.length / TREASURY_TRANSACTIONS_PAGE_SIZE)),
-    [transactionsWithBalance.length]
+    () => Math.max(1, Math.ceil(treasuryColumnFilteredRows.length / TREASURY_TRANSACTIONS_PAGE_SIZE)),
+    [treasuryColumnFilteredRows.length]
   )
   const paginatedTransactionsWithBalance = useMemo(() => {
     const start = (treasuryTransactionsPage - 1) * TREASURY_TRANSACTIONS_PAGE_SIZE
-    return transactionsWithBalance.slice(start, start + TREASURY_TRANSACTIONS_PAGE_SIZE)
-  }, [transactionsWithBalance, treasuryTransactionsPage])
+    return treasuryColumnFilteredRows.slice(start, start + TREASURY_TRANSACTIONS_PAGE_SIZE)
+  }, [treasuryColumnFilteredRows, treasuryTransactionsPage])
 
   useEffect(() => {
     setTreasuryTransactionsPage(1)
@@ -1553,6 +1928,8 @@ const Finances = () => {
     treasuryAmountFrom,
     treasuryAmountTo,
     treasuryCategoryFilter,
+    treasurySectionFilter,
+    treasuryColumnFilters,
     branchFilter,
   ])
 
@@ -1561,6 +1938,7 @@ const Finances = () => {
     let list = cat
       ? financeRequests.filter((r) => (cat.modules || []).includes(r.module_key) && (typeof cat.filterFn !== 'function' || cat.filterFn(r)))
       : financeRequests
+    list = list.filter((r) => !isFinanceRequestCancelled(r))
     if (financeSearch.trim()) {
       const q = financeSearch.trim().toLowerCase()
       list = list.filter((r) => {
@@ -1758,17 +2136,27 @@ const Finances = () => {
   }, [filteredRequests, selectedServiceCategory])
 
   const financeDisplaySummary = useMemo(() => {
-    if (!(treasuryDateFrom || treasuryDateTo)) return financeSummary
-    const list = financeRequests.filter((r) => {
-      const d = ((r.updated_at || r.created_at || '').toString()).slice(0, 10)
-      if (!d) return false
-      if (treasuryDateFrom && d < treasuryDateFrom) return false
-      if (treasuryDateTo && d > treasuryDateTo) return false
-      return true
-    })
-    const total_price = list.reduce((s, r) => s + getFinanceDisplayAmounts(r).price, 0)
-    const total_paid = list.reduce((s, r) => s + getFinanceDisplayAmounts(r).paid, 0)
-    const total_remaining = list.reduce((s, r) => s + getFinanceDisplayAmounts(r).remaining, 0)
+    const list = (treasuryDateFrom || treasuryDateTo)
+      ? financeRequests.filter((r) => {
+          const d = ((r.updated_at || r.created_at || '').toString()).slice(0, 10)
+          if (!d) return false
+          if (treasuryDateFrom && d < treasuryDateFrom) return false
+          if (treasuryDateTo && d > treasuryDateTo) return false
+          return true
+        })
+      : financeRequests
+    let total_price = 0
+    let total_paid = 0
+    let total_remaining = 0
+    for (const r of list) {
+      const amounts = getFinanceDisplayAmounts(r)
+      total_price += amounts.price
+      total_paid += amounts.paid
+      total_remaining += amounts.remaining
+    }
+    if (!(treasuryDateFrom || treasuryDateTo)) {
+      return { ...financeSummary, total_remaining }
+    }
     return {
       ...financeSummary,
       total_requests: list.length,
@@ -1777,6 +2165,32 @@ const Finances = () => {
       total_remaining,
     }
   }, [treasuryDateFrom, treasuryDateTo, financeSummary, financeRequests])
+
+  const financeFollowUpDisplaySummary = useMemo(() => {
+    const list = filteredRequests
+    let total_price = 0
+    let total_paid = 0
+    let total_remaining = 0
+    let total_service_expenses = 0
+    let total_client_money_remaining_with_us = 0
+    for (const r of list) {
+      const amounts = getFinanceDisplayAmounts(r)
+      total_price += amounts.price
+      total_paid += amounts.paid
+      total_remaining += amounts.remaining
+      total_service_expenses += amounts.service_expenses
+      total_client_money_remaining_with_us += getClientMoneyRemainingFromRow(r)
+    }
+    return {
+      ...financeSummary,
+      total_requests: list.length,
+      total_price,
+      total_paid,
+      total_remaining,
+      total_service_expenses,
+      total_client_money_remaining_with_us,
+    }
+  }, [filteredRequests, financeSummary])
 
   const categoryTotals = useMemo(() => {
     if (!selectedServiceCategory) return null
@@ -1918,8 +2332,11 @@ const Finances = () => {
 
   const handleFinanceSearch = async (e) => {
     e.preventDefault()
-    const reqs = await getFinanceRequests(financeSearch, '', '', branchFilter, true)
-    setFinanceRequests(Array.isArray(reqs) ? reqs : [])
+    const [reqs, t] = await Promise.all([
+      getFinanceRequests(financeSearch, '', '', branchFilter, true),
+      getTreasuryTransactions('', branchFilter),
+    ])
+    setFinanceRequests(applyTreasuryCancelledToFinanceRequests(Array.isArray(reqs) ? reqs : [], Array.isArray(t) ? t : []))
     setFinanceRequestsPage(1)
   }
 
@@ -2171,10 +2588,16 @@ const Finances = () => {
       showToast('يرجى إدخال بند المصروف', 'error')
       return
     }
+    const pm = (expenseForm.payment_method || selectablePaymentMethods[0]?.value || 'cash').toString().toLowerCase()
+    if (!selectablePaymentMethods.some((m) => m.value === pm)) {
+      showToast('يرجى اختيار طريقة المصروف', 'error')
+      return
+    }
     const res = await addFinanceExpense(selectedRequest.module_key, selectedRequest.request_id, {
       amount,
       expense_item: expenseForm.expense_item.trim(),
       expense_date: expenseForm.expense_date,
+      payment_method: pm,
       notes: expenseForm.notes,
     })
     if (!res?.success) {
@@ -2279,27 +2702,52 @@ const Finances = () => {
     releaseFocus()
   }
 
-  const handleDeleteTreasury = async (t) => {
-    if (!window.confirm(`حذف حركة ${t.transaction_type === 'deposit' ? 'إيداع' : t.transaction_type === 'expense' ? 'مصروف' : 'نقل'} بمبلغ ${formatMoney(t.amount)}؟`)) return
+  const executeTreasuryDelete = async (t, purgeScope = 'auto') => {
     releaseFocus()
-    const res = await deleteTreasuryTransaction(t.id)
+    const res = await deleteTreasuryTransaction(t.id, { purgeScope })
     if (!res?.success) {
       showToast(res?.error || 'فشل الحذف', 'error')
       releaseFocus()
       return
     }
     showToast('تم حذف الحركة', 'success')
+    setTreasuryDeletePrompt(null)
     await Promise.all([loadData(), loadFinanceData()])
     if (t.transaction_type === 'deposit') {
-      setSelectedRequest(null)
-      setSelectedDetails(null)
-      setRequestTransactions({ payments: [], expenses: [], totals: { total_payments: 0, total_expenses: 0, client_money_remaining_with_us: 0 } })
-      const link = (t.notes || '').match(/([a-z_]+)\/([0-9a-f-]{36})/i)
-      window.dispatchEvent(new CustomEvent('tasahel:finance-request-deleted', {
-        detail: { module_key: link?.[1] || '', request_id: link?.[2] || '' },
-      }))
+      const [mk, rid] = parseFinanceLinkFromTreasuryNotes(t.notes)
+      if (purgeScope === 'full' && mk && rid) {
+        setSelectedRequest(null)
+        setSelectedDetails(null)
+        setRequestTransactions({ payments: [], expenses: [], totals: { total_payments: 0, total_expenses: 0, client_money_remaining_with_us: 0 } })
+        setFinanceRequests((prev) => (prev || []).filter((r) => {
+          const sameId = String(r.request_id) === String(rid)
+          const sameMk = String(r.module_key) === String(mk)
+            || (mk === 'pharmacy_license' && r.module_key === 'pharmacy_licenses')
+            || (mk === 'pharmacy_licenses' && r.module_key === 'pharmacy_license')
+          return !(sameId && sameMk)
+        }))
+        window.dispatchEvent(new CustomEvent('tasahel:finance-request-deleted', {
+          detail: { module_key: mk, request_id: rid },
+        }))
+      } else if (purgeScope === 'auto' && mk && rid) {
+        setSelectedRequest(null)
+        setSelectedDetails(null)
+        setRequestTransactions({ payments: [], expenses: [], totals: { total_payments: 0, total_expenses: 0, client_money_remaining_with_us: 0 } })
+        window.dispatchEvent(new CustomEvent('tasahel:finance-request-deleted', {
+          detail: { module_key: mk, request_id: rid },
+        }))
+      }
     }
     releaseFocus()
+  }
+
+  const handleDeleteTreasury = async (t) => {
+    if (isSubsequentPartialTreasuryDeposit(t, financeRequestLookup, transactions)) {
+      setTreasuryDeletePrompt(t)
+      return
+    }
+    if (!window.confirm(`حذف حركة ${t.transaction_type === 'deposit' ? 'إيداع' : t.transaction_type === 'expense' ? 'مصروف' : 'نقل'} بمبلغ ${formatMoney(t.amount_value ?? t.amount)}؟`)) return
+    await executeTreasuryDelete(t, 'auto')
   }
 
   const openTreasuryEdit = (row) => {
@@ -2345,7 +2793,7 @@ const Finances = () => {
     }
     const thermal = receiptPaper === 'thermal'
     const dateStr = new Date().toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' })
-    const amountDisplay = amt.toLocaleString('ar-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+    const amountDisplay = formatMoneyDisplay(amt)
     const customerName = String(receiptCustomerName || '').trim()
     const nizairHtml = escReceipt(nizair).replace(/\n/g, '<br/>')
     const logoUrl = resolveReceiptLogoUrl()
@@ -2372,7 +2820,7 @@ const Finances = () => {
     const amt = Number(String(receiptAmount || '').replace(/,/g, '').trim())
     const okAmount = Number.isFinite(amt) && amt > 0
     const amountDisplay = okAmount
-      ? amt.toLocaleString('ar-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+      ? formatMoneyDisplay(amt)
       : '—٫——'
     const dateStr = new Date().toLocaleString('ar-EG', { dateStyle: 'medium', timeStyle: 'short' })
     const customerName = String(receiptCustomerName || '').trim()
@@ -2588,7 +3036,7 @@ const Finances = () => {
             </p>
             {(treasuryDateFrom || treasuryDateTo) && (
               <p className="text-sm text-cyan-300/90 mt-2">
-                {`= إيداعات الخزنة (${formatMoney(treasuryDisplaySummary.total_deposits)}) + مدفوعات الطلبات (${formatMoney(treasuryDisplaySummary.payments_in_period)}) - مصروفات الخزنة (${formatMoney(treasuryDisplaySummary.total_expenses)}) - مصروفات الطلبات (${formatMoney(treasuryDisplaySummary.request_expenses_in_period)})`}
+                {`= إيداعات الخزنة (${formatMoney(treasuryDisplaySummary.total_deposits)}) + مدفوعات الطلبات (${formatMoney(treasuryDisplaySummary.payments_in_period)}) - مصروفات الخزنة (${formatMoney(treasuryDisplaySummary.total_expenses)})`}
               </p>
             )}
           </div>
@@ -3297,57 +3745,25 @@ const Finances = () => {
                     مسح فلاتر التقرير
                   </button>
                 )}
+                {treasuryActiveColumnFilterCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setTreasuryColumnFilters({})}
+                    className="px-3 py-2 rounded-lg text-sm bg-cyan-700/80 hover:bg-cyan-600 text-white"
+                  >
+                    مسح فلاتر الأعمدة ({treasuryActiveColumnFilterCount})
+                  </button>
+                )}
               </div>
 
-              <DataTable
-                wide
-                columns={[
-                  { key: 'transaction_date', label: 'التاريخ', headerClassName: 'whitespace-nowrap', cellClassName: 'whitespace-nowrap', render: (v) => v || '-' },
-                  { key: 'transaction_type', label: 'النوع', headerClassName: 'whitespace-nowrap', cellClassName: 'whitespace-nowrap', render: (v) => (
-                    <span className={`px-2 py-1 rounded text-xs ${
-                      v === 'deposit' ? 'bg-emerald-100 text-emerald-800' :
-                      v === 'expense' ? 'bg-rose-100 text-rose-800' :
-                      'bg-violet-100 text-violet-800'
-                    }`}>
-                      {v === 'deposit' ? 'إيداع' : v === 'expense' ? 'مصروف' : 'نقل'}
-                    </span>
-                  )},
-                  { key: 'payment_method', label: <span className="whitespace-nowrap">طريقة الدفع</span>, headerClassName: 'whitespace-nowrap', cellClassName: 'whitespace-nowrap', render: (v) => {
-                    const pm = v || 'cash'
-                    const label = getPaymentMethodLabel(pm, selectablePaymentMethods)
-                    const isTransfer = String(pm).startsWith('transfer:') || pm === 'cash_to_bank' || pm === 'bank_to_cash'
-                    return <span className={`inline-flex whitespace-nowrap px-2 py-1 rounded text-xs ${isTransfer ? 'bg-violet-100 text-violet-800' : 'bg-indigo-100 text-indigo-800'}`}>
-                      {label}
-                    </span>
-                  }},
-                  { key: 'amount', label: 'المبلغ', headerClassName: 'whitespace-nowrap', cellClassName: 'whitespace-nowrap', render: (v, row) => {
-                    const cancelled = isTreasuryRowCancelled(row)
-                    return <span className="font-semibold">{formatMoney(cancelled ? 0 : v)}</span>
-                  } },
-                  { key: 'payment_status', label: 'الحالة', headerClassName: 'whitespace-nowrap', cellClassName: 'whitespace-nowrap', render: (v, row) => {
-                    const status = v || resolveTreasuryPaymentStatus(row, financeRequestLookup)
-                    if (!status) return <span className="text-slate-500">—</span>
-                    return renderFinancePaymentStatusBadge(status)
-                  } },
-                  { key: 'section', label: 'القسم', headerClassName: 'max-w-[8rem]', cellClassName: 'max-w-[8rem] truncate', render: (v) => <span title={v || ''}>{v || '-'}</span> },
-                  { key: 'category', label: 'البند', headerClassName: 'max-w-[9rem]', cellClassName: 'max-w-[9rem] truncate', render: (v) => <span title={v || ''}>{v || '-'}</span> },
-                  { key: 'receipt_number', label: 'رقم الايصال', headerClassName: 'whitespace-nowrap', cellClassName: 'whitespace-nowrap', render: (v) => v || '—' },
-                  { key: 'created_by_username', label: 'المستخدم', headerClassName: 'max-w-[7rem]', cellClassName: 'max-w-[7rem] truncate', render: (v) => <span title={v || ''}>{v || '-'}</span> },
-                  { key: 'balance_after', label: 'الرصيد بعد', headerClassName: 'whitespace-nowrap', cellClassName: 'whitespace-nowrap', render: (v) => <span className="font-semibold text-cyan-300">{formatMoney(v)}</span> },
-                  { key: 'notes', label: 'ملاحظات', headerClassName: 'min-w-[10rem] max-w-[14rem]', cellClassName: 'min-w-[10rem] max-w-[14rem]', render: (v) => {
-                    const s = String(v || '').trim()
-                    if (!s) return '-'
-                    return <span className="block truncate" title={s}>{s}</span>
-                  } },
-                  { key: 'actions', label: 'إجراءات', headerClassName: 'whitespace-nowrap sticky left-0 z-10 bg-slate-800/95', cellClassName: 'whitespace-nowrap sticky left-0 z-10 bg-slate-900/95 group-hover:bg-slate-800/30', render: (_, row) => (
-                    <div className="flex flex-wrap gap-1">
-                      <button type="button" onClick={() => setTreasuryPrintModal({ open: true, row, paper: 'a4' })} className="px-2 py-1 rounded bg-teal-600 hover:bg-teal-500 text-white text-xs">طباعة</button>
-                      <button type="button" onClick={() => openTreasuryEdit(row)} className="px-2 py-1 rounded bg-slate-600 hover:bg-slate-500 text-white text-xs">تعديل</button>
-                      <button type="button" onClick={() => handleDeleteTreasury(row)} className="px-2 py-1 rounded bg-rose-600 hover:bg-rose-500 text-white text-xs">حذف</button>
-                    </div>
-                  ) },
-                ]}
+              <FilterableReportTable
+                tableId="treasury-movements"
+                columns={treasuryTableColumns}
                 data={paginatedTransactionsWithBalance}
+                filterSourceData={treasuryTableRows}
+                preFiltered
+                columnFilters={treasuryColumnFilters}
+                onColumnFilterChange={handleTreasuryColumnFilterChange}
                 getRowTitle={(row) => {
                   const txType = row.transaction_type === 'deposit' ? 'إيداع' : row.transaction_type === 'expense' ? 'مصروف' : 'نقل'
                   const pm = row.payment_method || 'cash'
@@ -3366,12 +3782,19 @@ const Finances = () => {
                     `ملاحظات: ${row.notes || '-'}`,
                   ].join('\n')
                 }}
-                emptyMessage="لا توجد حركات خزنة حتى الآن"
+                emptyMessage={
+                  treasuryTableRows.length > 0
+                    ? 'لا نتائج مطابقة لفلاتر الأعمدة'
+                    : 'لا توجد حركات خزنة حتى الآن'
+                }
               />
-              {transactionsWithBalance.length > 0 && (
+              {treasuryColumnFilteredRows.length > 0 && (
                 <div className="mt-3 flex items-center justify-between gap-2 flex-wrap">
                   <span className="text-slate-400 text-sm">
-                    صفحة {treasuryTransactionsPage} من {treasuryTransactionsTotalPages} — عرض {paginatedTransactionsWithBalance.length} من {transactionsWithBalance.length} حركة
+                    صفحة {treasuryTransactionsPage} من {treasuryTransactionsTotalPages} — عرض {paginatedTransactionsWithBalance.length} من {treasuryColumnFilteredRows.length} حركة
+                    {treasuryColumnFilteredRows.length !== transactionsWithBalance.length && (
+                      <span className="text-cyan-300/80 mr-1"> (من إجمالي {transactionsWithBalance.length})</span>
+                    )}
                   </span>
                   <div className="flex gap-2">
                     <button
@@ -3514,27 +3937,28 @@ const Finances = () => {
                 <div className="grid grid-cols-1 md:grid-cols-6 gap-3 mb-6">
                   <div className="rounded-lg border border-indigo-500/30 p-4 bg-indigo-500/10">
                     <p className="text-sm text-indigo-300">عدد الطلبات</p>
-                    <p className="text-2xl font-bold text-indigo-200">{Number(financeSummary.total_requests || 0)}</p>
+                    <p className="text-2xl font-bold text-indigo-200">{Number(financeFollowUpDisplaySummary.total_requests || 0)}</p>
                   </div>
                   <div className="rounded-lg border border-blue-500/30 p-4 bg-blue-500/10">
                     <p className="text-sm text-blue-300">إجمالي السعر</p>
-                    <p className="text-2xl font-bold text-blue-200">{formatMoney(financeSummary.total_price)}</p>
+                    <p className="text-2xl font-bold text-blue-200">{formatMoney(financeFollowUpDisplaySummary.total_price)}</p>
                   </div>
                   <div className="rounded-lg border border-emerald-500/30 p-4 bg-emerald-500/10">
                     <p className="text-sm text-emerald-300">إجمالي المدفوع</p>
-                    <p className="text-2xl font-bold text-emerald-200">{formatMoney(financeSummary.total_paid)}</p>
+                    <p className="text-2xl font-bold text-emerald-200">{formatMoney(financeFollowUpDisplaySummary.total_paid)}</p>
                   </div>
                   <div className="rounded-lg border border-amber-500/30 p-4 bg-amber-500/10">
                     <p className="text-sm text-amber-300">إجمالي المتبقي</p>
-                    <p className="text-2xl font-bold text-amber-200">{formatMoney(financeSummary.total_remaining)}</p>
+                    <p className="text-2xl font-bold text-amber-200">{formatMoney(financeFollowUpDisplaySummary.total_remaining)}</p>
                   </div>
                   <div className="rounded-lg border border-rose-500/30 p-4 bg-rose-500/10">
-                    <p className="text-sm text-rose-300">إجمالي مصروفات الطلبات</p>
-                    <p className="text-2xl font-bold text-rose-200">{formatMoney(financeSummary.total_expenses)}</p>
+                    <p className="text-sm text-rose-300">إجمالي مصاريف الخدمة</p>
+                    <p className="text-2xl font-bold text-rose-200">{formatMoney(financeFollowUpDisplaySummary.total_service_expenses)}</p>
                   </div>
                   <div className="rounded-lg border border-cyan-500/30 p-4 bg-cyan-500/10">
                     <p className="text-sm text-cyan-300">إجمالي المتبقي معايا من فلوس العملاء</p>
-                    <p className="text-2xl font-bold text-cyan-200">{formatMoney(financeSummary.total_client_money_remaining_with_us)}</p>
+                    <p className="text-xs text-cyan-400/80 mt-1">= المدفوع المعتمد − مصاريف الخدمة</p>
+                    <p className="text-2xl font-bold text-cyan-200">{formatMoney(financeFollowUpDisplaySummary.total_client_money_remaining_with_us)}</p>
                   </div>
                 </div>
               )}
@@ -3706,12 +4130,13 @@ const Finances = () => {
                           {(() => {
                             const merged = { ...(selectedRequest || {}), ...(selectedDetails || {}) }
                             const a = getFinanceDisplayAmounts(merged)
-                            const isOffice = (merged.module_key || '') === 'office_service'
+                            const mk = String(merged.module_key || '').trim()
+                            const showServiceBreakdown = mk === 'office_service' || isPharmacyLikeFinanceModule(mk)
                             return (
                               <>
                                 <span>
                                   السعر: {formatMoney(a.gross)}
-                                  {isOffice ? ` | مصاريف الخدمة: ${formatMoney(a.service_expenses)} | الصافي: ${formatMoney(a.net)}` : ''}
+                                  {showServiceBreakdown ? ` | مصاريف الخدمة: ${formatMoney(a.service_expenses)} | الصافي: ${formatMoney(a.net)}` : ''}
                                   {' '}| المدفوع: {formatMoney(a.paid)} | المتبقي: {formatMoney(a.remaining)}
                                 </span>
                                 <span className="inline-flex items-center gap-1">الحالة: {renderFinancePaymentStatusBadge(a.status)}</span>
@@ -3720,20 +4145,24 @@ const Finances = () => {
                           })()}
                         </p>
                         <p className="text-cyan-300 text-sm mt-1">
-                          إجمالي المتبقي معايا من فلوس تكلفة الخدمة للعميل (المدفوع - المصروف منها):{' '}
-                          {(() => {
-                            const merged = { ...(selectedRequest || {}), ...(selectedDetails || {}) }
-                            const paid = Number(getFinanceDisplayAmounts(merged).paid || 0)
-                            const spent = Number(requestTransactions?.totals?.total_expenses || 0)
-                            const rem = Math.max(0, paid - spent)
-                            return formatMoney(rem)
-                          })()}
+                          إجمالي المتبقي معايا من فلوس تكلفة الخدمة للعميل (المدفوع − مصاريف الخدمة):{' '}
+                          {formatMoney(getRequestClientMoneyRemaining(
+                            { ...(selectedRequest || {}), ...(selectedDetails || {}) },
+                            requestTransactions,
+                          ))}
                         </p>
-                        {((selectedDetails?.module_key || selectedRequest?.module_key || '') === 'office_service') && (
-                          <p className="text-slate-400 text-xs mt-1">
-                            تكلفة الخدمة المسجلة: {formatMoney(getOfficeServiceExpenseBudgetMerged(selectedDetails, selectedRequest))} — المصروف منها: {formatMoney(requestTransactions?.totals?.total_expenses)}
-                          </p>
-                        )}
+                        {(() => {
+                          const merged = { ...(selectedRequest || {}), ...(selectedDetails || {}) }
+                          const mk = String(merged.module_key || '').trim()
+                          if (mk !== 'office_service' && !isPharmacyLikeFinanceModule(mk)) return null
+                          const serviceExp = getOfficeServiceExpenseBudgetMerged(selectedDetails, selectedRequest)
+                          const clientRem = getRequestClientMoneyRemaining(merged, requestTransactions)
+                          return (
+                            <p className="text-slate-400 text-xs mt-1">
+                              مصاريف الخدمة على الطلب: {formatMoney(serviceExp)} — المتبقي معايا من مدفوع العميل: {formatMoney(clientRem)}
+                            </p>
+                          )
+                        })()}
                         {(() => {
                           const merged = { ...(selectedRequest || {}), ...(selectedDetails || {}) }
                           const { amount, reason } = parseFinanceExtraPayload(merged)
@@ -3779,6 +4208,15 @@ const Finances = () => {
                           <input type="date" value={expenseForm.expense_date} onChange={(e) => setExpenseForm((p) => ({ ...p, expense_date: e.target.value }))} className="border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2" />
                         </div>
                         <input value={expenseForm.expense_item} onChange={(e) => setExpenseForm((p) => ({ ...p, expense_item: e.target.value }))} placeholder="البند" className="w-full border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2" />
+                        <div className="flex items-center gap-4">
+                          <span className="text-slate-300 text-sm">طريقة المصروف <span className="text-rose-400">*</span></span>
+                          {selectablePaymentMethods.map((method) => (
+                            <label key={`exp-${method.value}`} className="flex items-center gap-2 cursor-pointer">
+                              <input type="radio" name="expense_payment_method" checked={(expenseForm.payment_method || selectablePaymentMethods[0]?.value) === method.value} onChange={() => setExpenseForm((p) => ({ ...p, payment_method: method.value }))} className="w-4 h-4 accent-rose-500" />
+                              <span className="text-white">{method.label}</span>
+                            </label>
+                          ))}
+                        </div>
                         <input value={expenseForm.notes} onChange={(e) => setExpenseForm((p) => ({ ...p, notes: e.target.value }))} placeholder="ملاحظات" className="w-full border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2" />
                         <button className="w-full rounded-lg bg-rose-600 hover:bg-rose-700 text-white py-2">تسجيل المصروف</button>
                       </form>
@@ -4327,6 +4765,49 @@ const Finances = () => {
                   </div>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {treasuryDeletePrompt && (
+        <div
+          className="fixed inset-0 z-[140] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+          onClick={() => setTreasuryDeletePrompt(null)}
+        >
+          <div
+            className="w-full max-w-md rounded-2xl border border-amber-500/40 bg-slate-900 p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <h3 className="text-lg font-bold text-amber-200 mb-2">حذف إيداع جزء من سداد جزئي</h3>
+            <p className="text-slate-300 text-sm mb-1">
+              المبلغ: <span className="text-white font-semibold">{formatMoney(treasuryDeletePrompt.amount_value ?? treasuryDeletePrompt.amount)}</span>
+            </p>
+            <p className="text-slate-400 text-sm mb-5">
+              هذا الطلب كان مدفوعاً جزئياً من قبل. هل تريد إلغاء هذا الجزء فقط (ويُخصم من المدفوع في المتابعة)، أم مسح الطلب بالكامل مع كل أجزاء السداد السابقة؟
+            </p>
+            <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => executeTreasuryDelete(treasuryDeletePrompt, 'partial')}
+                className="w-full px-4 py-2.5 rounded-xl text-sm font-medium bg-amber-600 hover:bg-amber-500 text-white"
+              >
+                إلغاء هذا الجزء فقط
+              </button>
+              <button
+                type="button"
+                onClick={() => executeTreasuryDelete(treasuryDeletePrompt, 'full')}
+                className="w-full px-4 py-2.5 rounded-xl text-sm font-medium bg-rose-600 hover:bg-rose-500 text-white"
+              >
+                مسح الطلب كاملاً بكل أجزاء السداد
+              </button>
+              <button
+                type="button"
+                onClick={() => setTreasuryDeletePrompt(null)}
+                className="w-full px-4 py-2.5 rounded-xl text-sm bg-slate-700 hover:bg-slate-600 text-white"
+              >
+                تراجع
+              </button>
             </div>
           </div>
         </div>

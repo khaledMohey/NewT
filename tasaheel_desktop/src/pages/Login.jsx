@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
 import LogoImg from '../components/LogoImg'
+import { consumeAuthLogoutReason } from '../utils/authSession'
 import { useTranslation } from 'react-i18next'
 
 const Login = () => {
@@ -13,6 +14,11 @@ const Login = () => {
   const { login, user } = useAuth()
   const { t } = useTranslation()
   const navigate = useNavigate()
+
+  useEffect(() => {
+    const reason = consumeAuthLogoutReason()
+    if (reason) setError(reason)
+  }, [])
 
   useEffect(() => {
     if (user) {

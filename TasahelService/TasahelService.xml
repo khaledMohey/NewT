@@ -4,8 +4,11 @@
   <description>Tasahel Django API Server</description>
 
   <executable>C:\Users\Administrator\Downloads\Tasahel-main\tasaheel_backend\venv\Scripts\python.exe</executable>
-  <arguments>manage.py runserver 0.0.0.0:8000</arguments>
+  <arguments>-m waitress --listen=0.0.0.0:8000 --threads=16 --channel-timeout=120 tasaheel_backend.wsgi:application</arguments>
   <workingdirectory>C:\Users\Administrator\Downloads\Tasahel-main\tasaheel_backend</workingdirectory>
+
+  <env name="TASAHEEL_ENV_FILE" value=".env.production"/>
+  <env name="DJANGO_SETTINGS_MODULE" value="tasaheel_backend.settings"/>
 
   <onfailure action="restart" delay="5 sec"/>
 

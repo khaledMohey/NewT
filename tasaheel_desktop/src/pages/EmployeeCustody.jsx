@@ -8,6 +8,8 @@ import {
   getEmployeeCustodyMovements,
 } from '../api/dataApi'
 import { printHtmlDocument } from '../utils/openHtmlDocument'
+import { akTechCreditHtml } from '../utils/akTechBrand'
+import { formatMoneyDisplay } from '../utils/numberFormat'
 
 const movementTypeLabel = (t) =>
   t === 'issue' ? 'صرف' : t === 'return' ? 'رد عهدة' : t === 'settlement' ? 'تسوية' : t || '—'
@@ -17,7 +19,7 @@ const buildCustodyPrintHtml = (account, movements) => {
     .map(
       (m) => `<tr>
         <td>${movementTypeLabel(m.movement_type)}</td>
-        <td>${Number(m.amount || 0).toFixed(2)}</td>
+        <td>${formatMoneyDisplay(Number(m.amount || 0))}</td>
         <td>${m.movement_date || '—'}</td>
         <td>${m.purpose || m.settlement_notes || '—'}</td>
       </tr>`,
@@ -26,8 +28,10 @@ const buildCustodyPrintHtml = (account, movements) => {
   return `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>كشف عهدة — ${account?.employee_name || ''}</title>
 <style>body{font-family:Tahoma,sans-serif;padding:16px}table{width:100%;border-collapse:collapse}th,td{border:1px solid #ccc;padding:6px;text-align:right}th{background:#f5f5f5}</style></head>
 <body><h2>كشف عهدة — ${account?.employee_name || ''}</h2>
-<p>الرصيد القائم: <strong>${Number(account?.balance || 0).toFixed(2)}</strong> — إجمالي مُصرف: ${Number(account?.total_issued || 0).toFixed(2)} — إجمالي مُسوّى: ${Number(account?.total_settled || 0).toFixed(2)}</p>
-<table><thead><tr><th>النوع</th><th>المبلغ</th><th>التاريخ</th><th>البيان</th></tr></thead><tbody>${rows || '<tr><td colspan="4">لا حركات</td></tr>'}</tbody></table></body></html>`
+<p>الرصيد القائم: <strong>${formatMoneyDisplay(Number(account?.balance || 0))}</strong> — إجمالي مُصرف: ${formatMoneyDisplay(Number(account?.total_issued || 0))} — إجمالي مُسوّى: ${formatMoneyDisplay(Number(account?.total_settled || 0))}</p>
+<table><thead><tr><th>النوع</th><th>المبلغ</th><th>التاريخ</th><th>البيان</th></tr></thead><tbody>${rows || '<tr><td colspan="4">لا حركات</td></tr>'}</tbody></table>
+${akTechCreditHtml({ logoHeight: 30, fontSize: 11, marginTop: 12 })}
+</body></html>`
 }
 
 const EmployeeCustody = () => {
@@ -154,7 +158,7 @@ const EmployeeCustody = () => {
 
           {tab === 'open' && (
             <div className="mb-4 p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-100 text-sm">
-              إجمالي العهد القائمة: <span className="font-bold">{openTotal.toFixed(2)}</span> جنيه
+              إجمالي العهد القائمة: <span className="font-bold">{formatMoneyDisplay(openTotal)}</span> جنيه
             </div>
           )}
 
@@ -173,9 +177,9 @@ const EmployeeCustody = () => {
                       <button type="button" onClick={() => toggleExpand(acc.id)} className="text-right min-w-0 flex-1">
                         <p className="font-bold text-white">{acc.employee_name || '—'}</p>
                         <div className="flex flex-wrap gap-x-4 gap-y-1 mt-1 text-sm">
-                          <span className="text-cyan-300 font-medium">رصيد: {Number(acc.balance || 0).toFixed(2)}</span>
-                          <span className="text-slate-400">مُصرف: {Number(acc.total_issued || 0).toFixed(2)}</span>
-                          <span className="text-slate-400">مُسوّى: {Number(acc.total_settled || 0).toFixed(2)}</span>
+                          <span className="text-cyan-300 font-medium">رصيد: {formatMoneyDisplay(Number(acc.balance || 0))}</span>
+                          <span className="text-slate-400">مُصرف: {formatMoneyDisplay(Number(acc.total_issued || 0))}</span>
+                          <span className="text-slate-400">مُسوّى: {formatMoneyDisplay(Number(acc.total_settled || 0))}</span>
                           <span className="text-xs text-slate-500">فتح: {acc.opened_at || '—'}</span>
                         </div>
                       </button>
@@ -231,7 +235,7 @@ const EmployeeCustody = () => {
                                         {movementTypeLabel(m.movement_type)}
                                       </span>
                                     </td>
-                                    <td className="py-2 px-2 font-medium">{Number(m.amount || 0).toFixed(2)}</td>
+                                    <td className="py-2 px-2 font-medium">{formatMoneyDisplay(Number(m.amount || 0))}</td>
                                     <td className="py-2 px-2">{m.movement_date || '—'}</td>
                                     <td className="py-2 px-2">{m.purpose || m.settlement_notes || '—'}</td>
                                     <td className="py-2 px-2 text-xs text-slate-500">

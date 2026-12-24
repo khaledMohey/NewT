@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 
-const ConfirmDialog = ({ open, message, onConfirm, onCancel }) => {
+const ConfirmDialog = ({ open, message, onConfirm, onCancel, confirmLabel = 'تأكيد الحذف' }) => {
   const cancelRef = useRef(null)
 
   useEffect(() => {
@@ -43,7 +43,7 @@ const ConfirmDialog = ({ open, message, onConfirm, onCancel }) => {
             onClick={onConfirm}
             className="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-500 text-white font-medium transition-colors"
           >
-            تأكيد الحذف
+            {confirmLabel}
           </button>
         </div>
       </div>

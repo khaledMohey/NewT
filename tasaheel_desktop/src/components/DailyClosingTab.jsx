@@ -3,9 +3,9 @@ import DataTable from './DataTable'
 import LoadingSpinner from './LoadingSpinner'
 import { getEmployeeClosingReport, getTreasurySummary, getTreasuryTransactions } from '../api/dataApi'
 import { branchLabelShortAr } from '../utils/branchLabels'
-
+import { formatMoneyDisplay } from '../utils/numberFormat'
 const todayStr = () => new Date().toISOString().slice(0, 10)
-const money = (v) => Number(v || 0).toFixed(2)
+const money = (v) => formatMoneyDisplay(Number(v || 0))
 const normDate = (v) => String(v || '').slice(0, 10)
 
 const MODULE_AR = {

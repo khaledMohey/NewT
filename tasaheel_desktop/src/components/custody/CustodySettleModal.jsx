@@ -5,6 +5,7 @@ import {
   settleEmployeeCustody,
 } from '../../api/dataApi'
 import { useToast } from '../../contexts/ToastContext'
+import { formatMoneyDisplay } from '../../utils/numberFormat'
 
 const todayIso = () => new Date().toISOString().slice(0, 10)
 
@@ -114,7 +115,7 @@ const CustodySettleModal = ({ open, account, branchFilter, onClose, onSuccess })
           showToast(adj?.error || 'فشل رد المتبقي للخزنة', 'error')
           return
         }
-        showToast(`تم تعديل حركة صرف العهدة في الخزنة ورد ${rem.toFixed(2)} للخزنة`, 'success')
+        showToast(`تم تعديل حركة صرف العهدة في الخزنة ورد ${formatMoneyDisplay(rem)} للخزنة`, 'success')
       }
       const newBalance = returnToTreasury ? Math.max(0, balance - rem) : balance
       if (newBalance > 0.001) {
@@ -146,12 +147,12 @@ const CustodySettleModal = ({ open, account, branchFilter, onClose, onSuccess })
             <h3 className="text-lg font-bold text-white mb-2">رد المتبقي للخزنة؟</h3>
             <p className="text-slate-300 text-sm leading-relaxed mb-4">
               الموظف <strong className="text-white">{account.employee_name}</strong> كان واخد{' '}
-              <strong className="text-amber-200">{remainderPrompt.issued.toFixed(2)}</strong> ج.م،
+              <strong className="text-amber-200">{formatMoneyDisplay(remainderPrompt.issued)}</strong> ج.م،
               وسجّلت ردود عهدة بـ{' '}
-              <strong className="text-cyan-200">{remainderPrompt.returned.toFixed(2)}</strong> ج.م.
+              <strong className="text-cyan-200">{formatMoneyDisplay(remainderPrompt.returned)}</strong> ج.م.
               <br />
               المتبقي على العهدة:{' '}
-              <strong className="text-rose-200">{remainderPrompt.remainder.toFixed(2)}</strong> ج.م.
+              <strong className="text-rose-200">{formatMoneyDisplay(remainderPrompt.remainder)}</strong> ج.م.
               <br />
               <span className="text-slate-400 text-xs mt-2 block">
                 عند اختيار «نعم» يُعدَّل مبلغ حركة صرف العهدة في الخزنة (يقل بمقدار المتبقي).
@@ -181,10 +182,10 @@ const CustodySettleModal = ({ open, account, branchFilter, onClose, onSuccess })
             <h3 className="text-lg font-bold text-white mb-1">تسوية عهدة</h3>
             <p className="text-slate-400 text-sm mb-4">
               {account.employee_name} — الرصيد القائم:{' '}
-              <span className="text-amber-200 font-bold">{balance.toFixed(2)}</span> ج.م
+              <span className="text-amber-200 font-bold">{formatMoneyDisplay(balance)}</span> ج.م
               {totalReturned > 0 && (
                 <span className="block text-xs text-slate-500 mt-1">
-                  إجمالي ردود العهدة المسجّلة: {totalReturned.toFixed(2)} ج.م
+                  إجمالي ردود العهدة المسجّلة: {formatMoneyDisplay(totalReturned)} ج.م
                 </span>
               )}
             </p>

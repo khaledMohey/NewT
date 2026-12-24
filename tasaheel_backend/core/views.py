@@ -5,9 +5,11 @@ Uses the same PostgreSQL database as the Desktop app for real-time sync.
 import json
 import logging
 import re
+import threading
 import unicodedata
 import uuid
 from datetime import datetime, timedelta
+from decimal import Decimal
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
@@ -527,8 +529,8 @@ def customer_account_statement(request, pk):
         title = (rec.title or '').strip()
         label = _history_display_label(mk, title)
 
-        pay_qs = FinancePaymentTransaction.objects.filter(module_key=mk, request_id=rid).order_by('payment_date', 'created_at')
-        exp_qs = FinanceExpenseTransaction.objects.filter(module_key=mk, request_id=rid).order_by('expense_date', 'created_at')
+        pay_qs = FinancePaymentTransaction.objects.filter(module_key__in=_finance_payment_module_keys(mk), request_id=rid).exclude(status=FINANCE_STATUS_CANCELLED).order_by('payment_date', 'created_at')
+        exp_qs = FinanceExpenseTransaction.objects.filter(module_key__in=_finance_payment_module_keys(mk), request_id=rid).exclude(status=FINANCE_STATUS_CANCELLED).order_by('expense_date', 'created_at')
         payment_lines = [_finance_payment_to_dict(x) for x in pay_qs]
         expense_lines = [_finance_expense_to_dict(x) for x in exp_qs]
         total_payments = round(sum(_safe_float(p.get('amount')) for p in payment_lines), 2)
@@ -1007,17 +1009,214 @@ def pharmacy_license_types_order(request):
         return Response({'success': False, 'error': str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
 
+def _license_dashboard_rows(branch):
+    from .license_dashboard import is_license_record
+    qs = PharmacyLicense.objects.all().order_by('-updated_at')
+    if branch and branch in VALID_DATA_BRANCH_SLUGS:
+        qs = qs.filter(branch=branch)
+    from .license_dashboard import is_cancelled
+    return [lic for lic in qs.iterator() if is_license_record(lic.license_type) and not is_cancelled(lic.location_data)]
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def pharmacy_license_dashboard(request):
+    from .license_dashboard import DEFAULT_LICENSE_TYPES, is_issued, is_locked, is_license_record, paper_uploaded, papers_for_type, record_has_alerts
+    branch = request.query_params.get('branch', '').strip() or None
+    rows = _license_dashboard_rows(branch)
+    types = {}
+
+    def ensure_type(type_name):
+        name = (type_name or '').strip() or 'بدون نوع'
+        if name not in types:
+            types[name] = {
+                'license_type': name,
+                'total': 0,
+                'active': 0,
+                'issued': 0,
+                'locked': 0,
+                'papers': {key: 0 for key, _label in papers_for_type(name)},
+            }
+        return types[name]
+
+    configured = list(PharmacyLicenseType.objects.order_by('sort_order', 'id').values_list('name', flat=True))
+    for name in [*configured, *DEFAULT_LICENSE_TYPES]:
+        if is_license_record(name):
+            ensure_type(name)
+    total = active = issued = locked = alerts = 0
+    for lic in rows:
+        if record_has_alerts(lic.license_type, lic.location_data):
+            alerts += 1
+        total += 1
+        issued_flag = is_issued(lic.location_data)
+        locked_flag = is_locked(lic.location_data)
+        if issued_flag:
+            issued += 1
+        else:
+            active += 1
+        if locked_flag:
+            locked += 1
+        bucket = ensure_type(lic.license_type)
+        bucket['total'] += 1
+        if issued_flag:
+            bucket['issued'] += 1
+        else:
+            bucket['active'] += 1
+        if locked_flag:
+            bucket['locked'] += 1
+        for key, _label in papers_for_type(bucket['license_type']):
+            if paper_uploaded(lic.location_data, key):
+                bucket['papers'][key] += 1
+    type_list = []
+    for bucket in types.values():
+        papers = [
+            {'key': key, 'label': label, 'uploaded': bucket['papers'].get(key, 0)}
+            for key, label in papers_for_type(bucket['license_type'])
+        ]
+        type_list.append({**bucket, 'papers': papers})
+    return Response({
+        'total': total,
+        'active': active,
+        'issued': issued,
+        'locked': locked,
+        'alerts': alerts,
+        'types': type_list,
+    })
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def pharmacy_license_dashboard_records(request):
+    from .license_dashboard import is_issued, is_locked, paper_uploaded
+    branch = request.query_params.get('branch', '').strip() or None
+    status_filter = (request.query_params.get('status') or 'all').strip()
+    license_type = (request.query_params.get('license_type') or '').strip()
+    paper_key = (request.query_params.get('paper_key') or '').strip()
+    try:
+        limit = min(max(int(request.query_params.get('limit') or 20), 1), 100)
+    except ValueError:
+        limit = 20
+    try:
+        offset = max(int(request.query_params.get('offset') or 0), 0)
+    except ValueError:
+        offset = 0
+    matched = []
+    for lic in _license_dashboard_rows(branch):
+        if license_type and (lic.license_type or '').strip() != license_type:
+            continue
+        issued_flag = is_issued(lic.location_data)
+        locked_flag = is_locked(lic.location_data)
+        if status_filter == 'active' and issued_flag:
+            continue
+        if status_filter == 'issued' and not issued_flag:
+            continue
+        if status_filter == 'locked' and not locked_flag:
+            continue
+        if paper_key and not paper_uploaded(lic.location_data, paper_key):
+            continue
+        matched.append({
+            'id': lic.id,
+            'client_name': lic.client_name,
+            'license_type': lic.license_type,
+            'client_mobile': lic.client_mobile,
+            'client_national_id': lic.client_national_id,
+            'issued': issued_flag,
+            'locked': locked_flag,
+        })
+    total = len(matched)
+    return Response({'items': matched[offset:offset + limit], 'total': total, 'limit': limit, 'offset': offset})
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def pharmacy_license_detail(request, pk):
+    from .license_dashboard import is_issued, is_locked
+    lic = PharmacyLicense.objects.filter(id=pk).first()
+    if not lic:
+        return Response({'success': False, 'error': 'الترخيص غير موجود'}, status=status.HTTP_404_NOT_FOUND)
+    return Response({
+        'id': lic.id, 'establishment_id': lic.establishment_id, 'license_type': lic.license_type,
+        'client_name': lic.client_name, 'client_address': lic.client_address, 'client_national_id': lic.client_national_id,
+        'client_mobile': lic.client_mobile, 'client_email': lic.client_email, 'client_job': lic.client_job, 'client_role': lic.client_role,
+        'service_value': float(lic.service_value or 0),
+        'service_expenses': float(getattr(lic, 'service_expenses', 0) or 0),
+        'net_amount': float(getattr(lic, 'net_amount', 0) or 0),
+        'amount_paid': float(lic.amount_paid or 0),
+        'proposed_end_date': lic.proposed_end_date, 'location_data': lic.location_data,
+        'branch': getattr(lic, 'branch', None),
+        'created_at': lic.created_at, 'updated_at': lic.updated_at,
+        'issued': is_issued(lic.location_data),
+        'locked': is_locked(lic.location_data),
+    })
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def pharmacy_license_lock(request, pk):
+    from .license_dashboard import LOCK_AT_KEY, LOCK_KEY, parse_location
+    lic = PharmacyLicense.objects.filter(id=pk).first()
+    if not lic:
+        return Response({'success': False, 'error': 'الترخيص غير موجود'}, status=status.HTTP_404_NOT_FOUND)
+    locked = bool(request.data.get('locked', True))
+    if not locked and not _is_admin_user(request.user):
+        return Response({'success': False, 'error': 'فك القفل للمدير فقط'}, status=status.HTTP_403_FORBIDDEN)
+    location = parse_location(lic.location_data)
+    location[LOCK_KEY] = locked
+    location[LOCK_AT_KEY] = timezone.now().date().isoformat() if locked else ''
+    lic.location_data = json.dumps(location, ensure_ascii=False)
+    lic.updated_at = timezone.now()
+    lic.save(update_fields=['location_data', 'updated_at'])
+    return Response({'success': True, 'locked': locked})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def pharmacy_license_cancel(request, pk):
+    """إلغاء ترخيص وإلغاء كل معاملاته المالية المرتبطة."""
+    from .license_dashboard import CANCEL_AT_KEY, CANCEL_KEY, is_cancelled, parse_location
+    lic = PharmacyLicense.objects.filter(id=pk).first()
+    if not lic:
+        return Response({'success': False, 'error': 'الترخيص غير موجود'}, status=status.HTTP_404_NOT_FOUND)
+    if is_cancelled(lic.location_data):
+        return Response({'success': True, 'cancelled': True})
+    try:
+        with transaction.atomic():
+            location = parse_location(lic.location_data)
+            location[CANCEL_KEY] = True
+            location[CANCEL_AT_KEY] = timezone.now().date().isoformat()
+            lic.location_data = json.dumps(location, ensure_ascii=False)
+            lic.amount_paid = 0
+            lic.updated_at = timezone.now()
+            lic.save(update_fields=['location_data', 'amount_paid', 'updated_at'])
+            _cancel_finance_request_cascade('pharmacy_licenses', pk, request.user)
+            _cancel_finance_request_cascade('pharmacy_license', pk, request.user)
+        return Response({'success': True, 'cancelled': True})
+    except Exception as exc:
+        return Response({'success': False, 'error': str(exc)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def pharmacy_license_list(request):
     search = request.query_params.get('search', '').strip()
     branch = request.query_params.get('branch', '').strip() or None
     license_type = request.query_params.get('license_type', '').strip() or None
+    lite = request.query_params.get('lite', '').strip().lower() in ('1', 'true', 'yes')
+    licenses_only = request.query_params.get('licenses_only', '').strip().lower() in ('1', 'true', 'yes')
+    limit_raw = (request.query_params.get('limit') or '').strip()
     qs = PharmacyLicense.objects.all().order_by('-updated_at')
+    qs = qs.exclude(location_data__contains='"license_cancelled": true').exclude(location_data__contains='"license_cancelled":true')
+    if lite:
+        qs = qs.defer('location_data')
     if branch and branch in VALID_DATA_BRANCH_SLUGS:
         qs = qs.filter(branch=branch)
     if license_type:
         qs = qs.filter(license_type=license_type)
+    if licenses_only:
+        qs = qs.exclude(license_type__in=[
+            'نقل ملكية', 'تجديد مدة سريان مخزن', 'استخراج بدل فاقد',
+            'رسم هندسي', 'إلغاء ترخيص', 'استشارات قانونية',
+        ]).exclude(license_type__startswith='تعديل رسم هندسي')
     if search:
         qs = qs.filter(
             Q(client_name__icontains=search) |
@@ -1025,8 +1224,25 @@ def pharmacy_license_list(request):
             Q(license_type__icontains=search) |
             Q(client_national_id__icontains=search) |
             Q(client_mobile__icontains=search) |
+            Q(client_address__icontains=search) |
             Q(location_data__icontains=search)
         )
+    from .license_dashboard import is_cancelled
+    paged = bool(limit_raw)
+    total = None
+    limit = None
+    offset = 0
+    if paged:
+        try:
+            limit = min(max(int(limit_raw), 1), 200)
+        except ValueError:
+            limit = 40
+        try:
+            offset = max(int(request.query_params.get('offset') or 0), 0)
+        except ValueError:
+            offset = 0
+        total = qs.count()
+        qs = qs[offset:offset + limit]
     out = []
     for lic in qs:
         out.append({
@@ -1037,10 +1253,13 @@ def pharmacy_license_list(request):
             'service_expenses': float(getattr(lic, 'service_expenses', 0) or 0),
             'net_amount': float(getattr(lic, 'net_amount', 0) or 0),
             'amount_paid': float(lic.amount_paid or 0),
-            'proposed_end_date': lic.proposed_end_date, 'location_data': lic.location_data,
+            'proposed_end_date': lic.proposed_end_date, 'location_data': None if lite else lic.location_data,
             'branch': getattr(lic, 'branch', None), 'created_by_user_id': getattr(lic, 'created_by_user_id', None), 'created_by_username': getattr(lic, 'created_by_username', None),
             'created_at': lic.created_at, 'updated_at': lic.updated_at,
+            'cancelled': is_cancelled(lic.location_data),
         })
+    if paged:
+        return Response({'items': out, 'total': total, 'limit': limit, 'offset': offset})
     return Response(out)
 
 
@@ -1109,6 +1328,10 @@ def pharmacy_license_create(request):
 @api_view(['PUT', 'PATCH'])
 @permission_classes([IsAuthenticated])
 def pharmacy_license_update(request, pk):
+    from .license_dashboard import reject_if_license_locked
+    locked_error = reject_if_license_locked(pk)
+    if locked_error:
+        return Response({'success': False, 'error': locked_error}, status=status.HTTP_400_BAD_REQUEST)
     data = dict(request.data)
     allowed = ['establishment_id', 'license_type', 'client_name', 'client_address', 'client_national_id', 'client_mobile',
                'client_email', 'client_job', 'client_role', 'service_value', 'service_expenses', 'net_amount', 'amount_paid', 'proposed_end_date', 'location_data']
@@ -1273,8 +1496,11 @@ def alerts_due(request):
             'عيادة تخصصية': 'specialist_clinic_fulfillment_',
             'مركز طبي متخصص': 'specialist_clinic_fulfillment_',
         }
+        from .license_dashboard import is_cancelled
         for lic in _branch_filter(PharmacyLicense.objects.all()):
             if ('pharmacy_licenses', lic.id) in dismissed:
+                continue
+            if is_cancelled(lic.location_data):
                 continue
             d = _parse_date_safe(lic.proposed_end_date)
             if not d or d < today or d > end_date:
@@ -2776,6 +3002,27 @@ def _finance_extra_payload_obj(extra_payload):
         return {}
 
 
+def _finance_customer_gross_price(extra_payload, fallback_price=0):
+    """سعر العميل (الإجمالي) وليس الصافي الداخلي."""
+    ep = extra_payload if isinstance(extra_payload, dict) else _finance_extra_payload_obj(extra_payload)
+    if ep:
+        gross = _safe_float(ep.get('service_gross'), 0)
+        if gross > 0.001:
+            return round(gross, 2)
+        net = _safe_float(ep.get('net_amount', 0), 0)
+        se = _safe_float(ep.get('service_expenses', 0), 0)
+        if net > 0.001 or se > 0.001:
+            return round(net + se, 2)
+    return round(_safe_float(fallback_price, 0), 2)
+
+
+def _finance_customer_price_from_index(idx):
+    if not idx:
+        return 0.0
+    ep = _finance_extra_payload_obj(getattr(idx, 'extra_payload', None))
+    return _finance_customer_gross_price(ep, _safe_float(idx.price, 0))
+
+
 def _save_finance_extra_payload(idx, obj):
     idx.extra_payload = json.dumps(obj, ensure_ascii=False) if obj else None
     idx.updated_at = timezone.now()
@@ -2839,6 +3086,20 @@ def _is_office_withholding_settlement_treasury_tx(tx):
     if tx_type == 'expense' and cat == 'مستقطعات يومية' and 'خصم مستقطعات من الإيداع' in note:
         return True
     return False
+
+
+def _is_request_service_expense_treasury_tx(tx):
+    """مصروف طلب من متابعة الماليات — يخصم من مصاريف الخدمة فقط وليس من مصروفات الخزنة العامة."""
+    if _is_record_cancelled(tx):
+        return False
+    tx_type = (getattr(tx, 'transaction_type', None) or '').strip()
+    if tx_type != 'expense':
+        return False
+    notes = (getattr(tx, 'notes', None) or '').strip()
+    if 'مصروف طلب' in notes:
+        return True
+    mk, rid = _parse_finance_link_from_treasury_notes(notes)
+    return bool(mk and rid)
 
 
 def _treasury_effective_amount(tx):
@@ -3737,6 +3998,7 @@ def _create_custody_treasury_expense(data, ctx, amount, employee_name, purpose, 
 def employee_custody_accounts_list(request):
     try:
         _ensure_employee_custody_v2_tables()
+        _cleanup_orphan_custody_accounts()
     except Exception:
         pass
     branch = request.query_params.get('branch', '').strip() or None
@@ -3767,6 +4029,76 @@ def employee_custody_accounts_list(request):
     return Response([_account_dict(r) for r in accounts])
 
 
+def _treasury_tx_is_live_for_custody(tx):
+    if not tx:
+        return False
+    if _is_record_cancelled(tx):
+        return False
+    if _safe_float(tx.amount) <= 0.001:
+        return False
+    return True
+
+
+def _filter_custody_movements_for_display(movements):
+    movements = list(movements or [])
+    if not movements:
+        return []
+    treasury_ids = {
+        (m.treasury_transaction_id or '').strip()
+        for m in movements
+        if (m.treasury_transaction_id or '').strip()
+    }
+    live_treasury = set()
+    if treasury_ids:
+        live_treasury = {
+            str(tx.id)
+            for tx in TreasuryTransaction.objects.filter(id__in=treasury_ids)
+            if _treasury_tx_is_live_for_custody(tx)
+        }
+    issues = sorted(
+        [m for m in movements if (m.movement_type or '').strip() == 'issue'],
+        key=lambda m: (m.created_at, str(m.id)),
+    )
+    voided_issue_ids = set()
+    for issue in issues:
+        tid = (issue.treasury_transaction_id or '').strip()
+        if tid and tid not in live_treasury:
+            voided_issue_ids.add(issue.id)
+
+    def _in_voided_cycle(mov):
+        for issue in issues:
+            if issue.id not in voided_issue_ids:
+                continue
+            next_issue = next((i for i in issues if i.created_at > issue.created_at), None)
+            if mov.created_at >= issue.created_at:
+                if not next_issue or mov.created_at < next_issue.created_at:
+                    return True
+        return False
+
+    live_issues = [
+        m for m in issues
+        if _safe_float(m.amount) > 0
+        and (
+            not (m.treasury_transaction_id or '').strip()
+            or str(m.treasury_transaction_id).strip() in live_treasury
+        )
+    ]
+
+    visible = []
+    for mov in movements:
+        if _safe_float(mov.amount) <= 0:
+            continue
+        mtype = (mov.movement_type or '').strip()
+        if mtype == 'issue':
+            tid = (mov.treasury_transaction_id or '').strip()
+            if tid and tid not in live_treasury:
+                continue
+        elif not live_issues or _in_voided_cycle(mov):
+            continue
+        visible.append(mov)
+    return visible
+
+
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def employee_custody_account_movements(request, pk):
@@ -3774,8 +4106,9 @@ def employee_custody_account_movements(request, pk):
         _ensure_employee_custody_v2_tables()
     except Exception:
         pass
-    qs = EmployeeCustodyMovement.objects.filter(account_id=pk).order_by('-movement_date', '-updated_at')
-    return Response([_custody_movement_to_dict(r) for r in qs])
+    qs = EmployeeCustodyMovement.objects.filter(account_id=pk, amount__gt=0).order_by('-movement_date', '-updated_at')
+    visible = _filter_custody_movements_for_display(list(qs))
+    return Response([_custody_movement_to_dict(r) for r in visible])
 
 
 @api_view(['POST'])
@@ -4680,7 +5013,7 @@ def _resolve_treasury_receipt_number(rec, receipt_idx=None):
     return receipt_idx.get((mk, rid)) or receipt_idx.get((canon, rid)) or ''
 
 
-def _treasury_tx_to_dict(rec, receipt_idx=None):
+def _treasury_tx_to_dict(rec, receipt_idx=None, status_idx=None, pay_index=None):
     pm = (rec.payment_method or 'cash') if hasattr(rec, 'payment_method') else 'cash'
     sec = (getattr(rec, 'section', None) or '').strip()
     if not sec:
@@ -4696,12 +5029,37 @@ def _treasury_tx_to_dict(rec, receipt_idx=None):
         'transaction_date': rec.transaction_date or '',
         'balance_after': _safe_float(rec.balance_after),
         'receipt_number': _resolve_treasury_receipt_number(rec, receipt_idx),
-        'payment_status': _treasury_payment_status_for_tx(rec),
+        'payment_status': _treasury_payment_status_for_tx(rec, status_idx=status_idx, pay_index=pay_index),
         'status': getattr(rec, 'status', None) or 'active',
         'created_by_username': getattr(rec, 'created_by_username', None) or '',
         'created_at': rec.created_at,
         'updated_at': rec.updated_at,
     }
+
+
+def _build_treasury_list_context():
+    """فهارس مجمّعة لقائمة حركات الخزنة بدون استعلام لكل صف."""
+    receipt_idx = _finance_receipt_index()
+    status_idx = {}
+    for r in FinanceRequestIndex.objects.all().only(
+        'module_key', 'request_id', 'status', 'price', 'paid_amount', 'remaining_amount'
+    ):
+        label = _finance_request_payment_status_label(r)
+        rid = str(r.request_id or '')
+        status_idx[(r.module_key, rid)] = label
+        canon = MODULE_KEY_ALIASES.get(r.module_key, r.module_key)
+        status_idx[(canon, rid)] = label
+    pay_index = {}
+    pay_rows = (
+        FinancePaymentTransaction.objects.exclude(status=FINANCE_STATUS_CANCELLED)
+        .filter(module_key__in=('pharmacy_licenses', 'pharmacy_license', 'legal_consultation', 'office_service'))
+        .order_by('-created_at')
+        .values('module_key', 'request_id', 'amount', 'payment_date')
+    )
+    for p in pay_rows:
+        key = (round(_safe_float(p.get('amount')), 2), str(p.get('payment_date') or '')[:10])
+        pay_index.setdefault(key, []).append(p)
+    return receipt_idx, status_idx, pay_index
 
 
 def _normalize_treasury_transfer_payment_method(pm_raw):
@@ -4729,15 +5087,197 @@ def _treasury_current_balance(branch=None):
     return round(totals['total_deposits'] - totals['total_expenses'], 2)
 
 
-def _finance_client_money_remaining(branch=None):
-    qs = FinanceRequestIndex.objects.all()
-    exp_qs = FinanceExpenseTransaction.objects.all()
+def _client_money_remaining_on_request_row(rec):
+    """فلوس العميل المتبقية عندنا = المدفوع المعتمد − تكلفة الخدمة (مصاريف الخدمة + المصروفات المسجّلة)."""
+    if not rec or _is_record_cancelled(rec):
+        return 0.0
+    mk = rec.module_key
+    rid = str(rec.request_id or '').strip()
+    paid = _safe_float(rec.paid_amount)
+    if paid <= 0.001 or not rid:
+        return 0.0
+    recorded = _finance_request_total_expenses(mk, rid)
+    se = _approved_service_expenses_on_request_row(mk, rid)
+    cost = _finance_effective_total_cost(se, recorded)
+    return max(0.0, round(paid - cost, 2))
+
+
+def _build_finance_agg_cache(branch=None):
+    """تحميل مجمّع للمدفوعات/المصروفات/مصاريف الخدمة بدل استعلام لكل طلب."""
+    payments = {}
+    payments_active = {}
+    for p in FinancePaymentTransaction.objects.values(
+        'module_key', 'request_id', 'amount', 'method', 'status'
+    ):
+        mk = (p.get('module_key') or '').strip()
+        rid = str(p.get('request_id') or '').strip()
+        if not rid:
+            continue
+        canon = MODULE_KEY_ALIASES.get(mk, mk)
+        payments.setdefault((canon, rid), []).append(p)
+        if mk != canon:
+            payments.setdefault((mk, rid), payments[(canon, rid)])
+        if (p.get('status') or '').strip().lower() != FINANCE_STATUS_CANCELLED:
+            payments_active.setdefault((canon, rid), []).append(p)
+            if mk != canon:
+                payments_active.setdefault((mk, rid), payments_active[(canon, rid)])
+
+    expenses_all = {}
+    for e in FinanceExpenseTransaction.objects.values('module_key', 'request_id', 'amount'):
+        mk = (e.get('module_key') or '').strip()
+        rid = str(e.get('request_id') or '').strip()
+        if not rid:
+            continue
+        canon = MODULE_KEY_ALIASES.get(mk, mk)
+        amount = _safe_float(e.get('amount'))
+        expenses_all[(canon, rid)] = round(expenses_all.get((canon, rid), 0.0) + amount, 2)
+        if mk != canon:
+            expenses_all[(mk, rid)] = expenses_all[(canon, rid)]
+
+    expenses_branch = expenses_all
     if branch:
-        qs = qs.filter(branch=branch)
-        exp_qs = exp_qs.filter(branch=branch)
-    total_paid = _safe_float(qs.aggregate(v=Sum('paid_amount'))['v'] or 0)
-    total_expenses = _safe_float(exp_qs.aggregate(v=Sum('amount'))['v'] or 0)
-    return total_paid - total_expenses
+        expenses_branch = {}
+        exp_qs = FinanceExpenseTransaction.objects.exclude(status=FINANCE_STATUS_CANCELLED).filter(
+            Q(branch=branch) | Q(branch__isnull=True) | Q(branch='')
+        )
+        for e in exp_qs.values('module_key', 'request_id', 'amount'):
+            mk = (e.get('module_key') or '').strip()
+            rid = str(e.get('request_id') or '').strip()
+            if not rid:
+                continue
+            canon = MODULE_KEY_ALIASES.get(mk, mk)
+            amount = _safe_float(e.get('amount'))
+            expenses_branch[(canon, rid)] = round(expenses_branch.get((canon, rid), 0.0) + amount, 2)
+            if mk != canon:
+                expenses_branch[(mk, rid)] = expenses_branch[(canon, rid)]
+
+    service = {}
+    for rid, se in PharmacyLicense.objects.values_list('id', 'service_expenses'):
+        val = round(_safe_float(se), 2)
+        service[('pharmacy_licenses', str(rid))] = val
+        service[('pharmacy_license', str(rid))] = val
+    for rid, se in MarketingOrder.objects.values_list('id', 'service_expenses'):
+        service[('marketing_order', str(rid))] = round(_safe_float(se), 2)
+    for rid, se in LegalConsultation.objects.values_list('id', 'service_expenses'):
+        service[('legal_consultation', str(rid))] = round(_safe_float(se), 2)
+    for row in FinanceRequestIndex.objects.exclude(
+        module_key__in=('pharmacy_licenses', 'pharmacy_license', 'marketing_order', 'legal_consultation')
+    ).values('module_key', 'request_id', 'extra_payload'):
+        mk = (row.get('module_key') or '').strip()
+        rid = str(row.get('request_id') or '').strip()
+        raw = row.get('extra_payload')
+        val = 0.0
+        if raw:
+            try:
+                o = json.loads(raw) if isinstance(raw, str) else raw
+                if isinstance(o, dict):
+                    val = round(_safe_float(o.get('service_expenses', o.get('serviceExpenses', 0))), 2)
+            except Exception:
+                val = 0.0
+        service[(mk, rid)] = val
+
+    approved = set()
+
+    def _mark_finance_approved(module_key, request_id):
+        mk = (module_key or '').strip()
+        rid = str(request_id or '').strip()
+        if not mk or not rid:
+            return
+        canon = MODULE_KEY_ALIASES.get(mk, mk)
+        approved.add((mk, rid))
+        approved.add((canon, rid))
+        for alias, target in MODULE_KEY_ALIASES.items():
+            if target == canon:
+                approved.add((alias, rid))
+
+    # نفس شرط الاعتماد الأصلي: أي سجل سداد، حتى لو ملغي، يكفي لاعتبار الطلب معتمداً.
+    for mk, rid in payments.keys():
+        _mark_finance_approved(mk, rid)
+
+    # نفس notes__icontains للرابط canon/request_id، من غير الاعتماد على محلل الملاحظات.
+    link_by_lower = {}
+    for row in FinanceRequestIndex.objects.exclude(module_key='customers').values('module_key', 'request_id'):
+        mk = (row.get('module_key') or '').strip()
+        rid = str(row.get('request_id') or '').strip()
+        if not mk or not rid:
+            continue
+        canon = MODULE_KEY_ALIASES.get(mk, mk)
+        link_by_lower[f'{canon}/{rid}'.lower()] = (canon, rid)
+    for mk, rid in payments.keys():
+        canon = MODULE_KEY_ALIASES.get(mk, mk)
+        link_by_lower.setdefault(f'{canon}/{rid}'.lower(), (canon, rid))
+    if link_by_lower:
+        links_by_rid = {}
+        for link_lower, pair in link_by_lower.items():
+            links_by_rid.setdefault(str(pair[1]).lower(), []).append((link_lower, pair))
+        id_re = re.compile(r'/([0-9a-fA-F-]{36})')
+        for notes in TreasuryTransaction.objects.filter(transaction_type='deposit').values_list('notes', flat=True):
+            note = notes or ''
+            if not note:
+                continue
+            note_l = note.lower()
+            seen_rids = set()
+            for match in id_re.finditer(note):
+                rid_l = match.group(1).lower()
+                if rid_l in seen_rids:
+                    continue
+                seen_rids.add(rid_l)
+                for link_lower, pair in links_by_rid.get(rid_l, ()):
+                    if link_lower in note_l:
+                        _mark_finance_approved(pair[0], pair[1])
+
+    return {
+        'payments': payments,
+        'payments_active': payments_active,
+        'expenses_all': expenses_all,
+        'expenses_branch': expenses_branch,
+        'service': service,
+        'approved': approved,
+    }
+
+
+def _cache_pair(module_key, request_id):
+    mk = (module_key or '').strip()
+    rid = str(request_id or '').strip()
+    canon = MODULE_KEY_ALIASES.get(mk, mk)
+    return mk, canon, rid
+
+
+def _cache_service_expenses(cache, module_key, request_id):
+    mk, canon, rid = _cache_pair(module_key, request_id)
+    if not rid:
+        return 0.0
+    return cache['service'].get((mk, rid), cache['service'].get((canon, rid), 0.0))
+
+
+def _cache_is_approved(cache, module_key, request_id):
+    mk, canon, rid = _cache_pair(module_key, request_id)
+    return bool(rid) and ((mk, rid) in cache['approved'] or (canon, rid) in cache['approved'])
+
+
+def _total_client_money_remaining_for_index_qs(qs, cache=None):
+    cache = cache or _build_finance_agg_cache()
+    total = 0.0
+    for rec in qs.exclude(status=FINANCE_STATUS_CANCELLED).only('module_key', 'request_id', 'paid_amount', 'status'):
+        if _is_record_cancelled(rec):
+            continue
+        mk = rec.module_key
+        rid = str(rec.request_id or '').strip()
+        paid = _safe_float(rec.paid_amount)
+        if paid <= 0.001 or not rid:
+            continue
+        recorded = cache['expenses_all'].get((mk, rid), 0.0)
+        se = _cache_service_expenses(cache, mk, rid) if _cache_is_approved(cache, mk, rid) else 0.0
+        cost = _finance_effective_total_cost(se, recorded)
+        total += max(0.0, round(paid - cost, 2))
+    return round(total, 2)
+
+
+def _finance_client_money_remaining(branch=None):
+    qs = FinanceRequestIndex.objects.all().exclude(status=FINANCE_STATUS_CANCELLED)
+    if branch:
+        qs = qs.filter(Q(branch=branch) | Q(branch__isnull=True) | Q(branch=''))
+    return _total_client_money_remaining_for_index_qs(qs)
 
 
 def _treasury_qs_by_branch(branch):
@@ -4764,12 +5304,14 @@ def treasury_summary(request):
         2,
     )
     se_cash, se_bank = _service_expense_deductions_cash_bank(branch)
+    net_cash = round(total_cash - se_cash, 2)
+    net_bank = round(total_bank - se_bank, 2)
     return Response({
-        'current_balance': round(total_deposits - total_expenses, 2),
+        'current_balance': round(net_cash + net_bank, 2),
         'total_deposits': total_deposits,
         'total_expenses': total_expenses,
-        'total_cash': round(total_cash - se_cash, 2),
-        'total_bank': round(total_bank - se_bank, 2),
+        'total_cash': net_cash,
+        'total_bank': net_bank,
         'transactions_count': totals['transactions_count'],
     })
 
@@ -4803,8 +5345,11 @@ def treasury_transactions(request):
             limit = min(int(limit_param), 50000)
             offset = int(offset_param) if offset_param.isdigit() else 0
             qs = qs[offset:offset + limit]
-        receipt_idx = _finance_receipt_index()
-        return Response([_treasury_tx_to_dict(r, receipt_idx) for r in qs])
+        receipt_idx, status_idx, pay_index = _build_treasury_list_context()
+        return Response([
+            _treasury_tx_to_dict(r, receipt_idx, status_idx, pay_index)
+            for r in qs.iterator(chunk_size=500)
+        ])
 
     data = dict(request.data)
     tx_type = (data.get('transaction_type') or '').strip()
@@ -5100,11 +5645,12 @@ def pending_treasury_approve(request, pk):
                 if not idx:
                     return Response({'success': False, 'error': 'الطلب غير موجود في فهرس الماليات'}, status=status.HTTP_400_BAD_REQUEST)
                 new_paid = round(_safe_float(idx.paid_amount) + approved_amt, 2)
-                price = _safe_float(idx.price, 0)
-                remaining = max(0.0, round(price - new_paid, 2))
-                idx.paid_amount = new_paid
+                price = _finance_customer_price_from_index(idx)
+                idx_paid = min(new_paid, price) if price > 0.001 else new_paid
+                remaining = max(0.0, round(price - idx_paid, 2))
+                idx.paid_amount = idx_paid
                 idx.remaining_amount = remaining
-                idx.status = 'paid' if remaining <= 0.001 else ('partial' if new_paid > 0.001 else 'unpaid')
+                idx.status = 'paid' if remaining <= 0.001 else ('partial' if idx_paid > 0.001 else 'unpaid')
                 idx.updated_at = timezone.now()
                 idx.save()
                 pm_req = (req.payment_method or 'cash').strip().lower()
@@ -5140,7 +5686,7 @@ def pending_treasury_approve(request, pk):
                     return Response({'success': False, 'error': 'الطلب ملغي ولا يمكن اعتماد إيداع له'}, status=status.HTTP_400_BAD_REQUEST)
                 if approved_os > 0.001:
                     new_paid_os = round(_safe_float(idx_os.paid_amount) + approved_os, 2)
-                    price_os = _safe_float(idx_os.price, 0)
+                    price_os = _finance_customer_price_from_index(idx_os)
                     remaining_os = max(0.0, round(price_os - new_paid_os, 2))
                     idx_os.paid_amount = new_paid_os
                     idx_os.remaining_amount = remaining_os
@@ -5300,6 +5846,14 @@ def pending_treasury_reject(request, pk):
     try:
         _reverse_linked_finance_on_pending_deposit_reject(req)
         _reject_office_service_zero_pending(req)
+        if (req.request_type or '').lower() == 'withdrawal' and (req.linked_module_key or '').strip() == 'office_warehouse':
+            from .office_warehouse import reject_office_warehouse_purchase
+            wh_error = reject_office_warehouse_purchase(
+                req.linked_request_id,
+                getattr(request.user, 'username', None),
+            )
+            if wh_error:
+                return Response({'success': False, 'error': wh_error}, status=status.HTTP_400_BAD_REQUEST)
     except Exception as e:
         logger.exception('reverse linked finance on deposit reject: %s', e)
         return Response(
@@ -5578,6 +6132,32 @@ FINANCE_MODULES = {
 }
 
 
+_FINANCE_SYNC_LOCK = threading.Lock()
+
+
+def _approved_payment_paid_map():
+    """مجموع السداد المعتمد لكل ترخيص/استشارة، بنفس فلتر الدالة الفردية."""
+    paid = {}
+    rows = (
+        FinancePaymentTransaction.objects.exclude(status=FINANCE_STATUS_CANCELLED)
+        .filter(module_key__in=('pharmacy_licenses', 'pharmacy_license', 'legal_consultation'))
+        .values('module_key', 'request_id')
+        .annotate(total=Sum('amount'))
+    )
+    for row in rows:
+        rid = str(row.get('request_id') or '')
+        if not rid:
+            continue
+        mk = (row.get('module_key') or '').strip()
+        amount = _safe_float(row.get('total'), 0)
+        if mk in ('pharmacy_licenses', 'pharmacy_license'):
+            key = ('pharmacy_licenses', rid)
+            paid[key] = paid.get(key, 0.0) + amount
+        elif mk == 'legal_consultation':
+            paid[('legal_consultation', rid)] = amount
+    return paid
+
+
 def _finance_index_paid_from_approved_payments(module_key, request_id):
     """
     لترخيص الصيدلية والاستشارة القانونية: المدفوع في فهرس الماليات = مجموع سجلات السداد المعتمدة فقط.
@@ -5588,20 +6168,114 @@ def _finance_index_paid_from_approved_payments(module_key, request_id):
         qs = FinancePaymentTransaction.objects.filter(
             request_id=rid,
             module_key__in=('pharmacy_licenses', 'pharmacy_license'),
-        )
+        ).exclude(status=FINANCE_STATUS_CANCELLED)
     elif module_key == 'legal_consultation':
-        qs = FinancePaymentTransaction.objects.filter(request_id=rid, module_key='legal_consultation')
+        qs = FinancePaymentTransaction.objects.filter(
+            request_id=rid, module_key='legal_consultation',
+        ).exclude(status=FINANCE_STATUS_CANCELLED)
     else:
         return 0.0
     return _safe_float(qs.aggregate(v=Sum('amount'))['v'] or 0, 0)
 
 
-def _upsert_finance_index_for_record(module_key, rec):
+def _finance_extra_from_pharmacy_record(rec):
+    gross = _safe_float(getattr(rec, 'service_value', 0))
+    expenses = max(0.0, _safe_float(getattr(rec, 'service_expenses', 0)))
+    net = max(0.0, _safe_float(getattr(rec, 'net_amount', 0)))
+    if net <= 0.001 and gross > 0.001:
+        net = max(0.0, round(gross - expenses, 2))
+    ep = {
+        'service_gross': round(gross, 2),
+        'service_expenses': round(expenses, 2),
+        'net_amount': round(net, 2),
+    }
+    amount_paid = _safe_float(getattr(rec, 'amount_paid', 0))
+    if amount_paid > 0.001:
+        ep['submitted_paid_amount'] = round(amount_paid, 2)
+    return ep
+
+
+def _finance_extra_from_legal_record(rec):
+    gross = _safe_float(getattr(rec, 'price', 0))
+    expenses = max(0.0, _safe_float(getattr(rec, 'service_expenses', 0)))
+    net = max(0.0, _safe_float(getattr(rec, 'net_amount', 0)))
+    if net <= 0.001 and gross > 0.001:
+        net = max(0.0, round(gross - expenses, 2))
+    ep = {
+        'service_gross': round(gross, 2),
+        'service_expenses': round(expenses, 2),
+        'net_amount': round(net, 2),
+    }
+    paid = _safe_float(getattr(rec, 'paid_amount', 0))
+    if paid > 0.001:
+        ep['submitted_paid_amount'] = round(paid, 2)
+    return ep
+
+
+def _merge_finance_extra_payload(idx, new_obj):
+    if not new_obj:
+        return
+    existing = _finance_extra_payload_obj(getattr(idx, 'extra_payload', None)) or {}
+    merged = {**existing, **new_obj}
+    _save_finance_extra_payload(idx, merged)
+
+
+def _finance_index_stamp(value):
+    if value is None:
+        return ''
+    if hasattr(value, 'isoformat'):
+        return value.isoformat()
+    return str(value)
+
+
+def _merged_finance_extra_payload_text(idx, new_obj):
+    if not new_obj:
+        return getattr(idx, 'extra_payload', None)
+    existing = _finance_extra_payload_obj(getattr(idx, 'extra_payload', None)) or {}
+    merged = {**existing, **new_obj}
+    return json.dumps(merged, ensure_ascii=False)
+
+
+def _finance_index_row_matches(idx, values, branch_val):
+    if (idx.title or '') != (values['title'] or ''):
+        return False
+    if (idx.customer_name or '') != (values['customer_name'] or ''):
+        return False
+    if (getattr(idx, 'customer_phone', None) or '') != (values['customer_phone'] or ''):
+        return False
+    if (getattr(idx, 'customer_national_id', None) or '') != (values['customer_national_id'] or ''):
+        return False
+    if (getattr(idx, 'customer_address', None) or '') != (values['customer_address'] or ''):
+        return False
+    if (getattr(idx, 'receipt_number', None) or '') != (values['receipt_number'] or ''):
+        return False
+    if round(_safe_float(idx.price), 2) != round(_safe_float(values['price']), 2):
+        return False
+    if round(_safe_float(idx.paid_amount), 2) != round(_safe_float(values['paid_amount']), 2):
+        return False
+    if round(_safe_float(idx.remaining_amount), 2) != round(_safe_float(values['remaining_amount']), 2):
+        return False
+    if (idx.status or '') != (values['status'] or ''):
+        return False
+    if _finance_index_stamp(idx.updated_at) != _finance_index_stamp(values['updated_at']):
+        return False
+    if branch_val is not None and (idx.branch or None) != branch_val:
+        return False
+    if (idx.extra_payload or None) != (values['extra_payload'] or None):
+        return False
+    return True
+
+
+def _upsert_finance_index_for_record(module_key, rec, index_map=None, paid_map=None):
     """تحديث أو إنشاء صف في فهرس الماليات لسجل مصدر واحد (مثلاً بعد حفظ طلب تسويق)."""
     cfg = FINANCE_MODULES.get(module_key)
     if not cfg or not rec:
         return
-    existing = FinanceRequestIndex.objects.filter(module_key=module_key, request_id=rec.id).first()
+    rid = str(rec.id)
+    if index_map is not None:
+        existing = index_map.get((module_key, rid))
+    else:
+        existing = FinanceRequestIndex.objects.filter(module_key=module_key, request_id=rec.id).first()
     if existing and _is_record_cancelled(existing):
         return
     now = timezone.now()
@@ -5610,57 +6284,112 @@ def _upsert_finance_index_for_record(module_key, rec):
     price_val = _safe_float(getattr(rec, price_field, 0), 0)
     paid_val = _safe_float(getattr(rec, paid_field, 0), 0)
     if module_key in ('pharmacy_licenses', 'legal_consultation'):
-        paid_val = _finance_index_paid_from_approved_payments(module_key, rec.id)
+        if paid_map is not None:
+            paid_val = _safe_float(paid_map.get((module_key, rid), 0), 0)
+        else:
+            paid_val = _finance_index_paid_from_approved_payments(module_key, rec.id)
+    extra_ep = None
+    if module_key == 'pharmacy_licenses':
+        extra_ep = _finance_extra_from_pharmacy_record(rec)
+    elif module_key == 'legal_consultation':
+        extra_ep = _finance_extra_from_legal_record(rec)
+    if extra_ep:
+        gross_price = _finance_customer_gross_price(extra_ep, price_val)
+        if gross_price > 0.001:
+            price_val = gross_price
     if module_key == 'marketing_order' and price_val <= 0 and paid_val <= 0:
         FinanceRequestIndex.objects.filter(module_key=module_key, request_id=rec.id).delete()
+        if index_map is not None:
+            index_map.pop((module_key, rid), None)
         return
+    if price_val > 0.001:
+        paid_val = min(paid_val, price_val)
     remaining = max(price_val - paid_val, 0)
     status = 'paid' if remaining <= 0 else ('partial' if paid_val > 0 else 'unpaid')
-    idx = FinanceRequestIndex.objects.filter(module_key=module_key, request_id=rec.id).first()
+    idx = existing
     branch_val = getattr(rec, 'branch', None) if hasattr(rec, 'branch') else None
     contact = _extract_customer_contact(module_key, rec)
+    title = _extract_title(module_key, rec)
+    customer_name = _extract_customer_name(module_key, rec)
+    receipt_number = _extract_receipt_number(module_key, rec)
+    updated_at = getattr(rec, 'updated_at', now) or now
     if idx:
-        idx.title = _extract_title(module_key, rec)
-        idx.customer_name = _extract_customer_name(module_key, rec)
-        idx.customer_phone = contact.get('phone') or ''
-        idx.customer_national_id = contact.get('national_id') or ''
-        idx.customer_address = contact.get('address') or ''
-        idx.receipt_number = _extract_receipt_number(module_key, rec)
+        extra_text = idx.extra_payload
+        if module_key == 'pharmacy_licenses':
+            extra_text = _merged_finance_extra_payload_text(idx, extra_ep or _finance_extra_from_pharmacy_record(rec))
+        elif module_key == 'legal_consultation':
+            extra_text = _merged_finance_extra_payload_text(idx, extra_ep or _finance_extra_from_legal_record(rec))
+        values = {
+            'title': title,
+            'customer_name': customer_name,
+            'customer_phone': contact.get('phone') or '',
+            'customer_national_id': contact.get('national_id') or '',
+            'customer_address': contact.get('address') or '',
+            'receipt_number': receipt_number,
+            'price': price_val,
+            'paid_amount': paid_val,
+            'remaining_amount': remaining,
+            'status': status,
+            'updated_at': updated_at,
+            'extra_payload': extra_text,
+        }
+        if index_map is not None and _finance_index_row_matches(idx, values, branch_val):
+            return
+        idx.title = title
+        idx.customer_name = customer_name
+        idx.customer_phone = values['customer_phone']
+        idx.customer_national_id = values['customer_national_id']
+        idx.customer_address = values['customer_address']
+        idx.receipt_number = receipt_number
         idx.price = price_val
         idx.paid_amount = paid_val
         idx.remaining_amount = remaining
         idx.status = status
-        idx.updated_at = getattr(rec, 'updated_at', now) or now
+        idx.updated_at = updated_at
         if branch_val is not None:
             idx.branch = branch_val
+        if extra_text != idx.extra_payload:
+            idx.extra_payload = extra_text
         idx.save()
     else:
-        FinanceRequestIndex.objects.create(
+        extra_ep_create = extra_ep
+        if module_key == 'pharmacy_licenses':
+            extra_ep_create = extra_ep or _finance_extra_from_pharmacy_record(rec)
+        elif module_key == 'legal_consultation':
+            extra_ep_create = extra_ep or _finance_extra_from_legal_record(rec)
+        idx = FinanceRequestIndex.objects.create(
             id=str(uuid.uuid4()),
             module_key=module_key,
             request_id=rec.id,
-            title=_extract_title(module_key, rec),
-            customer_name=_extract_customer_name(module_key, rec),
+            title=title,
+            customer_name=customer_name,
             customer_phone=contact.get('phone') or '',
             customer_national_id=contact.get('national_id') or '',
             customer_address=contact.get('address') or '',
-            receipt_number=_extract_receipt_number(module_key, rec),
+            receipt_number=receipt_number,
             price=price_val,
             paid_amount=paid_val,
             remaining_amount=remaining,
             status=status,
             branch=branch_val,
             created_at=getattr(rec, 'created_at', now) or now,
-            updated_at=getattr(rec, 'updated_at', now) or now,
+            updated_at=updated_at,
+            extra_payload=json.dumps(extra_ep_create, ensure_ascii=False) if extra_ep_create else None,
         )
+        if index_map is not None:
+            index_map[(module_key, rid)] = idx
 
 
 def _sync_finance_index():
-    for module_key, cfg in FINANCE_MODULES.items():
-        model = cfg['model']
-        records = model.objects.all()
-        for rec in records:
-            _upsert_finance_index_for_record(module_key, rec)
+    with _FINANCE_SYNC_LOCK:
+        index_map = {
+            (row.module_key, str(row.request_id)): row
+            for row in FinanceRequestIndex.objects.all()
+        }
+        paid_map = _approved_payment_paid_map()
+        for module_key, cfg in FINANCE_MODULES.items():
+            for rec in cfg['model'].objects.all().iterator(chunk_size=500):
+                _upsert_finance_index_for_record(module_key, rec, index_map=index_map, paid_map=paid_map)
 
 
 def _finance_idx_to_dict(rec):
@@ -5690,8 +6419,9 @@ def _finance_idx_to_dict(rec):
 
 def _finance_request_total_expenses(module_key, request_id):
     rid = str(request_id or '').strip()
+    keys = _finance_payment_module_keys(module_key)
     db_sum = _safe_float(
-        FinanceExpenseTransaction.objects.filter(module_key=module_key, request_id=rid).aggregate(v=Sum('amount'))['v'] or 0
+        FinanceExpenseTransaction.objects.filter(module_key__in=keys, request_id=rid).exclude(status=FINANCE_STATUS_CANCELLED).aggregate(v=Sum('amount'))['v'] or 0
     )
     return round(db_sum, 2)
 
@@ -5715,7 +6445,14 @@ def _finance_payment_to_dict(rec):
     }
 
 
-def _finance_expense_to_dict(rec):
+def _finance_expense_to_dict(rec, payment_method=None):
+    pm = (payment_method or '').strip().lower()
+    if pm in ('bank', 'فيزا', 'visa', 'بنك', 'حساب بنكي'):
+        pm = 'bank'
+    elif pm in ('cash', 'كاش', 'نقدي', 'نقدا', 'نقداً'):
+        pm = 'cash'
+    elif pm:
+        pm = 'bank' if not _treasury_payment_is_cash(pm) else 'cash'
     return {
         'id': rec.id,
         'module_key': rec.module_key,
@@ -5726,7 +6463,75 @@ def _finance_expense_to_dict(rec):
         'expense_date': rec.expense_date or '',
         'status': getattr(rec, 'status', None) or 'active',
         'created_at': rec.created_at,
+        'payment_method': pm or '',
+        'method': 'بنك' if pm == 'bank' else ('كاش' if pm == 'cash' else ''),
     }
+
+
+def _expense_notes_with_method(notes, payment_method):
+    method_label = 'بنك' if str(payment_method or '').strip().lower() == 'bank' else 'كاش'
+    base = str(notes or '').strip()
+    marker = f'الطريقة: {method_label}'
+    if marker in base:
+        return base
+    return f'{base} — {marker}' if base else marker
+
+
+def _payment_method_from_expense_notes(notes):
+    text = str(notes or '')
+    if 'الطريقة: بنك' in text or 'الطريقة: فيزا' in text or 'طريقة السحب: بنك' in text:
+        return 'bank'
+    if 'الطريقة: كاش' in text or 'طريقة السحب: كاش' in text:
+        return 'cash'
+    return ''
+
+
+def _attach_expense_payment_methods(module_key, request_id, expenses):
+    """يربط كل مصروف مسجّل بحركة الخزنة المقابلة عشان تظهر طريقة السحب."""
+    rid = str(request_id or '').strip()
+    keys = set(_finance_payment_module_keys(module_key))
+    treasury_rows = []
+    if rid:
+        for tx in TreasuryTransaction.objects.filter(transaction_type='expense', notes__icontains=rid).order_by('created_at'):
+            if _is_record_cancelled(tx):
+                continue
+            mk, parsed = _parse_finance_link_from_treasury_notes(tx.notes or '')
+            if parsed and parsed != rid:
+                continue
+            if mk and MODULE_KEY_ALIASES.get(mk, mk) not in keys and mk not in keys:
+                continue
+            treasury_rows.append(tx)
+    used = set()
+    attached = []
+    for exp in expenses:
+        row = _finance_expense_to_dict(exp)
+        method = _payment_method_from_expense_notes(getattr(exp, 'notes', None))
+        match = None
+        exp_amount = _safe_float(getattr(exp, 'amount', 0))
+        exp_date = str(getattr(exp, 'expense_date', '') or '')[:10]
+        for tx in treasury_rows:
+            if tx.id in used:
+                continue
+            if abs(_safe_float(tx.amount) - exp_amount) > 0.02:
+                continue
+            if exp_date and str(tx.transaction_date or '')[:10] == exp_date:
+                match = tx
+                break
+        if match is None:
+            for tx in treasury_rows:
+                if tx.id in used:
+                    continue
+                if abs(_safe_float(tx.amount) - exp_amount) <= 0.02:
+                    match = tx
+                    break
+        if match is not None:
+            used.add(match.id)
+            method = 'cash' if _treasury_payment_is_cash(match.payment_method) else 'bank'
+        if method:
+            row['payment_method'] = method
+            row['method'] = 'بنك' if method == 'bank' else 'كاش'
+        attached.append(row)
+    return attached
 
 
 def _update_source_paid_amount(module_key, request_id, paid_amount):
@@ -5771,7 +6576,7 @@ def _parse_finance_link_from_treasury_notes(notes):
     return None, None
 
 
-def _resolve_finance_link_for_treasury_tx(rec):
+def _resolve_finance_link_for_treasury_tx(rec, pay_index=None):
     """ربط حركة الخزنة بالطلب المالي — من الملاحظات أو من سجل السداد المطابق."""
     mk, rid = _parse_finance_link_from_treasury_notes(getattr(rec, 'notes', None))
     if mk and rid:
@@ -5784,6 +6589,12 @@ def _resolve_finance_link_for_treasury_tx(rec):
     amt = round(_safe_float(getattr(rec, 'amount', 0)), 2)
     d = str(getattr(rec, 'transaction_date', None) or '')[:10]
     if amt <= 0.001 or not d:
+        return None, None
+    if pay_index is not None:
+        matches = pay_index.get((amt, d)) or []
+        if matches:
+            pay = matches[0]
+            return pay.get('module_key'), str(pay.get('request_id'))
         return None, None
     pay_qs = FinancePaymentTransaction.objects.filter(amount=amt).exclude(status=FINANCE_STATUS_CANCELLED)
     pay_qs = pay_qs.filter(payment_date__startswith=d)
@@ -5810,13 +6621,15 @@ def _finance_request_payment_status_label(idx):
     return 'جزئي'
 
 
-def _treasury_payment_status_for_tx(rec):
+def _treasury_payment_status_for_tx(rec, status_idx=None, pay_index=None):
     if _is_record_cancelled(rec):
         return 'ملغي'
-    mk, rid = _resolve_finance_link_for_treasury_tx(rec)
+    mk, rid = _resolve_finance_link_for_treasury_tx(rec, pay_index=pay_index)
     if not mk or not rid:
         return None
     canon = MODULE_KEY_ALIASES.get(mk, mk)
+    if status_idx is not None:
+        return status_idx.get((mk, str(rid))) or status_idx.get((canon, str(rid)))
     idx = FinanceRequestIndex.objects.filter(module_key__in=[canon, mk], request_id=str(rid)).first()
     if not idx:
         return None
@@ -5840,6 +6653,19 @@ def _is_office_withholding_settlement_treasury_tx(tx):
     if tx_type == 'expense' and 'مستقطعات' in cat and 'خصم مستقطعات من الإيداع' in note:
         return True
     return False
+
+
+def _is_request_service_expense_treasury_tx_dict(tx):
+    if _is_record_cancelled(tx):
+        return False
+    tx_type = str(_treasury_tx_field(tx, 'transaction_type', '') or '').strip()
+    if tx_type != 'expense':
+        return False
+    notes = str(_treasury_tx_field(tx, 'notes', '') or '')
+    if 'مصروف طلب' in notes:
+        return True
+    mk, rid = _parse_finance_link_from_treasury_notes(notes)
+    return bool(mk and rid)
 
 
 def _is_finance_linked_treasury_tx(tx):
@@ -5908,6 +6734,10 @@ def _apply_finance_payment_deletion_index(pay):
         idx.remaining_amount = max(0, _safe_float(idx.price) - new_paid)
         idx.status = 'paid' if idx.remaining_amount <= 0 else ('partial' if new_paid > 0 else 'unpaid')
         idx.updated_at = timezone.now()
+        ep_obj = _finance_extra_payload_obj(getattr(idx, 'extra_payload', None)) or {}
+        if ep_obj and 'submitted_paid_amount' in ep_obj:
+            ep_obj['submitted_paid_amount'] = round(new_paid, 2)
+            _save_finance_extra_payload(idx, ep_obj)
         idx.save()
         canon = MODULE_KEY_ALIASES.get(module_key, module_key)
         _update_source_paid_amount(canon, request_id, new_paid)
@@ -5920,7 +6750,14 @@ def _office_service_customer_from_treasury_notes(notes):
     return note.split(' - ', 1)[0].strip()
 
 
-def _treasury_rows_linked_to_payment(pay, transaction_type=None):
+def _treasury_match_amount_key(amount):
+    try:
+        return str(Decimal(str(amount)).quantize(Decimal('0.01')))
+    except Exception:
+        return '0.00'
+
+
+def _treasury_rows_linked_to_payment(pay, transaction_type=None, treasury_candidates=None):
     amount = _safe_float(pay.amount)
     payment_date = (pay.payment_date or '')[:10]
     module_key, request_id = pay.module_key, pay.request_id
@@ -5928,11 +6765,32 @@ def _treasury_rows_linked_to_payment(pay, transaction_type=None):
     canon = MODULE_KEY_ALIASES.get(module_key, module_key)
     canon_token = f'{canon}/{request_id}'
     office_token = f'office_service/{request_id}'
-    qs = TreasuryTransaction.objects.filter(amount=amount, transaction_date=payment_date)
-    if transaction_type:
-        qs = qs.filter(transaction_type=transaction_type)
-    if pay.created_by_username:
-        qs = qs.filter(created_by_username=pay.created_by_username)
+    if treasury_candidates is None:
+        qs = TreasuryTransaction.objects.filter(amount=amount, transaction_date=payment_date)
+        if transaction_type:
+            qs = qs.filter(transaction_type=transaction_type)
+        if pay.created_by_username:
+            qs = qs.filter(created_by_username=pay.created_by_username)
+        candidates = list(qs)
+    else:
+        amount_key = _treasury_match_amount_key(pay.amount)
+        if isinstance(treasury_candidates, dict):
+            pool = treasury_candidates.get((amount_key, payment_date), [])
+        else:
+            pool = treasury_candidates
+        candidates = []
+        for tx in pool:
+            if not isinstance(treasury_candidates, dict):
+                if _treasury_match_amount_key(getattr(tx, 'amount', 0)) != amount_key:
+                    continue
+                if str(getattr(tx, 'transaction_date', '') or '') != payment_date:
+                    continue
+            if transaction_type and str(getattr(tx, 'transaction_type', '') or '') != transaction_type:
+                continue
+            if pay.created_by_username and str(getattr(tx, 'created_by_username', '') or '') != str(pay.created_by_username):
+                continue
+            candidates.append(tx)
+    qs = candidates
     matched = []
     seen = set()
 
@@ -5942,6 +6800,8 @@ def _treasury_rows_linked_to_payment(pay, transaction_type=None):
             matched.append(tx)
 
     for tx in qs:
+        if _is_record_cancelled(tx):
+            continue
         note = (tx.notes or '').strip()
         cat = (tx.category or '').strip()
         linked = link_token in note or canon_token in note or office_token in note
@@ -5969,10 +6829,27 @@ def _treasury_rows_linked_to_payment(pay, transaction_type=None):
             else:
                 _add(tx)
             continue
+    # حركات قديمة بلا رقم طلب: تُربط باسم العميل فقط، ولا تُلغى لمجرد تطابق المبلغ.
     if transaction_type == 'deposit' and not matched:
-        remaining = [tx for tx in qs if tx.id not in seen]
-        if len(remaining) == 1:
-            _add(remaining[0])
+        idx = FinanceRequestIndex.objects.filter(
+            module_key__in=_finance_payment_module_keys(module_key),
+            request_id=request_id,
+        ).first()
+        customer = ((getattr(idx, 'customer_name', None) or '') if idx else '').strip()
+        legacy = []
+        if len(customer) >= 3:
+            for tx in qs:
+                if tx.id in seen or _is_record_cancelled(tx):
+                    continue
+                note = (tx.notes or '').strip()
+                cat = (tx.category or '').strip()
+                _other_mk, other_rid = _parse_finance_link_from_treasury_notes(note)
+                if other_rid and str(other_rid) != str(request_id):
+                    continue
+                if customer in note or customer in cat:
+                    legacy.append(tx)
+        if len(legacy) == 1:
+            _add(legacy[0])
     return matched
 
 
@@ -5997,23 +6874,31 @@ def _find_finance_payment_for_treasury_deposit(tx):
         if pay:
             return pay
         return None
-    qs = FinancePaymentTransaction.objects.filter(amount=amount, payment_date=tx_date)
+    qs = FinancePaymentTransaction.objects.filter(amount=amount, payment_date=tx_date).exclude(status=FINANCE_STATUS_CANCELLED)
     if tx.created_by_username:
         qs = qs.filter(created_by_username=tx.created_by_username)
     candidates = list(qs.order_by('-created_at'))
     if not candidates:
         return None
-    customer_guess = _office_service_customer_from_treasury_notes(tx.notes or '')
+    note = (tx.notes or '').strip()
     cat = (tx.category or '').strip()
+    customer_guess = _office_service_customer_from_treasury_notes(note)
+    named = []
     for pay in candidates:
         idx = FinanceRequestIndex.objects.filter(module_key=pay.module_key, request_id=pay.request_id).first()
         if not idx:
+            idx = FinanceRequestIndex.objects.filter(
+                module_key=MODULE_KEY_ALIASES.get(pay.module_key, pay.module_key),
+                request_id=pay.request_id,
+            ).first()
+        if not idx:
             continue
-        if customer_guess and (idx.customer_name or '').strip() == customer_guess:
-            return pay
-        if cat and cat in (idx.title or ''):
-            return pay
-    return candidates[0] if len(candidates) == 1 else None
+        customer = (idx.customer_name or '').strip()
+        if len(customer) < 3:
+            continue
+        if customer in note or customer in cat or (customer_guess and customer == customer_guess):
+            named.append(pay)
+    return named[0] if len(named) == 1 else None
 
 
 def _payment_method_storage_key(method_display_or_raw):
@@ -6089,8 +6974,10 @@ def _cancel_finance_expense_row(exp, user=None):
     if not exp or _is_record_cancelled(exp):
         return
     linked_tx = _find_treasury_expense_for_finance_expense(exp)
-    if linked_tx:
-        _cancel_treasury_row(linked_tx, user)
+    if linked_tx and not _is_record_cancelled(linked_tx):
+        linked_note = (linked_tx.notes or '')
+        if 'custody_issue|' not in linked_note:
+            _cancel_treasury_row(linked_tx, user)
     exp.amount = 0
     exp.status = FINANCE_STATUS_CANCELLED
     exp.save()
@@ -6115,42 +7002,100 @@ def _delete_finance_payment_row(pay, user=None, skip_treasury_ids=None):
     _cancel_finance_payment_row(pay, user, skip_treasury_ids, skip_index_update=False)
 
 
+def _treasury_notes_belong_to_request(notes, module_key, request_id):
+    rid = str(request_id or '').strip()
+    if not rid:
+        return False
+    note = notes or ''
+    if rid not in note:
+        return False
+    parsed_mk, parsed_rid = _parse_finance_link_from_treasury_notes(note)
+    if parsed_rid and str(parsed_rid) != rid:
+        return False
+    if not parsed_rid:
+        return True
+    keys = set(_finance_payment_module_keys(module_key))
+    canon = MODULE_KEY_ALIASES.get(module_key, module_key)
+    return (not parsed_mk) or parsed_mk in keys or MODULE_KEY_ALIASES.get(parsed_mk, parsed_mk) == canon
+
+
 def _find_finance_expense_for_treasury_expense(tx):
+    mk, rid = _parse_finance_link_from_treasury_notes(getattr(tx, 'notes', None) or '')
+    if not mk or not rid:
+        return None
     amount = _safe_float(tx.amount)
     tx_date = (tx.transaction_date or '')[:10]
     cat = (tx.category or '').strip()
-    qs = FinanceExpenseTransaction.objects.filter(amount=amount, expense_date=tx_date)
-    if getattr(tx, 'created_by_username', None):
-        qs = qs.filter(created_by_username=tx.created_by_username)
-    candidates = list(qs.order_by('-created_at'))
+    note = (tx.notes or '').strip()
+    keys = _finance_payment_module_keys(mk)
+    qs = FinanceExpenseTransaction.objects.filter(
+        module_key__in=keys,
+        request_id=rid,
+        amount=amount,
+    ).exclude(status=FINANCE_STATUS_CANCELLED)
+    dated = list(qs.filter(expense_date=tx_date).order_by('-created_at'))
+    candidates = dated or list(qs.order_by('-created_at'))
     if not candidates:
         return None
+    item_matches = []
     for exp in candidates:
         item = (exp.expense_item or '').strip()
-        if item and (item in cat or cat in item):
-            return exp
-    return candidates[0] if len(candidates) == 1 else None
+        if item and (item == cat or item in note):
+            item_matches.append(exp)
+    pool = item_matches or candidates
+    return pool[0] if len(pool) == 1 else None
 
 
 def _find_treasury_expense_for_finance_expense(exp):
-    amount = _safe_float(exp.amount)
-    exp_date = (exp.expense_date or '')[:10]
-    item = (exp.expense_item or '').strip()
-    qs = TreasuryTransaction.objects.filter(transaction_type='expense', amount=amount, transaction_date=exp_date)
-    if getattr(exp, 'created_by_username', None):
-        qs = qs.filter(created_by_username=exp.created_by_username)
-    candidates = list(qs.order_by('-created_at'))
+    amount = _safe_float(getattr(exp, 'amount', 0))
+    rid = str(getattr(exp, 'request_id', '') or '').strip()
+    if not rid or amount <= 0.001:
+        return None
+    exp_date = (getattr(exp, 'expense_date', None) or '')[:10]
+    item = (getattr(exp, 'expense_item', None) or '').strip()
+    qs = TreasuryTransaction.objects.filter(
+        transaction_type='expense',
+        amount=amount,
+        notes__icontains=rid,
+    )
+    if exp_date:
+        dated = qs.filter(transaction_date=exp_date)
+        if dated.exists():
+            qs = dated
+    candidates = []
+    for tx in qs.order_by('-created_at'):
+        if _is_record_cancelled(tx):
+            continue
+        if 'custody_issue|' in (tx.notes or ''):
+            continue
+        if _treasury_notes_belong_to_request(tx.notes, getattr(exp, 'module_key', ''), rid):
+            candidates.append(tx)
     if not candidates:
         return None
+    item_matches = []
     for tx in candidates:
         cat = (tx.category or '').strip()
-        if item and (item in cat or cat in item):
-            return tx
-    return candidates[0] if len(candidates) == 1 else None
+        note = (tx.notes or '').strip()
+        if item and (item == cat or item in note):
+            item_matches.append(tx)
+    pool = item_matches or candidates
+    if len(pool) == 1:
+        return pool[0]
+    exp_created = getattr(exp, 'created_at', None)
+    if exp_created:
+        def _created_distance(tx):
+            if not getattr(tx, 'created_at', None):
+                return 10**18
+            try:
+                return abs((tx.created_at - exp_created).total_seconds())
+            except Exception:
+                return 10**18
+        pool = sorted(pool, key=_created_distance)
+    return pool[0]
 
 
 def _treasury_deposit_still_linked_to_finance_request(module_key, request_id, skip_tx_id=None):
-    """هل ما زال هناك إيداع خزنة مرتبط بهذا الطلب المالي؟"""
+    """هل ما زال هناك إيداع خزنة نشط مرتبط بهذا الطلب المالي؟"""
     mk = (module_key or '').strip()
     rid = str(request_id or '').strip()
     if not mk or not rid:
@@ -6162,10 +7107,26 @@ def _treasury_deposit_still_linked_to_finance_request(module_key, request_id, sk
     for rem_tx in TreasuryTransaction.objects.filter(transaction_type='deposit'):
         if skip_tx_id and rem_tx.id == skip_tx_id:
             continue
+        if _is_record_cancelled(rem_tx) or _safe_float(rem_tx.amount) <= 0.001:
+            continue
         note = (rem_tx.notes or '').strip()
         if link_token in note or canon_token in note or office_token in note:
             return True
     return False
+
+
+def _has_active_finance_payments_for_request(module_key, request_id):
+    keys = _finance_payment_module_keys(module_key)
+    rid = str(request_id or '').strip()
+    for pay in FinancePaymentTransaction.objects.filter(module_key__in=keys, request_id=rid):
+        if not _is_record_cancelled(pay) and _safe_float(pay.amount) > 0.001:
+            return True
+    return False
+
+
+def _finance_module_syncs_from_source_record(module_key):
+    canon = MODULE_KEY_ALIASES.get((module_key or '').strip(), (module_key or '').strip())
+    return canon in FINANCE_MODULES or (module_key or '').strip() in FINANCE_MODULES
 
 
 def _resolve_finance_request_from_treasury_deposit(tx, pay=None):
@@ -6178,21 +7139,265 @@ def _resolve_finance_request_from_treasury_deposit(tx, pay=None):
 
 
 def _maybe_purge_finance_request_after_treasury_deposit(tx, pay=None, user=None):
-    """لا يُلغى الطلب تلقائياً عند حذف/إلغاء إيداع — يبقى السجل للمراجعة."""
-    return
+    """
+    عند حذف/إلغاء إيداع خزنة مربوط بطلب: إلغاء الطلب من فهرس الماليات
+    إذا لم يبقَ سداد أو إيداع نشط. طلبات بدون سجل مصدر (مثل خدمات مكتبية) تُحذف من الفهرس.
+    """
+    if (getattr(tx, 'transaction_type', None) or '').strip() != 'deposit':
+        return
+    mk, rid = _resolve_finance_request_from_treasury_deposit(tx, pay)
+    if not mk or not rid:
+        return
+    if _treasury_deposit_still_linked_to_finance_request(mk, rid, skip_tx_id=tx.id):
+        return
+    if _has_active_finance_payments_for_request(mk, rid):
+        return
+    keys = _finance_payment_module_keys(mk)
+    idx = FinanceRequestIndex.objects.filter(module_key__in=keys, request_id=rid).first()
+    if not idx or _is_record_cancelled(idx):
+        return
+    _cancel_finance_request_cascade(mk, rid, user)
+    if not _finance_module_syncs_from_source_record(mk):
+        FinanceRequestIndex.objects.filter(module_key__in=keys, request_id=rid).delete()
 
 
-def _cascade_delete_treasury_transaction(tx, user=None):
+def _purge_finance_request_after_treasury_full_delete(mk, rid, user=None):
+    if not mk or not rid:
+        return
+    keys = _finance_payment_module_keys(mk)
+    idx = FinanceRequestIndex.objects.filter(module_key__in=keys, request_id=rid).first()
+    if not idx or _is_record_cancelled(idx):
+        return
+    _cancel_finance_request_cascade(mk, rid, user)
+    if not _finance_module_syncs_from_source_record(mk):
+        FinanceRequestIndex.objects.filter(module_key__in=keys, request_id=rid).delete()
+
+
+def _is_custody_treasury_tx(tx):
+    if not tx:
+        return False
+    notes = (getattr(tx, 'notes', None) or '').strip()
+    if 'custody_issue|' in notes or notes.startswith('custody_issue|'):
+        return True
+    if 'custody_return|' in notes or notes.startswith('custody_return|'):
+        return True
+    category = (getattr(tx, 'category', None) or '').strip()
+    if 'عهدة موظف' in category:
+        return True
+    section = (getattr(tx, 'section', None) or '').strip()
+    if section == 'قسم العهدة':
+        return True
+    try:
+        _ensure_employee_custody_v2_tables()
+        tx_id = str(getattr(tx, 'id', '') or '').strip()
+        if tx_id:
+            return EmployeeCustodyMovement.objects.filter(treasury_transaction_id=tx_id).exists()
+    except Exception:
+        pass
+    return False
+
+
+def _parse_custody_employee_from_treasury(tx):
+    notes = (getattr(tx, 'notes', None) or '').strip()
+    category = (getattr(tx, 'category', None) or '').strip()
+    m = re.search(r'employee:([^|]+)', notes, re.I)
+    if m:
+        return m.group(1).strip()
+    if 'عهدة موظف' in category:
+        for sep in ('—', '-', '–'):
+            if sep in category:
+                return category.split(sep, 1)[-1].strip()
+    return ''
+
+
+def _custody_cycle_movements_for_issue(issue_mov):
+    """صرف العهدة + التسويات/الردود التابعة له حتى الصرف التالي."""
+    account_id = issue_mov.account_id
+    issue_created = issue_mov.created_at
+    next_issue = EmployeeCustodyMovement.objects.filter(
+        account_id=account_id,
+        movement_type='issue',
+        created_at__gt=issue_created,
+    ).order_by('created_at').first()
+    qs = EmployeeCustodyMovement.objects.filter(account_id=account_id, created_at__gte=issue_created)
+    if next_issue:
+        qs = qs.filter(created_at__lt=next_issue.created_at)
+    result = list(qs)
+    if issue_mov.id not in {m.id for m in result}:
+        result.insert(0, issue_mov)
+    return result
+
+
+def _fallback_custody_movements_for_treasury_purge(tx):
+    """إذا لم يُربَط treasury_transaction_id — مطابقة بالموظف والمبلغ والتاريخ."""
+    employee = _parse_custody_employee_from_treasury(tx)
+    amount = round(_safe_float(tx.amount), 2)
+    tx_date = (getattr(tx, 'transaction_date', None) or '')[:10]
+    qs = EmployeeCustodyMovement.objects.filter(movement_type='issue')
+    if amount > 0:
+        qs = qs.filter(amount=amount)
+    if tx_date:
+        qs = qs.filter(movement_date=tx_date)
+    if employee:
+        account_ids = list(
+            EmployeeCustodyAccount.objects.filter(employee_name__iexact=employee).values_list('id', flat=True)
+        )
+        if not account_ids:
+            return []
+        qs = qs.filter(account_id__in=account_ids)
+    candidates = list(qs.order_by('-created_at'))
+    if not candidates:
+        return []
+    tx_id = str(getattr(tx, 'id', '') or '').strip()
+    for cand in candidates:
+        tid = (cand.treasury_transaction_id or '').strip()
+        if tx_id and tid == tx_id:
+            return _custody_cycle_movements_for_issue(cand)
+        if not tid:
+            return _custody_cycle_movements_for_issue(cand)
+    if len(candidates) == 1:
+        return _custody_cycle_movements_for_issue(candidates[0])
+    return []
+
+
+def _collect_custody_movements_for_treasury_purge(tx):
+    tx_id = str(getattr(tx, 'id', '') or '').strip()
+    linked = list(EmployeeCustodyMovement.objects.filter(treasury_transaction_id=tx_id))
+    to_delete = {}
+    for mov in linked:
+        to_delete[mov.id] = mov
+        if (mov.movement_type or '').strip() == 'issue':
+            for related in _custody_cycle_movements_for_issue(mov):
+                to_delete[related.id] = related
+    if not to_delete:
+        for mov in _fallback_custody_movements_for_treasury_purge(tx):
+            to_delete[mov.id] = mov
+    return list(to_delete.values())
+
+
+def _recalculate_custody_account_from_movements(account_id):
+    account = EmployeeCustodyAccount.objects.filter(id=account_id).first()
+    if not account:
+        return
+    EmployeeCustodyMovement.objects.filter(account_id=account_id, amount__lte=0).delete()
+    movements = list(
+        EmployeeCustodyMovement.objects.filter(account_id=account_id).order_by('created_at', 'id')
+    )
+    if not movements:
+        account.delete()
+        return
+    issues_with_amount = [
+        m for m in movements
+        if (m.movement_type or '').strip() == 'issue' and _safe_float(m.amount) > 0
+    ]
+    if not issues_with_amount:
+        EmployeeCustodyMovement.objects.filter(account_id=account_id).delete()
+        account.delete()
+        return
+    balance = 0
+    total_issued = 0
+    total_settled = 0
+    for mov in movements:
+        amt = round(_safe_float(mov.amount), 2)
+        mtype = (mov.movement_type or '').strip()
+        if mtype == 'issue':
+            balance = round(balance + amt, 2)
+            total_issued = round(total_issued + amt, 2)
+        elif mtype in ('return', 'settlement'):
+            balance = round(balance - amt, 2)
+            total_settled = round(total_settled + amt, 2)
+    now = timezone.now()
+    account.balance = round(max(0, balance), 2)
+    account.total_issued = round(total_issued, 2)
+    account.total_settled = round(total_settled, 2)
+    if account.balance <= 0:
+        account.balance = 0
+        account.status = 'closed'
+        if not (account.closed_at or '').strip():
+            account.closed_at = timezone.now().date().isoformat()
+    else:
+        account.status = 'open'
+        account.closed_at = ''
+    account.updated_at = now
+    account.save()
+
+
+def _cleanup_orphan_custody_accounts():
+    """حذف حسابات/تسويات يتيمة بعد إلغاء صرف العهدة من الخزنة."""
+    try:
+        _ensure_employee_custody_v2_tables()
+    except Exception:
+        return
+    for account in list(EmployeeCustodyAccount.objects.all()):
+        movements = list(EmployeeCustodyMovement.objects.filter(account_id=account.id))
+        if not movements:
+            account.delete()
+            continue
+        has_issue = any(
+            (m.movement_type or '').strip() == 'issue' and _safe_float(m.amount) > 0
+            for m in movements
+        )
+        if not has_issue:
+            EmployeeCustodyMovement.objects.filter(account_id=account.id).delete()
+            account.delete()
+
+
+def _purge_custody_for_treasury_transaction(tx):
+    """
+    عند إلغاء/حذف حركة خزنة مرتبطة بعهدة موظف:
+    - حذف صرف العهدة والتسويات/الردود التابعة له
+    - إعادة حساب حساب العهدة أو حذفه إن لم يبقَ حركات
+    - حذف حركة الخزنة نهائياً
+    """
+    if not tx:
+        return False
+    if not _is_custody_treasury_tx(tx):
+        return False
+    tx_id = str(tx.id)
+    try:
+        _ensure_employee_custody_v2_tables()
+    except Exception:
+        pass
+
+    movements = _collect_custody_movements_for_treasury_purge(tx)
+    account_ids = {m.account_id for m in movements if m.account_id}
+    if movements:
+        movement_ids = [m.id for m in movements]
+        EmployeeCustodyMovement.objects.filter(id__in=movement_ids).delete()
+        for account_id in account_ids:
+            _recalculate_custody_account_from_movements(account_id)
+    _cleanup_orphan_custody_accounts()
+
+    TreasuryTransaction.objects.filter(id=tx_id).delete()
+    return True
+
+
+def _cascade_delete_treasury_transaction(tx, user=None, purge_scope='auto'):
+    if _purge_custody_for_treasury_transaction(tx):
+        return
     if _is_record_cancelled(tx):
         return
+    purge_scope = (purge_scope or 'auto').strip().lower()
     if tx.transaction_type == 'deposit':
         pay = _find_finance_payment_for_treasury_deposit(tx)
+        mk, rid = _resolve_finance_request_from_treasury_deposit(tx, pay)
+        if purge_scope == 'full' and mk and rid:
+            if pay and not _is_record_cancelled(pay):
+                _cancel_finance_payment_row(pay, user, skip_treasury_ids=[tx.id])
+            if TreasuryTransaction.objects.filter(id=tx.id).exists():
+                _cancel_treasury_row(tx, user)
+            _purge_finance_request_after_treasury_full_delete(mk, rid, user)
+            return
         if pay and not _is_record_cancelled(pay):
             _cancel_finance_payment_row(pay, user, skip_treasury_ids=[tx.id])
             if TreasuryTransaction.objects.filter(id=tx.id).exists():
                 _cancel_treasury_row(tx, user)
+            if purge_scope != 'partial':
+                _maybe_purge_finance_request_after_treasury_deposit(tx, pay, user)
             return
         _cancel_treasury_row(tx, user)
+        if purge_scope != 'partial':
+            _maybe_purge_finance_request_after_treasury_deposit(tx, None, user)
         return
     mk, rid = _parse_finance_link_from_treasury_notes(tx.notes or '')
     if mk and rid and tx.transaction_type == 'expense':
@@ -6220,9 +7425,7 @@ def _cascade_delete_treasury_transaction(tx, user=None):
 @permission_classes([IsAuthenticated])
 def finance_requests(request):
     try:
-        skip_sync = (request.query_params.get('skip_sync', '') or '').strip().lower() in ('1', 'true', 'yes')
-        if not skip_sync:
-            _sync_finance_index()
+        _sync_finance_index()
         search = request.query_params.get('search', '').strip()
         module_key = request.query_params.get('module_key', '').strip()
         status_filter = request.query_params.get('status', '').strip()
@@ -6236,9 +7439,10 @@ def finance_requests(request):
             qs = qs.filter(status=status_filter)
         if search:
             qs = qs.filter(Q(title__icontains=search) | Q(customer_name__icontains=search) | Q(receipt_number__icontains=search) | Q(module_key__icontains=search) | Q(request_id__icontains=search) | Q(id__icontains=search) | Q(status__icontains=search))
-        return Response([_finance_idx_to_dict(r) for r in qs])
+        return Response([_finance_idx_to_dict(r) for r in qs.iterator(chunk_size=500)])
     except Exception:
-        return Response([])
+        logger.exception('finance_requests failed')
+        return Response({'error': 'تعذر تحميل الطلبات المالية'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 @api_view(['POST'])
@@ -6324,23 +7528,48 @@ def finance_request_upsert(request):
     paid_amount = _safe_float(data.get('paid_amount', 0), 0)
     if module_key in ('pharmacy_licenses', 'legal_consultation'):
         paid_amount = _finance_index_paid_from_approved_payments(module_key, request_id)
+    extra_payload_val = None
+    if 'extra_payload' in data:
+        ep = data.get('extra_payload')
+        extra_payload_val = None if ep in (None, '') else (ep if isinstance(ep, str) else str(ep))
+    ep_for_price = _finance_extra_payload_obj(extra_payload_val) if extra_payload_val else {}
+    rec = FinanceRequestIndex.objects.filter(module_key=module_key, request_id=request_id).first()
+    if not ep_for_price and rec and rec.extra_payload:
+        ep_for_price = _finance_extra_payload_obj(rec.extra_payload)
+    if module_key in ('pharmacy_licenses', 'legal_consultation', 'office_service'):
+        gross_p = _finance_customer_gross_price(ep_for_price, price)
+        if gross_p > 0.001:
+            price = gross_p
+    if price > 0.001:
+        paid_amount = min(paid_amount, price)
     remaining = max(price - paid_amount, 0)
     branch = _branch_from_data(data)
     created_by_user_id = (data.get('created_by_user_id') or '').strip() or None
     created_by_username = (data.get('created_by_username') or '').strip() or None
 
-    extra_payload_val = None
-    if 'extra_payload' in data:
-        ep = data.get('extra_payload')
-        extra_payload_val = None if ep in (None, '') else (ep if isinstance(ep, str) else str(ep))
-
-    rec = FinanceRequestIndex.objects.filter(module_key=module_key, request_id=request_id).first()
     cust_phone = (data.get('customer_phone') or '').strip() or None
     cust_national_id = (data.get('customer_national_id') or '').strip() or None
     cust_address = (data.get('customer_address') or '').strip() or None
     receipt_number = (data.get('receipt_number') or '').strip() or None
     if rec and _is_record_cancelled(rec):
         return Response({'success': False, 'error': 'الطلب ملغي ولا يمكن تحديثه'}, status=status.HTTP_400_BAD_REQUEST)
+    warehouse_existing = rec
+    warehouse_snapshot = None
+    if rec:
+        warehouse_snapshot = {
+            'title': rec.title,
+            'customer_name': rec.customer_name,
+            'customer_phone': rec.customer_phone,
+            'customer_national_id': rec.customer_national_id,
+            'customer_address': rec.customer_address,
+            'receipt_number': rec.receipt_number,
+            'price': rec.price,
+            'paid_amount': rec.paid_amount,
+            'remaining_amount': rec.remaining_amount,
+            'status': rec.status,
+            'extra_payload': rec.extra_payload,
+            'branch': rec.branch,
+        }
     if rec:
         old_paid = _safe_float(rec.paid_amount)
         old_extra_str = rec.extra_payload or ''
@@ -6467,6 +7696,22 @@ def finance_request_upsert(request):
                 created_at=now,
                 updated_at=now,
             )
+    if module_key == 'office_service':
+        from .office_warehouse import sync_office_service_warehouse
+        wh_error = sync_office_service_warehouse(
+            request_id,
+            rec.title,
+            rec.extra_payload,
+            created_by_username,
+        )
+        if wh_error:
+            if warehouse_existing is None:
+                FinanceRequestIndex.objects.filter(id=rec.id).delete()
+            elif warehouse_snapshot:
+                for field, value in warehouse_snapshot.items():
+                    setattr(rec, field, value)
+                rec.save()
+            return Response({'success': False, 'error': wh_error}, status=status.HTTP_400_BAD_REQUEST)
     return Response({'success': True, 'id': rec.id})
 
 
@@ -6507,6 +7752,9 @@ def _cancel_finance_request_cascade(module_key, request_id, user=None):
         _cancel_finance_request_index(idx, user)
         canon_mk = MODULE_KEY_ALIASES.get(module_key, module_key)
         _update_source_paid_amount(canon_mk, rid, 0)
+    if canon == 'office_service' or module_key == 'office_service':
+        from .office_warehouse import restore_office_service_warehouse
+        restore_office_service_warehouse(rid, getattr(user, 'username', None) if user is not None else None)
 
 
 def _delete_treasury_deposits_for_finance_request(module_key, request_id, skip_ids=None):
@@ -6559,7 +7807,7 @@ def finance_request_detail(request, module_key, request_id):
         return Response(None)
     out = _finance_idx_to_dict(rec)
     out['request_total_expenses'] = _finance_request_total_expenses(module_key, request_id)
-    out['client_money_remaining_with_us'] = _safe_float(out.get('paid_amount')) - _safe_float(out.get('request_total_expenses'))
+    out['client_money_remaining_with_us'] = _client_money_remaining_on_request_row(rec)
     return Response(out)
 
 
@@ -6573,6 +7821,11 @@ def finance_add_payment(request, module_key, request_id):
         idx = FinanceRequestIndex.objects.filter(module_key=lookup_key, request_id=request_id).first()
     if not idx:
         return Response({'success': False, 'error': 'الطلب غير موجود'}, status=status.HTTP_404_NOT_FOUND)
+    if lookup_key in ('pharmacy_licenses', 'pharmacy_license'):
+        from .license_dashboard import reject_if_license_locked
+        locked_error = reject_if_license_locked(request_id)
+        if locked_error:
+            return Response({'success': False, 'error': locked_error}, status=status.HTTP_400_BAD_REQUEST)
 
     data = dict(request.data)
     amount = _safe_float(data.get('amount', 0), 0)
@@ -6603,8 +7856,11 @@ def finance_add_payment(request, module_key, request_id):
         created_at=now,
     )
 
-    idx.paid_amount = _safe_float(idx.paid_amount) + amount
-    idx.remaining_amount = max(_safe_float(idx.price) - _safe_float(idx.paid_amount), 0)
+    idx.paid_amount = round(_safe_float(idx.paid_amount) + amount, 2)
+    price_cap = _finance_customer_price_from_index(idx)
+    if price_cap > 0.001:
+        idx.paid_amount = min(idx.paid_amount, price_cap)
+    idx.remaining_amount = max(price_cap - _safe_float(idx.paid_amount), 0) if price_cap > 0.001 else max(_safe_float(idx.price) - _safe_float(idx.paid_amount), 0)
     idx.status = 'paid' if idx.remaining_amount <= 0 else 'partial'
     idx.updated_at = now
     idx.save()
@@ -6643,6 +7899,11 @@ def finance_add_expense(request, module_key, request_id):
         idx = FinanceRequestIndex.objects.filter(module_key=lookup_key, request_id=request_id).first()
     if not idx:
         return Response({'success': False, 'error': 'الطلب غير موجود'}, status=status.HTTP_404_NOT_FOUND)
+    if lookup_key in ('pharmacy_licenses', 'pharmacy_license'):
+        from .license_dashboard import reject_if_license_locked
+        locked_error = reject_if_license_locked(request_id)
+        if locked_error:
+            return Response({'success': False, 'error': locked_error}, status=status.HTTP_400_BAD_REQUEST)
 
     data = dict(request.data)
     amount = _safe_float(data.get('amount', 0), 0)
@@ -6652,34 +7913,41 @@ def finance_add_expense(request, module_key, request_id):
     if not expense_item:
         return Response({'success': False, 'error': 'يرجى إدخال بند المصروف'}, status=status.HTTP_400_BAD_REQUEST)
 
+    pm_raw = (data.get('payment_method') or data.get('method') or '').strip().lower()
+    pm = 'bank' if pm_raw in ('bank', 'فيزا', 'visa', 'بنك', 'حساب بنكي') else 'cash'
+    if pm_raw and pm_raw not in ('cash', 'كاش', 'bank', 'فيزا', 'visa', 'بنك', 'حساب بنكي'):
+        pm = 'cash'
+
+    remaining_with_us = _client_money_remaining_on_request_row(idx)
+    if amount - remaining_with_us > 0.001:
+        return Response(
+            {'success': False, 'error': f'المبلغ أكبر من فلوس العميل المتبقية عندنا ({remaining_with_us:.2f})'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
     now = timezone.now()
     expense_date = data.get('expense_date') or now.date().isoformat()
+    if hasattr(expense_date, 'isoformat'):
+        expense_date = expense_date.isoformat()
+    expense_date = (str(expense_date).strip() or now.date().isoformat())[:20]
     branch = _branch_from_data(data)
-    FinanceExpenseTransaction.objects.create(
-        id=str(uuid.uuid4()),
-        module_key=module_key,
-        request_id=request_id,
-        amount=amount,
-        expense_item=expense_item,
-        notes=data.get('notes', ''),
-        expense_date=expense_date,
-        branch=branch,
-        created_by_user_id=(data.get('created_by_user_id') or '').strip() or None,
-        created_by_username=(data.get('created_by_username') or '').strip() or None,
-        created_at=now,
-    )
 
     branch_filter = branch or (data.get('branchFilter') or data.get('branch') or '').strip()
     treasury_balance = _treasury_current_balance(branch_filter)
     balance_after = round(treasury_balance - amount, 2)
+    note_bits = [
+        f'مصروف طلب {lookup_key}/{request_id}',
+        expense_item,
+        (data.get('notes') or '').strip(),
+    ]
     TreasuryTransaction.objects.create(
         id=str(uuid.uuid4()),
         transaction_type='expense',
         amount=amount,
-        payment_method='cash',
+        payment_method=pm,
         category=expense_item[:255],
-        notes=(data.get('notes', '') or f"مصروف طلب {module_key}/{request_id}").strip(),
-        transaction_date=expense_date[:10] if expense_date else now.date().isoformat(),
+        notes=' — '.join([bit for bit in note_bits if bit]),
+        transaction_date=expense_date[:10],
         balance_after=balance_after,
         branch=branch_filter or branch,
         created_by_user_id=(data.get('created_by_user_id') or '').strip() or None,
@@ -6687,8 +7955,19 @@ def finance_add_expense(request, module_key, request_id):
         created_at=now,
         updated_at=now,
     )
-
-    _increment_request_service_expenses(module_key, request_id, amount)
+    FinanceExpenseTransaction.objects.create(
+        id=str(uuid.uuid4()),
+        module_key=lookup_key,
+        request_id=str(request_id),
+        amount=amount,
+        expense_item=expense_item,
+        notes=_expense_notes_with_method(data.get('notes'), pm),
+        expense_date=expense_date,
+        branch=branch_filter or branch,
+        created_by_user_id=(data.get('created_by_user_id') or '').strip() or None,
+        created_by_username=(data.get('created_by_username') or '').strip() or None,
+        created_at=now,
+    )
 
     return Response({'success': True})
 
@@ -6698,14 +7977,15 @@ def finance_add_expense(request, module_key, request_id):
 def finance_request_transactions(request, module_key, request_id):
     lookup_key = MODULE_KEY_ALIASES.get(module_key, module_key)
     rid = str(request_id or '').strip()
-    payments = FinancePaymentTransaction.objects.filter(module_key=module_key, request_id=rid).order_by('-payment_date', '-created_at')
-    expenses = FinanceExpenseTransaction.objects.filter(module_key=module_key, request_id=rid).order_by('-expense_date', '-created_at')
+    keys = _finance_payment_module_keys(module_key)
+    payments = FinancePaymentTransaction.objects.filter(module_key__in=keys, request_id=rid).exclude(status=FINANCE_STATUS_CANCELLED).order_by('-payment_date', '-created_at')
+    expenses = FinanceExpenseTransaction.objects.filter(module_key__in=keys, request_id=rid).exclude(status=FINANCE_STATUS_CANCELLED).order_by('-expense_date', '-created_at')
     total_payments = _safe_float(payments.aggregate(v=Sum('amount'))['v'] or 0)
     recorded_total = _safe_float(expenses.aggregate(v=Sum('amount'))['v'] or 0)
-    expense_list = [_finance_expense_to_dict(x) for x in expenses]
+    expense_list = _attach_expense_payment_methods(module_key, rid, expenses)
     se = _approved_service_expenses_on_request_row(module_key, rid)
     if se > 0.001 and not _finance_has_recorded_expenses(expense_list):
-        idx0 = FinanceRequestIndex.objects.filter(module_key=module_key, request_id=rid).first()
+        idx0 = FinanceRequestIndex.objects.filter(module_key=lookup_key, request_id=rid).first()
         ed = ''
         if idx0 and getattr(idx0, 'updated_at', None):
             u = idx0.updated_at
@@ -6721,6 +8001,9 @@ def finance_request_transactions(request, module_key, request_id):
             'created_at': None,
             'is_service_budget': True,
         })
+    effective_cost = _finance_effective_total_cost(se, recorded_total)
+    idx = FinanceRequestIndex.objects.filter(module_key=lookup_key, request_id=rid).first()
+    paid_for_remaining = _safe_float(getattr(idx, 'paid_amount', 0)) if idx else total_payments
     return Response({
         'payments': [_finance_payment_to_dict(x) for x in payments],
         'expenses': expense_list,
@@ -6729,15 +8012,17 @@ def finance_request_transactions(request, module_key, request_id):
             'total_recorded_expenses': round(recorded_total, 2),
             'total_service_expenses': round(_safe_float(se), 2),
             'total_expenses': round(recorded_total, 2),
-            'client_money_remaining_with_us': round(total_payments - recorded_total, 2),
+            'client_money_remaining_with_us': round(max(0.0, paid_for_remaining - effective_cost), 2),
         },
     })
 
 
-def _total_service_expenses_for_index_qs(qs):
+def _total_service_expenses_for_index_qs(qs, cache=None):
+    cache = cache or _build_finance_agg_cache()
     total = 0.0
     for rec in qs.only('module_key', 'request_id'):
-        total += _approved_service_expenses_on_request_row(rec.module_key, rec.request_id)
+        if _cache_is_approved(cache, rec.module_key, rec.request_id):
+            total += _cache_service_expenses(cache, rec.module_key, rec.request_id)
     return round(total, 2)
 
 
@@ -6751,13 +8036,12 @@ def finance_dashboard_summary(request):
         'total_remaining': 0,
         'total_expenses': 0,
         'total_service_expenses': 0,
+        'total_service_expenses_unspent': 0,
         'total_client_money_remaining_with_us': 0,
         'net_profit': 0,
     }
     try:
-        skip_sync = (request.query_params.get('skip_sync', '') or '').strip().lower() in ('1', 'true', 'yes')
-        if not skip_sync:
-            _sync_finance_index()
+        _sync_finance_index()
         branch = request.query_params.get('branch', '').strip() or None
         qs = FinanceRequestIndex.objects.all().exclude(module_key='customers').exclude(status=FINANCE_STATUS_CANCELLED)
         exp_qs = FinanceExpenseTransaction.objects.exclude(status=FINANCE_STATUS_CANCELLED)
@@ -6768,9 +8052,11 @@ def finance_dashboard_summary(request):
         total_paid = _safe_float(qs.aggregate(v=Sum('paid_amount'))['v'] or 0)
         total_remaining = _safe_float(qs.aggregate(v=Sum('remaining_amount'))['v'] or 0)
         total_expenses = _safe_float(exp_qs.aggregate(v=Sum('amount'))['v'] or 0)
-        total_service_expenses = _total_service_expenses_for_index_qs(qs)
-        total_client_money_remaining_with_us = total_paid - total_expenses
-        effective_cost = _total_effective_cost_for_index_qs(qs, branch)
+        agg_cache = _build_finance_agg_cache(branch)
+        total_service_expenses = _total_service_expenses_for_index_qs(qs, agg_cache)
+        total_service_expenses_unspent = _unspent_service_expenses_for_index_qs(qs, agg_cache, branch)
+        total_client_money_remaining_with_us = _total_client_money_remaining_for_index_qs(qs, agg_cache)
+        effective_cost = _total_effective_cost_for_index_qs(qs, branch, agg_cache)
         net_profit = round(total_paid - effective_cost, 2)
         return Response({
             'total_requests': qs.count(),
@@ -6779,11 +8065,13 @@ def finance_dashboard_summary(request):
             'total_remaining': total_remaining,
             'total_expenses': total_expenses,
             'total_service_expenses': total_service_expenses,
+            'total_service_expenses_unspent': total_service_expenses_unspent,
             'total_client_money_remaining_with_us': total_client_money_remaining_with_us,
             'net_profit': net_profit,
         })
     except Exception:
-        return Response(default_summary)
+        logger.exception('finance_dashboard_summary failed')
+        return Response({'error': 'تعذر تحميل ملخص الماليات'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 SECTION_LABELS = [
@@ -7085,7 +8373,16 @@ def _finance_request_has_approved_payment(module_key, request_id):
     """يوجد سداد معتمد (بعد موافقة الماليات) وليس مجرد تسجيل الطلب."""
     keys = _finance_payment_module_keys(module_key)
     rid = str(request_id or '').strip()
-    return bool(rid) and FinancePaymentTransaction.objects.filter(module_key__in=keys, request_id=rid).exists()
+    if not rid:
+        return False
+    if FinancePaymentTransaction.objects.filter(module_key__in=keys, request_id=rid).exists():
+        return True
+    canon = MODULE_KEY_ALIASES.get((module_key or '').strip(), (module_key or '').strip())
+    link = f'{canon}/{rid}'
+    return TreasuryTransaction.objects.filter(
+        transaction_type='deposit',
+        notes__icontains=link,
+    ).exists()
 
 
 def _approved_service_expenses_on_request_row(module_key, request_id):
@@ -7141,32 +8438,73 @@ def _finance_effective_total_cost(service_budget, recorded_sum):
     return round(max(sb, rs), 2)
 
 
-def _total_effective_cost_for_index_qs(qs, branch=None):
+def _total_effective_cost_for_index_qs(qs, branch=None, cache=None):
+    cache = cache or _build_finance_agg_cache(branch)
     total = 0.0
-    exp_qs = FinanceExpenseTransaction.objects.exclude(status=FINANCE_STATUS_CANCELLED)
-    if branch:
-        exp_qs = exp_qs.filter(Q(branch=branch) | Q(branch__isnull=True) | Q(branch=''))
     for rec in qs.only('module_key', 'request_id'):
         mk = rec.module_key
         rid = str(rec.request_id or '').strip()
         if not rid:
             continue
-        se = _approved_service_expenses_on_request_row(mk, rid)
-        rec_sum = _safe_float(
-            exp_qs.filter(module_key=mk, request_id=rid).aggregate(v=Sum('amount'))['v'] or 0
-        )
+        se = _cache_service_expenses(cache, mk, rid) if _cache_is_approved(cache, mk, rid) else 0.0
+        rec_sum = cache['expenses_branch'].get((mk, rid), 0.0)
         total += _finance_effective_total_cost(se, rec_sum)
+    return round(total, 2)
+
+
+def _linked_request_withdrawals_by_pair(branch_filter=None):
+    """سحوبات فلوس العميل اللي خرجت فعلاً من الخزنة، مجمّعة حسب الطلب."""
+    by_pair = {}
+    for tx in _treasury_qs_by_branch(branch_filter).filter(transaction_type='expense'):
+        if not _is_request_service_expense_treasury_tx(tx):
+            continue
+        mk, rid = _parse_finance_link_from_treasury_notes(getattr(tx, 'notes', None) or '')
+        if not rid:
+            continue
+        canon = MODULE_KEY_ALIASES.get((mk or '').strip(), (mk or '').strip())
+        pair = (canon, str(rid))
+        bucket = by_pair.setdefault(pair, {'cash': 0.0, 'bank': 0.0, 'total': 0.0})
+        amt = _safe_float(getattr(tx, 'amount', 0))
+        if amt <= 0.001:
+            continue
+        if _treasury_payment_is_cash(getattr(tx, 'payment_method', None)):
+            bucket['cash'] = round(bucket['cash'] + amt, 2)
+        else:
+            bucket['bank'] = round(bucket['bank'] + amt, 2)
+        bucket['total'] = round(bucket['total'] + amt, 2)
+    return by_pair
+
+
+def _unspent_service_expenses_for_index_qs(qs, cache=None, branch_filter=None):
+    cache = cache or _build_finance_agg_cache(branch_filter)
+    withdrawals = _linked_request_withdrawals_by_pair(branch_filter)
+    total = 0.0
+    seen = set()
+    for rec in qs.only('module_key', 'request_id'):
+        canon = MODULE_KEY_ALIASES.get(rec.module_key, rec.module_key)
+        rid = str(rec.request_id or '').strip()
+        pair = (canon, rid)
+        if not rid or pair in seen:
+            continue
+        seen.add(pair)
+        if not _cache_is_approved(cache, rec.module_key, rid):
+            continue
+        se = _cache_service_expenses(cache, rec.module_key, rid)
+        withdrawn = _safe_float((withdrawals.get(pair) or {}).get('total'))
+        total += max(0.0, se - withdrawn)
     return round(total, 2)
 
 
 def _service_expense_deductions_cash_bank(branch_filter):
     """
-    خصم مصاريف الخدمة المعتمدة من إجمالي الكاش/البنك حسب نسبة السداد بكل طريقة.
-    مثال: إيداع 50,000 كاش ومصاريف خدمة 40,000 → يُخصم 40,000 من الكاش فيُعرض 10,000.
+    خصم الجزء غير المصروف من مصاريف الخدمة المعتمدة.
+    السحب الفعلي من فلوس العميل بيتخصم من الخزنة بحركة المصروف وطريقتها.
     """
     cash = 0.0
     bank = 0.0
     seen = set()
+    cache = _build_finance_agg_cache(branch_filter)
+    withdrawals = _linked_request_withdrawals_by_pair(branch_filter)
     index_qs = FinanceRequestIndex.objects.all().exclude(module_key='customers')
     if branch_filter:
         index_qs = index_qs.filter(Q(branch=branch_filter) | Q(branch__isnull=True) | Q(branch=''))
@@ -7176,21 +8514,22 @@ def _service_expense_deductions_cash_bank(branch_filter):
         pair = (canon, rid)
         if not rid or pair in seen:
             continue
-        keys = _finance_payment_module_keys(idx.module_key)
-        pays = list(FinancePaymentTransaction.objects.filter(module_key__in=keys, request_id=rid))
+        pays = cache['payments'].get(pair) or cache['payments'].get((idx.module_key, rid)) or []
         if not pays:
             continue
-        se = _service_expenses_on_request_row(idx.module_key, rid)
-        if se <= 0.001:
+        se = _cache_service_expenses(cache, idx.module_key, rid)
+        withdrawn = _safe_float((withdrawals.get(pair) or {}).get('total'))
+        remainder = max(0.0, round(se - withdrawn, 2))
+        if remainder <= 0.001:
             continue
         seen.add(pair)
-        cash_paid = sum(_safe_float(p.amount) for p in pays if _treasury_payment_is_cash(p.method))
-        bank_paid = sum(_safe_float(p.amount) for p in pays if not _treasury_payment_is_cash(p.method))
+        cash_paid = sum(_safe_float(p.get('amount')) for p in pays if _treasury_payment_is_cash(p.get('method')))
+        bank_paid = sum(_safe_float(p.get('amount')) for p in pays if not _treasury_payment_is_cash(p.get('method')))
         total_paid = cash_paid + bank_paid
         if total_paid <= 0.001:
             continue
-        cash += se * (cash_paid / total_paid)
-        bank += se * (bank_paid / total_paid)
+        cash += remainder * (cash_paid / total_paid)
+        bank += remainder * (bank_paid / total_paid)
     return round(cash, 2), round(bank, 2)
 
 
@@ -7285,6 +8624,41 @@ def _payment_is_bank(method):
     return not _treasury_payment_is_cash(method)
 
 
+def _request_service_expense_spending_from_treasury(treasury_rows, idx_map):
+    """مصروفات خدمة مُسجَّلة من متابعة الماليات — بالمبلغ وطريقة الدفع الفعلية."""
+    by_pair = {}
+    for tx in treasury_rows:
+        if not _is_request_service_expense_treasury_tx(tx):
+            continue
+        amt = _safe_float(getattr(tx, 'amount', 0))
+        if amt <= 0.001:
+            continue
+        mk, rid = _parse_finance_link_from_treasury_notes(getattr(tx, 'notes', None) or '')
+        if not rid:
+            continue
+        canon = MODULE_KEY_ALIASES.get((mk or '').strip(), (mk or '').strip())
+        pair = (canon, str(rid))
+        bucket = by_pair.setdefault(pair, {'cash': 0.0, 'bank': 0.0, 'lines': []})
+        is_cash = _treasury_payment_is_cash(getattr(tx, 'payment_method', None))
+        if is_cash:
+            bucket['cash'] = round(bucket['cash'] + amt, 2)
+        else:
+            bucket['bank'] = round(bucket['bank'] + amt, 2)
+        meta = idx_map.get((mk, rid)) or idx_map.get((canon, rid)) or {}
+        method_label = 'كاش' if is_cash else 'فيزا'
+        bucket['lines'].append({
+            'date': (getattr(tx, 'transaction_date', None) or '')[:10],
+            'type': 'مصروف خدمة (طلب)',
+            'title': (getattr(tx, 'category', None) or meta.get('title') or '') or canon,
+            'customer': (meta.get('customer_name') or '') or '',
+            'amount': round(amt, 2),
+            'method': method_label,
+            'employee': (getattr(tx, 'created_by_username', None) or '') or '',
+            'notes': (getattr(tx, 'notes', None) or '')[:100],
+        })
+    return by_pair
+
+
 def _compute_finance_profit_report(date_from, date_to, branch=None):
     """
     تقرير أرباح مفصّل للفترة (مطابق لمنطق صفحة الماليات):
@@ -7318,6 +8692,14 @@ def _compute_finance_profit_report(date_from, date_to, branch=None):
     treas_qs = branch_qs(TreasuryTransaction.objects.all())
     treas_qs = treas_qs.filter(transaction_date__gte=date_from, transaction_date__lte=date_to)
     treasury_rows = list(treas_qs.order_by('transaction_date', 'created_at'))
+    match_treasury_rows = {}
+    for tx in TreasuryTransaction.objects.all().iterator(chunk_size=500):
+        key = (_treasury_match_amount_key(tx.amount), str(tx.transaction_date or ''))
+        match_treasury_rows.setdefault(key, []).append(tx)
+    agg_cache = _build_finance_agg_cache(branch)
+    pays_by_key = {}
+    for pay in payments:
+        pays_by_key.setdefault((pay.module_key, str(pay.request_id)), []).append(pay)
 
     linked_treasury_ids = set()
     pay_cash = pay_bank = 0.0
@@ -7334,7 +8716,7 @@ def _compute_finance_profit_report(date_from, date_to, branch=None):
         mk, rid = pay.module_key, str(pay.request_id)
         request_keys_in_period.add((mk, rid))
         meta = idx_map.get((mk, rid)) or idx_map.get((MODULE_KEY_ALIASES.get(mk, mk), rid)) or {}
-        for tx in _treasury_rows_linked_to_payment(pay, 'deposit'):
+        for tx in _treasury_rows_linked_to_payment(pay, 'deposit', match_treasury_rows):
             linked_treasury_ids.add(tx.id)
         pay_lines.append({
             'date': (pay.payment_date or '')[:10],
@@ -7395,12 +8777,38 @@ def _compute_finance_profit_report(date_from, date_to, branch=None):
                     'notes': (tx.notes or '')[:100],
                 })
 
+    linked_expense_rows = [
+        tx for tx in treasury_rows
+        if _is_request_service_expense_treasury_tx(tx)
+    ]
+    used_linked_ids = set()
     order_exp_total = 0.0
     order_exp_lines = []
     for exp in order_expenses:
         amt = _safe_float(exp.amount)
-        order_exp_total += amt
         mk, rid = exp.module_key, str(exp.request_id)
+        keys = set(_finance_payment_module_keys(mk))
+        match = None
+        for tx in linked_expense_rows:
+            if tx.id in used_linked_ids:
+                continue
+            tx_mk, tx_rid = _parse_finance_link_from_treasury_notes(tx.notes or '')
+            if str(tx_rid or '') != rid:
+                continue
+            if tx_mk and MODULE_KEY_ALIASES.get(tx_mk, tx_mk) not in keys and tx_mk not in keys:
+                continue
+            if abs(_safe_float(tx.amount) - amt) <= 0.02:
+                match = tx
+                break
+        method_label = '—'
+        if match is not None:
+            used_linked_ids.add(match.id)
+            method_label = 'كاش' if _treasury_payment_is_cash(match.payment_method) else 'فيزا'
+        else:
+            noted = _payment_method_from_expense_notes(exp.notes)
+            if noted:
+                method_label = 'كاش' if noted == 'cash' else 'فيزا'
+            order_exp_total += amt
         meta = idx_map.get((mk, rid)) or {}
         order_exp_lines.append({
             'date': (exp.expense_date or '')[:10],
@@ -7408,7 +8816,7 @@ def _compute_finance_profit_report(date_from, date_to, branch=None):
             'title': (exp.expense_item or meta.get('title') or '') or mk,
             'customer': (meta.get('customer_name') or '') or '',
             'amount': round(amt, 2),
-            'method': '—',
+            'method': method_label,
             'employee': (exp.created_by_username or '') or '',
             'notes': (exp.notes or '')[:100],
         })
@@ -7420,17 +8828,21 @@ def _compute_finance_profit_report(date_from, date_to, branch=None):
     service_lines = []
     withholding_lines = []
 
-    seen_svc = set()
+    svc_spent = _request_service_expense_spending_from_treasury(treasury_rows, idx_map)
+    # السحب الفعلي داخل مصروفات الخزنة، لذلك الربح يخصم المتبقي غير المصروف فقط.
+
+    seen_svc = set(svc_spent.keys())
     for mk, rid in request_keys_in_period:
         canon = MODULE_KEY_ALIASES.get(mk, mk)
-        pair = (canon, rid)
-        if pair in seen_svc:
-            continue
-        keys = _finance_payment_module_keys(mk)
-        pays = [p for p in payments if p.module_key in keys and str(p.request_id) == rid]
+        pair = (canon, str(rid))
+        keys = set(_finance_payment_module_keys(mk))
+        pays = []
+        for key_mk, key_rid in list(pays_by_key.keys()):
+            if key_rid == str(rid) and key_mk in keys:
+                pays.extend(pays_by_key.get((key_mk, key_rid)) or [])
         if not pays:
             continue
-        se = _service_expenses_on_request_row(mk, rid)
+        se = _cache_service_expenses(agg_cache, mk, rid)
         wh = 0.0
         meta = idx_map.get((mk, rid)) or idx_map.get((canon, rid)) or {}
         if meta.get('extra_payload'):
@@ -7455,26 +8867,53 @@ def _compute_finance_profit_report(date_from, date_to, branch=None):
                 'employee': (pays[0].created_by_username or '') or '',
                 'notes': 'مُستبعدة من إيداع الخزنة — لا تُخصم من الربح مرة ثانية',
             })
-        if se <= 0.001:
-            seen_svc.add(pair)
-            continue
+        spent_bucket = svc_spent.get(pair) or {}
+        spent_total = _safe_float(spent_bucket.get('cash', 0)) + _safe_float(spent_bucket.get('bank', 0))
+        remainder = max(0.0, round(se - spent_total, 2))
+        if remainder > 0.001:
+            svc_total = round(svc_total + remainder, 2)
+            if total_p > 0.001:
+                r_cash = round(remainder * (cash_p / total_p), 2)
+                r_bank = round(remainder * (bank_p / total_p), 2)
+                svc_cash = round(svc_cash + r_cash, 2)
+                svc_bank = round(svc_bank + r_bank, 2)
+                if r_cash > 0.001:
+                    service_lines.append({
+                        'date': (pays[0].payment_date or '')[:10],
+                        'type': 'مصاريف خدمة',
+                        'title': (meta.get('title') or '') or mk,
+                        'customer': (meta.get('customer_name') or '') or '',
+                        'amount': r_cash,
+                        'method': 'كاش',
+                        'employee': (pays[0].created_by_username or '') or '',
+                        'notes': 'مصاريف خدمة (من تسجيل الطلب — غير مُصروفة بعد)',
+                    })
+                if r_bank > 0.001:
+                    service_lines.append({
+                        'date': (pays[0].payment_date or '')[:10],
+                        'type': 'مصاريف خدمة',
+                        'title': (meta.get('title') or '') or mk,
+                        'customer': (meta.get('customer_name') or '') or '',
+                        'amount': r_bank,
+                        'method': 'فيزا',
+                        'employee': (pays[0].created_by_username or '') or '',
+                        'notes': 'مصاريف خدمة (من تسجيل الطلب — غير مُصروفة بعد)',
+                    })
+            else:
+                svc_cash = round(svc_cash + remainder, 2)
+                service_lines.append({
+                    'date': (pays[0].payment_date or '')[:10],
+                    'type': 'مصاريف خدمة',
+                    'title': (meta.get('title') or '') or mk,
+                    'customer': (meta.get('customer_name') or '') or '',
+                    'amount': remainder,
+                    'method': 'كاش',
+                    'employee': (pays[0].created_by_username or '') or '',
+                    'notes': 'مصاريف خدمة (من تسجيل الطلب — غير مُصروفة بعد)',
+                })
         seen_svc.add(pair)
-        svc_total += se
-        if total_p > 0.001:
-            svc_cash += se * (cash_p / total_p)
-            svc_bank += se * (bank_p / total_p)
-        else:
-            svc_cash += se
-        service_lines.append({
-            'date': (pays[0].payment_date or '')[:10],
-            'type': 'مصاريف خدمة',
-            'title': (meta.get('title') or '') or mk,
-            'customer': (meta.get('customer_name') or '') or '',
-            'amount': round(se, 2),
-            'method': '—',
-            'employee': (pays[0].created_by_username or '') or '',
-            'notes': 'مصاريف الخدمة المعتمدة',
-        })
+
+    svc_total = round(svc_cash + svc_bank, 2)
 
     # الإيرادات = إيداعات الخزنة الفعلية (المستقطعات مُستبعدة مسبقاً من _treasury_effective_amount)
     gross_in_cash = round(treas_dep_cash, 2)
@@ -7588,6 +9027,7 @@ def finance_employee_closing_report(request):
         date_from, date_to = date_to, date_from
     branch = (request.query_params.get('branch', '') or '').strip() or None
     username_filter = (request.query_params.get('username', '') or '').strip() or None
+    lite = (request.query_params.get('lite', '') or '').strip().lower() in ('1', 'true', 'yes')
 
     def branch_qs(qs):
         if not branch:
@@ -7667,8 +9107,14 @@ def finance_employee_closing_report(request):
 
     pay_keys = {(p['module_key'], p['request_id']) for p in payments_e}
     service_map = {}
-    for mk, rid in pay_keys:
-        service_map[(mk, rid)] = _approved_service_expenses_on_request_row(mk, rid)
+    if not lite:
+        agg_cache = _build_finance_agg_cache(branch)
+        for mk, rid in pay_keys:
+            service_map[(mk, rid)] = (
+                _cache_service_expenses(agg_cache, mk, rid)
+                if _cache_is_approved(agg_cache, mk, rid)
+                else 0.0
+            )
 
     def norm_user(u):
         s = (u or '').strip()
@@ -8058,7 +9504,12 @@ def treasury_transaction_detail(request, pk):
     if not tx:
         return Response({'success': False, 'error': 'الحركة غير موجودة'}, status=status.HTTP_404_NOT_FOUND)
     if request.method == 'DELETE':
-        _cascade_delete_treasury_transaction(tx, request.user)
+        purge_scope = (
+            (request.query_params.get('purge_scope') or '')
+            or (getattr(request, 'data', None) or {}).get('purge_scope')
+            or 'auto'
+        )
+        _cascade_delete_treasury_transaction(tx, request.user, purge_scope=purge_scope)
         return Response({'success': True})
     data = dict(request.data)
     amount = _safe_float(data.get('amount'), _safe_float(tx.amount))

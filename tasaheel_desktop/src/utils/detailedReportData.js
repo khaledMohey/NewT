@@ -10,11 +10,66 @@ import {
   getLegalConsultations,
   getPharmacyLicenses,
   getTreasuryTransactions,
+  getOfficeWarehouseReport,
 } from '../api/dataApi'
 import { branchLabelShortAr } from './branchLabels'
 import { buildFinanceReceiptMap, enrichTreasuryRowsWithReceipt, parseFinanceLinkFromTreasuryNotes, resolveTreasuryReceiptNumber } from './treasuryReceiptNumber'
+import { formatMoneyDisplay } from './numberFormat'
 
-const fmt = (v) => Number(v || 0).toFixed(2)
+const fmt = (v) => formatMoneyDisplay(Number(v || 0))
+
+/** حركة عهدة مرتبطة بخزنة محذوفة أو ملغاة — لا تُعرض في التقرير */
+const treasuryTxIsLiveForCustody = (tid, treasuryById) => {
+  if (!tid) return true
+  const t = treasuryById[String(tid)]
+  if (!t) return false
+  const amt = Number(t.amount_value ?? t.amount ?? 0)
+  if (amt <= 0.001) return false
+  if (String(t.status || 'active').toLowerCase() === 'cancelled') return false
+  if (String(t.notes || '').includes('[ملغي]')) return false
+  return true
+}
+
+const filterCustodyMovesForReport = (moves, treasuryById) => {
+  const list = (moves || []).filter((m) => Number(m.amount || 0) > 0)
+  const issues = list
+    .filter((m) => m.movement_type === 'issue')
+    .sort((a, b) =>
+      String(a.created_at || a.movement_date || '').localeCompare(String(b.created_at || b.movement_date || '')),
+    )
+  const voidedIssueIds = new Set()
+  for (const issue of issues) {
+    const tid = String(issue.treasury_transaction_id || '').trim()
+    if (tid && !treasuryTxIsLiveForCustody(tid, treasuryById)) voidedIssueIds.add(issue.id)
+  }
+  const liveIssues = issues.filter((issue) => {
+    const tid = String(issue.treasury_transaction_id || '').trim()
+    if (!tid) return Number(issue.amount || 0) > 0
+    return treasuryTxIsLiveForCustody(tid, treasuryById)
+  })
+  const inVoidedCycle = (mov) => {
+    const mAt = String(mov.created_at || mov.movement_date || '')
+    for (const issue of issues) {
+      if (!voidedIssueIds.has(issue.id)) continue
+      const start = String(issue.created_at || issue.movement_date || '')
+      const next = issues.find(
+        (i) => i.id !== issue.id && String(i.created_at || i.movement_date || '') > start,
+      )
+      const end = next ? String(next.created_at || next.movement_date || '') : null
+      if (mAt >= start && (!end || mAt < end)) return true
+    }
+    return false
+  }
+  return list.filter((m) => {
+    if (m.movement_type === 'issue') {
+      const tid = String(m.treasury_transaction_id || '').trim()
+      if (tid && !treasuryTxIsLiveForCustody(tid, treasuryById)) return false
+      return true
+    }
+    if (!liveIssues.length) return false
+    return !inVoidedCycle(m)
+  })
+}
 
 export const PAYMENT_STATUS_FILTER_CHOICES = ['ملغي', 'مدفوع', 'جزئي', 'غير مدفوع']
 
@@ -54,6 +109,7 @@ const loadFinancePaymentMethodMap = async (branchFilter) => {
     dateFrom: '2000-01-01',
     dateTo: '2099-12-31',
     branchFilter,
+    lite: true,
   })
   return buildFinancePaymentMethodMap(closing?.payments || [])
 }
@@ -80,6 +136,14 @@ const inRange = (value, fromDate, toDate) => {
 const isWithholdingAuditTx = (t) => {
   const note = String(t?.notes || '')
   return note.includes('office_service/') && note.includes('يُخصم بالمستقطعات')
+}
+
+/** إيداع خزنة مرتبط بسداد طلب مالي — لا يُحسب مرة ثانية مع صف «سداد طلب». */
+const isFinanceLinkedTreasuryTx = (t) => {
+  const cat = String(t?.category || '').trim()
+  if (cat.startsWith('سداد طلب')) return true
+  const [mk, rid] = parseFinanceLinkFromTreasuryNotes(t?.notes)
+  return !!(mk && rid)
 }
 
 const STATUS_AR = { paid: 'مدفوع', partial: 'جزئي', unpaid: 'غير مدفوع', cancelled: 'ملغي' }
@@ -224,8 +288,10 @@ export const REPORT_TYPE_OPTIONS = [
   { id: 'profit', label: 'تقرير الأرباح' },
   { id: 'treasury', label: 'الخزنة' },
   { id: 'revenue', label: 'الإيرادات' },
+  { id: 'customer_receivables', label: 'الفلوس المستحقة من العملاء' },
   { id: 'expenses', label: 'المصروفات' },
   { id: 'office_services', label: 'خدمات مكتبية' },
+  { id: 'warehouse_sales', label: 'مبيعات المخزن وأرباحها' },
   { id: 'licenses', label: 'تراخيص' },
   { id: 'orders', label: 'طلبات' },
   { id: 'offers', label: 'عروض' },
@@ -242,6 +308,149 @@ const OFFER_MODULES = [
 ]
 
 const LICENSE_MODULES = ['pharmacy_license', 'pharmacy_licenses', 'legal_consultation']
+
+/** معرّفات طلبات التراخيص الموجودة في فهرس الماليات — لتجنّب تكرارها مع السجلات المصدرية. */
+const financeLicenseRequestIds = (rows) => {
+  const ids = new Set()
+  for (const r of rows || []) {
+    const mk = String(r?.module_key || '').trim()
+    if (!LICENSE_MODULES.includes(mk)) continue
+    const rid = String(r?.request_id || '').trim()
+    if (rid) ids.add(rid)
+  }
+  return ids
+}
+
+/** صف واحد لكل request_id (أولوية: ملغي ثم pharmacy_licenses). */
+const dedupeLicenseFinanceRows = (rows) => {
+  const picked = new Map()
+  const orphan = []
+  for (const r of rows || []) {
+    const rid = String(r?.request_id || '').trim()
+    if (!rid) {
+      orphan.push(r)
+      continue
+    }
+    const cur = picked.get(rid)
+    if (!cur) {
+      picked.set(rid, r)
+      continue
+    }
+    const rank = (x) => (
+      (isCancelledFinanceRow(x) ? 4 : 0)
+      + (x.module_key === 'pharmacy_licenses' ? 2 : 0)
+      + (x.module_key === 'legal_consultation' ? 2 : 0)
+    )
+    if (rank(r) >= rank(cur)) picked.set(rid, r)
+  }
+  return [...picked.values(), ...orphan]
+}
+
+const isPharmacyLikeFinanceModule = (mk) =>
+  mk === 'pharmacy_license' || mk === 'pharmacy_licenses' || mk === 'legal_consultation'
+
+/** المتبقي على العميل (سعر الخدمة − المدفوع) — نفس منطق صفحة الماليات. */
+const getFinanceRowReceivableRemaining = (r) => {
+  if (isCancelledFinanceRow(r)) return 0
+  const mk = String(r?.module_key || '').trim()
+  if (mk === 'office_service' || isPharmacyLikeFinanceModule(mk)) {
+    const ep = parseOfficeExtraPayload(r)
+    const net = Math.max(0, Number(ep.net_amount ?? r?.price ?? 0))
+    const serviceExpenses = Math.max(0, Number(ep.service_expenses ?? 0))
+    const gross = ep.service_gross != null && String(ep.service_gross).trim() !== ''
+      ? Math.max(0, Number(ep.service_gross))
+      : Math.max(0, net + serviceExpenses)
+    let approvedPaid = Math.max(0, Number(r?.paid_amount || 0))
+    const submitted = Math.max(0, Number(ep?.submitted_paid_amount || 0))
+    const paid = approvedPaid > 0.001 ? approvedPaid : Math.max(approvedPaid, submitted)
+    return Math.round(Math.max(0, gross - paid) * 100) / 100
+  }
+  const gross = Math.max(0, Number(r?.price || 0))
+  const paid = Math.max(0, Number(r?.paid_amount || 0))
+  if (r?.remaining_amount != null && String(r.remaining_amount).trim() !== '') {
+    return Math.round(Math.max(0, Number(r.remaining_amount)) * 100) / 100
+  }
+  return Math.round(Math.max(0, gross - paid) * 100) / 100
+}
+
+const financeRequestServiceTitle = (r) => {
+  const t = String(r?.title || '').trim()
+  if (t) return t
+  return MODULE_AR[r?.module_key] || r?.module_key || 'طلب'
+}
+
+const customerReceivableGroupKey = (r) => {
+  const name = String(r?.customer_name || '').trim().toLowerCase()
+  const phone = String(r?.customer_phone || '').replace(/\D/g, '')
+  if (name && phone) return `n:${name}|p:${phone}`
+  if (name) return `n:${name}`
+  if (phone) return `p:${phone}`
+  return ''
+}
+
+const buildCustomerReceivablesReport = (mergedReqs, paymentMethodMap = {}) => {
+  const licenseRows = dedupeLicenseFinanceRows(
+    (mergedReqs || []).filter((r) => LICENSE_MODULES.includes(String(r?.module_key || '').trim())),
+  )
+  const otherRows = (mergedReqs || []).filter((r) => {
+    const mk = String(r?.module_key || '').trim()
+    return mk && mk !== 'customers' && !LICENSE_MODULES.includes(mk)
+  })
+  const allReqs = [...licenseRows, ...otherRows]
+
+  const groups = new Map()
+  for (const r of allReqs) {
+    const remaining = getFinanceRowReceivableRemaining(r)
+    if (!(remaining > 0.001)) continue
+    const key = customerReceivableGroupKey(r)
+    if (!key) continue
+    const displayName = String(r?.customer_name || '').trim() || '—'
+    const phone = String(r?.customer_phone || '').trim()
+    const nationalId = String(r?.customer_national_id || '').trim()
+    const status = (r?.module_key || '') === 'office_service'
+      ? mapOfficeServiceRow(r, paymentMethodMap).status
+      : deriveFinancePaymentStatus(r, {
+        paid: r?.paid_amount,
+        remaining: r?.remaining_amount,
+        price: r?.price,
+      })
+    const serviceTitle = financeRequestServiceTitle(r)
+    const line = `${serviceTitle} — ${fmt(remaining)} (${status})`
+    const existing = groups.get(key) || {
+      customer_name: displayName,
+      phone: '',
+      national_id: '',
+      total_due: 0,
+      services_count: 0,
+      service_lines: [],
+    }
+    if (!existing.customer_name || existing.customer_name === '—') {
+      existing.customer_name = displayName
+    }
+    if (phone && !existing.phone) existing.phone = phone
+    if (nationalId && !existing.national_id) existing.national_id = nationalId
+    existing.total_due = Math.round((existing.total_due + remaining) * 100) / 100
+    existing.services_count += 1
+    existing.service_lines.push(line)
+    groups.set(key, existing)
+  }
+
+  const rows = Array.from(groups.values())
+    .map((g) => ({
+      customer_name: g.customer_name,
+      phone: g.phone || '—',
+      national_id: g.national_id || '—',
+      total_due: fmt(g.total_due),
+      services_count: String(g.services_count),
+      services: g.service_lines.join('\n'),
+    }))
+    .sort((a, b) => Number(b.total_due) - Number(a.total_due))
+
+  const totalDue = rows.reduce((s, r) => s + Number(r.total_due), 0)
+  const totalServices = rows.reduce((s, r) => s + Number(r.services_count || 0), 0)
+
+  return { rows, totalDue, totalServices }
+}
 
 const ORDER_MODULES = ['marketing_order']
 
@@ -330,8 +539,8 @@ export const loadDetailedReport = async ({
 
   if (reportType === 'treasury') {
     const [txs, financeReqs] = await Promise.all([
-      getTreasuryTransactions('', branchFilter),
-      getFinanceRequests('', '', '', branchFilter),
+      getTreasuryTransactions('', branchFilter, { strict: true }),
+      getFinanceRequests('', '', '', branchFilter, false, { strict: true }),
     ])
     const mergedReqs = applyTreasuryCancelledToFinanceRequests(financeReqs || [], txs || [])
     const financeLookup = buildFinanceRequestLookup(mergedReqs)
@@ -399,10 +608,12 @@ export const loadDetailedReport = async ({
   }
 
   if (reportType === 'revenue' || reportType === 'expenses') {
-    const closing = await getEmployeeClosingReport({ dateFrom: fromDate, dateTo: toDate, branchFilter })
-    const treasury = await getTreasuryTransactions('', branchFilter)
-    const financeReqs = await getFinanceRequests('', '', '', branchFilter)
-    const paymentMethodMap = await loadFinancePaymentMethodMap(branchFilter)
+    const [closing, treasury, financeReqs, paymentMethodMap] = await Promise.all([
+      getEmployeeClosingReport({ dateFrom: fromDate, dateTo: toDate, branchFilter }),
+      getTreasuryTransactions('', branchFilter, { strict: true }),
+      getFinanceRequests('', '', '', branchFilter, false, { strict: true }),
+      loadFinancePaymentMethodMap(branchFilter),
+    ])
     const mergedReqs = applyTreasuryCancelledToFinanceRequests(financeReqs || [], treasury || [])
     const financeLookup = buildFinanceRequestLookup(mergedReqs)
     const receiptMap = buildFinanceReceiptMap(mergedReqs)
@@ -423,20 +634,30 @@ export const loadDetailedReport = async ({
           employee: String(r.created_by_username || '').trim() || '—',
           notes: (r.notes || '').slice(0, 80),
         }))
-      const payRows = (closing?.payments || []).map((p) => ({
-        date: parseDate(p.payment_date),
-        source: 'سداد طلب',
-        title: p.request_title || MODULE_AR[p.module_key] || p.module_key || '—',
-        customer: p.customer_name || '—',
-        receipt_number: (p.receipt_number || '').trim() || '—',
-        amount: fmt(p.amount),
-        method: formatPaymentMethod(p.method || p.payment_method),
-        status: lookupFinancePaymentStatus(financeLookup, p.module_key, p.request_id, paymentMethodMap),
-        employee: p.created_by_username || '—',
-        notes: (p.notes || '').slice(0, 80),
-      }))
+      const payRows = (closing?.payments || [])
+        .filter((p) => {
+          const st = lookupFinancePaymentStatus(financeLookup, p.module_key, p.request_id, paymentMethodMap)
+          return st !== 'ملغي'
+        })
+        .map((p) => ({
+          date: parseDate(p.payment_date),
+          source: 'سداد طلب',
+          title: p.request_title || MODULE_AR[p.module_key] || p.module_key || '—',
+          customer: p.customer_name || '—',
+          receipt_number: (p.receipt_number || '').trim() || '—',
+          amount: fmt(p.amount),
+          method: formatPaymentMethod(p.method || p.payment_method),
+          status: lookupFinancePaymentStatus(financeLookup, p.module_key, p.request_id, paymentMethodMap),
+          employee: p.created_by_username || '—',
+          notes: (p.notes || '').slice(0, 80),
+        }))
       const treasDep = treasuryRows
-        .filter((t) => t.transaction_type === 'deposit' && !isWithholdingAuditTx(t))
+        .filter(
+          (t) =>
+            t.transaction_type === 'deposit'
+            && !isWithholdingAuditTx(t)
+            && !isFinanceLinkedTreasuryTx(t),
+        )
         .map((t) => ({
             date: parseDate(t.transaction_date),
             source: 'إيداع خزنة',
@@ -451,9 +672,17 @@ export const loadDetailedReport = async ({
           }))
       const rows = [...payRows, ...treasDep, ...cancelledReqRows].sort((a, b) => String(b.date).localeCompare(String(a.date)))
       const total = rows.reduce((s, r) => s + (r.status === 'ملغي' ? 0 : Number(r.amount)), 0)
+      const payTotal = payRows.reduce((s, r) => s + (r.status === 'ملغي' ? 0 : Number(r.amount)), 0)
+      const treasDepTotal = treasDep.reduce(
+        (s, r) => s + (r.status === 'ملغي' ? 0 : Number(r.amount)),
+        0,
+      )
       return {
-        subtitle: 'إيرادات: سدادات الطلبات المالية + إيداعات الخزنة',
-        metaLines,
+        subtitle: 'إيرادات: سدادات الطلبات + إيداعات خزنة مستقلة (بدون تكرار)',
+        metaLines: [
+          ...metaLines,
+          'إيداع الخزنة المرتبط بسداد طلب يظهر مرة واحدة كـ «سداد طلب» فقط',
+        ],
         summaryCards: [
           { label: 'عدد السجلات', value: String(rows.length), compute: { kind: 'count' } },
           {
@@ -463,8 +692,13 @@ export const loadDetailedReport = async ({
           },
           {
             label: 'سدادات طلبات',
-            value: fmt(closing?.totals?.payments_total),
+            value: fmt(payTotal),
             compute: { kind: 'sumWhere', key: 'amount', where: { source: 'سداد طلب' } },
+          },
+          {
+            label: 'إيداعات خزنة مستقلة',
+            value: fmt(treasDepTotal),
+            compute: { kind: 'sumWhere', key: 'amount', where: { source: 'إيداع خزنة' } },
           },
         ],
         columns: [
@@ -494,7 +728,7 @@ export const loadDetailedReport = async ({
         item: e.expense_item || '—',
         section: MODULE_AR[e.module_key] || e.module_key || '—',
         amount: fmt(e.amount),
-        method: '—',
+        method: formatPaymentMethod(e.payment_method || e.method),
         status: lookupFinancePaymentStatus(financeLookup, e.module_key, e.request_id, paymentMethodMap),
         employee: e.created_by_username || '—',
         notes: (e.notes || '').slice(0, 80),
@@ -540,10 +774,132 @@ export const loadDetailedReport = async ({
     }
   }
 
+  if (reportType === 'customer_receivables') {
+    const [financeReqs, treasury, paymentMethodMap] = await Promise.all([
+      getFinanceRequests('', '', '', branchFilter, false, { strict: true }),
+      getTreasuryTransactions('', branchFilter, { strict: true }),
+      loadFinancePaymentMethodMap(branchFilter),
+    ])
+    const mergedReqs = applyTreasuryCancelledToFinanceRequests(financeReqs || [], treasury || [])
+    const { rows, totalDue, totalServices } = buildCustomerReceivablesReport(mergedReqs, paymentMethodMap)
+    return {
+      subtitle: 'مستحقات العملاء — المتبقي على كل عميل من قيمة الخدمات',
+      metaLines: [
+        ...metaLines,
+        'يعرض كل المستحقات المفتوحة حالياً (لا يُقتصر على الفترة المختارة)',
+        'كل سطر خدمة: اسم الخدمة — المبلغ المتبقي — حالة السداد',
+      ],
+      summaryCards: [
+        { label: 'عدد العملاء', value: String(rows.length), compute: { kind: 'count' } },
+        {
+          label: 'إجمالي المستحقات',
+          value: fmt(totalDue),
+          compute: { kind: 'sum', key: 'total_due' },
+        },
+        {
+          label: 'عدد الخدمات',
+          value: String(totalServices),
+          compute: { kind: 'sum', key: 'services_count' },
+        },
+      ],
+      columns: [
+        { key: 'customer_name', label: 'العميل', headerClassName: 'min-w-[8rem]', cellClassName: 'min-w-[8rem] font-medium' },
+        { key: 'phone', label: 'التليفون', headerClassName: 'whitespace-nowrap', cellClassName: 'whitespace-nowrap' },
+        { key: 'total_due', label: 'المبلغ المستحق', filterType: 'number', headerClassName: 'whitespace-nowrap', cellClassName: 'whitespace-nowrap text-amber-300 font-semibold' },
+        { key: 'services_count', label: 'عدد الخدمات', filterType: 'number', headerClassName: 'whitespace-nowrap', cellClassName: 'whitespace-nowrap' },
+        {
+          key: 'services',
+          label: 'الخدمات والمبالغ المتبقية',
+          headerClassName: 'min-w-[14rem]',
+          cellClassName: 'min-w-[14rem] max-w-[28rem] whitespace-pre-wrap text-xs leading-relaxed',
+        },
+        { key: 'national_id', label: 'الرقم القومي', headerClassName: 'whitespace-nowrap', cellClassName: 'whitespace-nowrap text-slate-400' },
+      ],
+      rows,
+    }
+  }
+
+  if (reportType === 'warehouse_sales') {
+    const data = await getOfficeWarehouseReport(fromDate, toDate)
+    if (data?.error) throw new Error(data.error)
+    const productRows = (data?.products || []).map((row) => ({
+      item_name: row.item_name || '—',
+      qty: row.qty ?? 0,
+      sale_amount: fmt(row.sale_amount),
+      cost_amount: fmt(row.cost_amount),
+      profit: fmt(row.profit),
+    }))
+    const saleRows = (data?.sales || []).map((row) => ({
+      date: row.date || '—',
+      customer: row.customer_name || '—',
+      item_name: row.item_name || '—',
+      qty: row.qty ?? 0,
+      sale_amount: fmt(row.sale_amount),
+      cost_amount: fmt(row.cost_amount),
+      profit: fmt(row.profit),
+    }))
+    const totals = data?.totals || {}
+    return {
+      subtitle: 'المنتجات المباعة من المخزن وأرباحها — الربح = سعر البيع − تكلفة الشراء بنظام الوارد أولاً يصرف أولاً',
+      metaLines,
+      summaryCards: [
+        {
+          label: 'الكمية المباعة',
+          value: String(totals.qty ?? 0),
+          compute: { kind: 'sumSection', key: 'qty', sectionTitle: 'تفاصيل البيع' },
+        },
+        {
+          label: 'المبيعات',
+          value: fmt(totals.sale_amount),
+          tone: 'income',
+          compute: { kind: 'sumSection', key: 'sale_amount', sectionTitle: 'تفاصيل البيع' },
+        },
+        {
+          label: 'تكلفة الشراء',
+          value: fmt(totals.cost_amount),
+          tone: 'expense',
+          compute: { kind: 'sumSection', key: 'cost_amount', sectionTitle: 'تفاصيل البيع' },
+        },
+        {
+          label: 'الربح',
+          value: fmt(totals.profit),
+          highlight: true,
+          compute: { kind: 'sumSection', key: 'profit', sectionTitle: 'تفاصيل البيع' },
+        },
+      ],
+      sections: [
+        {
+          title: 'ملخص الأصناف',
+          columns: [
+            { key: 'item_name', label: 'الصنف' },
+            { key: 'qty', label: 'الكمية المباعة', filterType: 'number' },
+            { key: 'sale_amount', label: 'المبيعات', filterType: 'number' },
+            { key: 'cost_amount', label: 'تكلفة الشراء', filterType: 'number' },
+            { key: 'profit', label: 'الربح', filterType: 'number' },
+          ],
+          rows: productRows,
+        },
+        {
+          title: 'تفاصيل البيع',
+          columns: [
+            { key: 'date', label: 'التاريخ' },
+            { key: 'customer', label: 'العميل' },
+            { key: 'item_name', label: 'الصنف' },
+            { key: 'qty', label: 'الكمية', filterType: 'number' },
+            { key: 'sale_amount', label: 'المبيعات', filterType: 'number' },
+            { key: 'cost_amount', label: 'تكلفة الشراء', filterType: 'number' },
+            { key: 'profit', label: 'الربح', filterType: 'number' },
+          ],
+          rows: saleRows,
+        },
+      ],
+    }
+  }
+
   if (reportType === 'office_services') {
     const [reqs, treasury, paymentMethodMap] = await Promise.all([
-      getFinanceRequests('', 'office_service', '', branchFilter),
-      getTreasuryTransactions('', branchFilter),
+      getFinanceRequests('', 'office_service', '', branchFilter, false, { strict: true }),
+      getTreasuryTransactions('', branchFilter, { strict: true }),
       loadFinancePaymentMethodMap(branchFilter),
     ])
     const mergedReqs = applyTreasuryCancelledToFinanceRequests(reqs || [], treasury || [])
@@ -600,16 +956,23 @@ export const loadDetailedReport = async ({
 
   if (reportType === 'licenses') {
     const [financeReqs, treasury, phLic, legal, paymentMethodMap] = await Promise.all([
-      getFinanceRequests('', '', '', branchFilter),
-      getTreasuryTransactions('', branchFilter),
-      getPharmacyLicenses('', branchFilter).catch(() => []),
+      getFinanceRequests('', '', '', branchFilter, false, { strict: true }),
+      getTreasuryTransactions('', branchFilter, { strict: true }),
+      getPharmacyLicenses('', branchFilter, null, { lite: true, strict: true }),
       getLegalConsultations('', branchFilter).catch(() => []),
       loadFinancePaymentMethodMap(branchFilter),
     ])
     const mergedReqs = applyTreasuryCancelledToFinanceRequests(financeReqs || [], treasury || [])
-    const financeRows = filterFinanceRows(mergedReqs, LICENSE_MODULES, fromDate, toDate).map((r) => mapFinanceRow(r, paymentMethodMap))
+    const financeLicenseIds = financeLicenseRequestIds(mergedReqs)
+    const financeRows = dedupeLicenseFinanceRows(
+      filterFinanceRows(mergedReqs, LICENSE_MODULES, fromDate, toDate),
+    ).map((r) => mapFinanceRow(r, paymentMethodMap))
     const legacyRows = [
-      ...(phLic || []).filter((x) => inRange(x.created_at || x.updated_at, fromDate, toDate)).map((x) => ({
+      ...(phLic || []).filter((x) => {
+        if (!inRange(x.created_at || x.updated_at, fromDate, toDate)) return false
+        if (financeLicenseIds.has(String(x.id || ''))) return false
+        return true
+      }).map((x) => ({
         date: parseDate(x.created_at || x.updated_at),
         title: 'ترخيص صيدلية',
         customer: x.client_name || '—',
@@ -622,7 +985,11 @@ export const loadDetailedReport = async ({
         employee: x.created_by_username || '—',
         branch: branchLabelShortAr(x.branch) || '—',
       })),
-      ...(legal || []).filter((x) => inRange(x.created_at || x.updated_at, fromDate, toDate)).map((x) => ({
+      ...(legal || []).filter((x) => {
+        if (!inRange(x.created_at || x.updated_at, fromDate, toDate)) return false
+        if (financeLicenseIds.has(String(x.id || ''))) return false
+        return true
+      }).map((x) => ({
         date: parseDate(x.created_at || x.updated_at),
         title: 'استشارة قانونية',
         customer: (() => {
@@ -674,8 +1041,8 @@ export const loadDetailedReport = async ({
 
   if (reportType === 'orders') {
     const [reqs, treasury, paymentMethodMap] = await Promise.all([
-      getFinanceRequests('', '', '', branchFilter),
-      getTreasuryTransactions('', branchFilter),
+      getFinanceRequests('', '', '', branchFilter, false, { strict: true }),
+      getTreasuryTransactions('', branchFilter, { strict: true }),
       loadFinancePaymentMethodMap(branchFilter),
     ])
     const mergedReqs = applyTreasuryCancelledToFinanceRequests(reqs || [], treasury || [])
@@ -703,8 +1070,8 @@ export const loadDetailedReport = async ({
 
   if (reportType === 'offers') {
     const [reqs, treasury, paymentMethodMap] = await Promise.all([
-      getFinanceRequests('', '', '', branchFilter),
-      getTreasuryTransactions('', branchFilter),
+      getFinanceRequests('', '', '', branchFilter, false, { strict: true }),
+      getTreasuryTransactions('', branchFilter, { strict: true }),
       loadFinancePaymentMethodMap(branchFilter),
     ])
     const mergedReqs = applyTreasuryCancelledToFinanceRequests(reqs || [], treasury || [])
@@ -780,6 +1147,7 @@ export const loadDetailedReport = async ({
 
     return {
       subtitle: 'تقرير الأرباح الفعلي — إيداعات الخزنة ناقص المصروفات',
+      reportTotals: t,
       metaLines: [
         ...metaLines,
         'الإيرادات = إيداعات الخزنة الفعلية (المستقطعات اليومية مُستبعدة منها مسبقاً)',
@@ -870,20 +1238,54 @@ export const loadDetailedReport = async ({
   if (reportType === 'custody') {
     const [accounts, treasury] = await Promise.all([
       getEmployeeCustodyAccounts({ branchFilter, status: '' }),
-      getTreasuryTransactions('', branchFilter),
+      getTreasuryTransactions('', branchFilter, { strict: true }),
     ])
-    const treasuryMethodMap = {}
+    const treasuryById = {}
     ;(treasury || []).forEach((t) => {
-      if (t?.id) treasuryMethodMap[t.id] = formatPaymentMethod(t.payment_method)
+      if (t?.id) treasuryById[String(t.id)] = t
+    })
+    const treasuryMethodMap = {}
+    Object.entries(treasuryById).forEach(([id, t]) => {
+      treasuryMethodMap[id] = formatPaymentMethod(t.payment_method)
     })
     const filteredAccounts = (accounts || []).filter((a) => {
       const d = a.opened_at || a.updated_at || a.created_at
       return inRange(d, fromDate, toDate) || Number(a.balance || 0) > 0
     })
     const movementRows = []
-    for (const acc of filteredAccounts.slice(0, 200)) {
-      const moves = await getEmployeeCustodyMovements(acc.id).catch(() => [])
-      ;(moves || []).forEach((m) => {
+    const accountRows = []
+    const custodyAccounts = filteredAccounts.slice(0, 200)
+    const custodyMoves = await Promise.all(
+      custodyAccounts.map((acc) => getEmployeeCustodyMovements(acc.id).catch(() => [])),
+    )
+    for (let i = 0; i < custodyAccounts.length; i += 1) {
+      const acc = custodyAccounts[i]
+      const rawMoves = custodyMoves[i] || []
+      const moves = filterCustodyMovesForReport(rawMoves, treasuryById)
+      if (!moves.length) continue
+      let issued = 0
+      let settled = 0
+      let balance = 0
+      moves.forEach((m) => {
+        const amt = Number(m.amount || 0)
+        if (m.movement_type === 'issue') {
+          issued += amt
+          balance += amt
+        } else if (m.movement_type === 'return' || m.movement_type === 'settlement') {
+          settled += amt
+          balance -= amt
+        }
+      })
+      accountRows.push({
+        employee: acc.employee_name || '—',
+        balance: fmt(Math.max(0, balance)),
+        issued: fmt(issued),
+        settled: fmt(settled),
+        opened: acc.opened_at || '—',
+        closed: acc.closed_at || '—',
+        status: (acc.status || 'open') === 'open' ? 'قائمة' : 'مغلقة',
+      })
+      moves.forEach((m) => {
         if (!inRange(m.movement_date, fromDate, toDate)) return
         movementRows.push({
           employee: acc.employee_name || '—',
@@ -892,30 +1294,21 @@ export const loadDetailedReport = async ({
           method: treasuryMethodMap[m.treasury_transaction_id] || '—',
           date: m.movement_date || '—',
           detail: m.purpose || m.settlement_notes || '—',
-          balance_after: fmt(acc.balance),
+          balance_after: fmt(Math.max(0, balance)),
           status: (acc.status || 'open') === 'open' ? 'قائمة' : 'مغلقة',
         })
       })
     }
-    const openBalance = (accounts || [])
-      .filter((a) => (a.status || 'open') === 'open')
+    const openBalance = accountRows
+      .filter((a) => a.status === 'قائمة')
       .reduce((s, a) => s + Number(a.balance || 0), 0)
-    const accountRows = (accounts || []).map((a) => ({
-      employee: a.employee_name || '—',
-      balance: fmt(a.balance),
-      issued: fmt(a.total_issued),
-      settled: fmt(a.total_settled),
-      opened: a.opened_at || '—',
-      closed: a.closed_at || '—',
-      status: (a.status || 'open') === 'open' ? 'قائمة' : 'مغلقة',
-    }))
     return {
       subtitle: 'تقرير عهد الموظفين',
       metaLines,
       summaryCards: [
         {
           label: 'حسابات عهد',
-          value: String((accounts || []).length),
+          value: String(accountRows.length),
           compute: { kind: 'count', sectionIndex: 0 },
         },
         {
@@ -984,8 +1377,8 @@ export const loadDetailedReport = async ({
       getEmployeeAccountProfiles('', branchFilter).catch(() => []),
       getEmployeeAttendanceLogs('', branchFilter).catch(() => []),
       getEmployeeCompensations('', branchFilter).catch(() => []),
-      getFinanceRequests('', '', '', branchFilter),
-      getTreasuryTransactions('', branchFilter),
+      getFinanceRequests('', '', '', branchFilter, false, { strict: true }),
+      getTreasuryTransactions('', branchFilter, { strict: true }),
       loadFinancePaymentMethodMap(branchFilter),
     ])
 

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { formatMoneyDisplay } from '../../utils/numberFormat'
 
 export const filterKey = (tableId, colKey) => `${tableId}::${colKey}`
 
@@ -31,13 +32,14 @@ export const isNumericReportColumn = (col) => {
 }
 
 export const isSummableReportColumn = (col) => {
+  if (col?.summable === false) return false
   if (!isNumericReportColumn(col)) return false
   return !TOTAL_EXCLUDE_COLUMN_KEYS.has(String(col.key || '').toLowerCase())
 }
 
 export const formatReportColumnTotal = (sum) => {
   if (sum == null || Number.isNaN(sum)) return '—'
-  return (Math.round(sum * 100) / 100).toFixed(2)
+  return formatMoneyDisplay((Math.round(sum * 100) / 100))
 }
 
 export const computeColumnTotals = (rows, columns) => {
@@ -260,6 +262,8 @@ const FilterableReportTable = ({
   tableId = 'main',
   columns = [],
   data = [],
+  filterSourceData = null,
+  preFiltered = false,
   columnFilters = {},
   onColumnFilterChange,
   emptyMessage = 'لا توجد بيانات',
@@ -278,14 +282,22 @@ const FilterableReportTable = ({
         cellClassName: c.cellClassName,
         filterType: c.filterType || inferColumnFilterType(c.key),
         filterChoices: c.filterChoices,
+        filterable: c.filterable !== false,
         render: c.render || ((v) => <span className="text-slate-200">{v ?? '—'}</span>),
       })),
     [columns],
   )
 
+  const sourceRows = filterSourceData ?? data
+
   const filteredData = useMemo(
-    () => filterReportRows(data, tableId, tableColumns, columnFilters),
-    [data, tableId, tableColumns, columnFilters],
+    () => (preFiltered ? data : filterReportRows(data, tableId, tableColumns, columnFilters)),
+    [data, tableId, tableColumns, columnFilters, preFiltered],
+  )
+
+  const fullyFilteredCount = useMemo(
+    () => filterReportRows(sourceRows, tableId, tableColumns, columnFilters).length,
+    [sourceRows, tableId, tableColumns, columnFilters],
   )
 
   const columnTotals = useMemo(
@@ -338,7 +350,7 @@ const FilterableReportTable = ({
     const fk = filterKey(tableId, col.key)
     const active = isColumnFilterActive(columnFilters[fk])
     const type = col.filterType
-    const uniqueValues = type === 'choice' ? getColumnUniqueValues(data, col.key, col.filterChoices) : []
+    const uniqueValues = type === 'choice' ? getColumnUniqueValues(sourceRows, col.key, col.filterChoices) : []
 
     if (type === 'number') {
       const d = draft?.type === 'number' ? draft : emptyNumberFilter()
@@ -484,9 +496,13 @@ const FilterableReportTable = ({
 
   return (
     <div>
-      {filteredData.length !== (data || []).length && (
+      {(preFiltered
+        ? fullyFilteredCount !== (sourceRows || []).length
+        : filteredData.length !== (data || []).length) && (
         <p className="text-xs text-cyan-300/80 mb-2">
-          عرض {filteredData.length} من {(data || []).length} سجل بعد الفلاتر
+          عرض{' '}
+          {preFiltered ? fullyFilteredCount : filteredData.length} من {(sourceRows || []).length} سجل بعد
+          الفلاتر
         </p>
       )}
       <div className="overflow-x-auto max-w-full overscroll-x-contain rounded-xl border border-slate-700/50">
@@ -513,7 +529,7 @@ const FilterableReportTable = ({
             <tr className="border-b border-slate-700 bg-slate-800/60">
               {tableColumns.map((col) => {
                 const fk = filterKey(tableId, col.key)
-                const active = isColumnFilterActive(columnFilters[fk])
+                const active = col.filterable && isColumnFilterActive(columnFilters[fk])
                 const isOpen = openCol === col.key
                 const summary = columnFilterSummary(columnFilters[fk])
                 return (
@@ -521,6 +537,9 @@ const FilterableReportTable = ({
                     key={col.key}
                     className={`text-right p-3 font-medium text-slate-300 relative align-top ${col.headerClassName || ''}`}
                   >
+                    {col.filterable === false ? (
+                      <span className="whitespace-nowrap">{col.label}</span>
+                    ) : (
                     <button
                       type="button"
                       onClick={() => (isOpen ? setOpenCol(null) : openFilter(col))}
@@ -533,7 +552,8 @@ const FilterableReportTable = ({
                       {active && <span className="inline-block w-2 h-2 shrink-0 rounded-full bg-cyan-400" aria-hidden />}
                       <span className={`text-[10px] shrink-0 leading-none ${active || isOpen ? 'text-cyan-400' : 'text-slate-500'}`}>▼</span>
                     </button>
-                    {isOpen && (
+                    )}
+                    {col.filterable !== false && isOpen && (
                       <div
                         ref={popoverRef}
                         className="absolute top-full right-0 z-30 mt-1 w-[min(280px,calc(100vw-2rem))] rounded-xl border border-slate-600 bg-slate-900 shadow-xl p-3 text-right"
@@ -583,7 +603,9 @@ const FilterableReportTable = ({
             {filteredData.length === 0 && (
               <tr>
                 <td colSpan={tableColumns.length} className="p-8 text-center text-slate-400">
-                  {(data || []).length > 0 ? 'لا نتائج مطابقة للفلاتر' : emptyMessage}
+                  {(preFiltered ? (sourceRows || []).length : (data || []).length) > 0
+                    ? 'لا نتائج مطابقة للفلاتر'
+                    : emptyMessage}
                 </td>
               </tr>
             )}

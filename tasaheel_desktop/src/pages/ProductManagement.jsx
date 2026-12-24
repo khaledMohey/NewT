@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import LogoImg from '../components/LogoImg'
 import BranchFilter from '../components/BranchFilter'
 import { useToast } from '../contexts/ToastContext'
+import { formatMoneyDisplay } from '../utils/numberFormat'
 import {
   getInventoryProducts,
   createInventoryProduct,
@@ -789,7 +790,7 @@ export default function ProductManagement() {
                   </div>
                   <div className="md:col-span-2">
                     <label className={labelClass}>إجمالي السطر</label>
-                    <div className={`${inputClass} bg-slate-800/80 font-mono`}>{lineSub.toFixed(2)}</div>
+                    <div className={`${inputClass} bg-slate-800/80 font-mono`}>{formatMoneyDisplay(lineSub)}</div>
                   </div>
                   <div className="md:col-span-2 flex gap-2 justify-end">
                     {saleLines.length > 1 && (
@@ -815,12 +816,12 @@ export default function ProductManagement() {
                 </div>
                 <div>
                   <label className={labelClass}>إجمالي البيع</label>
-                  <div className={`${inputClass} bg-slate-800/80 font-mono`}>{saleTotals.toFixed(2)}</div>
+                  <div className={`${inputClass} bg-slate-800/80 font-mono`}>{formatMoneyDisplay(saleTotals)}</div>
                 </div>
                 <div>
                   <label className={labelClass}>ربح تقديري (FIFO)</label>
                   <div className={`${inputClass} bg-emerald-950/40 font-mono text-emerald-300`}>
-                    {fifoProfitErr ? <span className="text-amber-400 text-sm font-sans">{fifoProfitErr}</span> : fifoSaleProfit != null ? fifoSaleProfit.toFixed(2) : '—'}
+                    {fifoProfitErr ? <span className="text-amber-400 text-sm font-sans">{fifoProfitErr}</span> : fifoSaleProfit != null ? formatMoneyDisplay(fifoSaleProfit) : '—'}
                   </div>
                 </div>
               </div>
@@ -877,9 +878,9 @@ export default function ProductManagement() {
                     <tr className="border-t border-cyan-500/30 font-medium text-cyan-100">
                       <td className="py-2 px-2">الإجمالي</td>
                       <td className="py-2 px-2 text-slate-500">—</td>
-                      <td className="py-2 px-2 font-mono">{reportTotals.sale.toFixed(2)}</td>
-                      <td className="py-2 px-2 font-mono">{reportTotals.cost.toFixed(2)}</td>
-                      <td className="py-2 px-2 font-mono text-emerald-400">{reportTotals.profit.toFixed(2)}</td>
+                      <td className="py-2 px-2 font-mono">{formatMoneyDisplay(reportTotals.sale)}</td>
+                      <td className="py-2 px-2 font-mono">{formatMoneyDisplay(reportTotals.cost)}</td>
+                      <td className="py-2 px-2 font-mono text-emerald-400">{formatMoneyDisplay(reportTotals.profit)}</td>
                       <td />
                     </tr>
                   </tfoot>

@@ -803,3 +803,63 @@ class InventoryDailyClosing(models.Model):
     class Meta:
         managed = False
         db_table = 'inventory_daily_closings'
+
+
+class OfficeWarehouseItem(models.Model):
+    id = models.CharField(primary_key=True, max_length=36)
+    name = models.CharField(max_length=255, unique=True)
+    sale_price = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    created_at = models.DateTimeField(null=True, blank=True)
+    created_by_username = models.CharField(max_length=255, blank=True, null=True)
+
+    class Meta:
+        managed = False
+        db_table = 'office_warehouse_items'
+
+
+class OfficeWarehouseLot(models.Model):
+    id = models.CharField(primary_key=True, max_length=36)
+    item_id = models.CharField(max_length=36)
+    qty_in = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    qty_remaining = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    unit_cost = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    received_at = models.CharField(max_length=20, blank=True, null=True)
+    notes = models.TextField(blank=True, null=True)
+    created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
+    created_by_username = models.CharField(max_length=255, blank=True, null=True)
+    created_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        managed = False
+        db_table = 'office_warehouse_lots'
+
+
+class OfficeWarehouseIssue(models.Model):
+    id = models.CharField(primary_key=True, max_length=36)
+    request_id = models.CharField(max_length=36)
+    item_id = models.CharField(max_length=36)
+    lot_id = models.CharField(max_length=36)
+    qty = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    unit_cost = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    created_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        managed = False
+        db_table = 'office_warehouse_issues'
+
+
+class OfficeWarehouseMovement(models.Model):
+    id = models.CharField(primary_key=True, max_length=36)
+    item_id = models.CharField(max_length=36, blank=True, null=True)
+    movement_type = models.CharField(max_length=12)
+    qty = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    unit_cost = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    total_cost = models.DecimalField(max_digits=18, decimal_places=4, default=0)
+    request_id = models.CharField(max_length=36, blank=True, null=True)
+    notes = models.TextField(blank=True, null=True)
+    created_by_username = models.CharField(max_length=255, blank=True, null=True)
+    created_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        managed = False
+        db_table = 'office_warehouse_movements'

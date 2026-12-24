@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { createEmployeeAttendanceLog, getEmployeeAccountProfiles, getEmployeeAttendanceLogs, updateEmployeeAttendanceLog } from '../../api/dataApi'
 import BranchFilter from '../../components/BranchFilter'
+import { useFlashSuccess } from '../../contexts/ToastContext'
 
 const AttendanceEntries = () => {
   const navigate = useNavigate()
@@ -12,6 +13,7 @@ const AttendanceEntries = () => {
   const [sortOrder, setSortOrder] = useState('newest_first') // newest_first | oldest_first
   const [selectedId, setSelectedId] = useState(null)
   const [status, setStatus] = useState('')
+  useFlashSuccess(String(status).trim().startsWith('تم') ? status : '')
   const [formData, setFormData] = useState({
     employee_profile_id: '',
     employee_id: '',
@@ -206,7 +208,7 @@ const AttendanceEntries = () => {
                 </div>
               </div>
               <textarea value={formData.notes} onChange={(e) => setFormData((prev) => ({ ...prev, notes: e.target.value }))} rows={3} placeholder="ملاحظات" className="w-full px-3 py-2 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white" />
-              {status && <div className="text-sm text-cyan-300">{status}</div>}
+              {status && !String(status).trim().startsWith('تم') && <div className="text-sm text-cyan-300">{status}</div>}
               <div className="flex gap-2">
                 <button type="submit" className="px-5 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white">{selectedId ? 'تعديل' : 'حفظ'}</button>
                 <button type="button" onClick={resetForm} className="px-5 py-2 rounded-lg bg-slate-700 hover:bg-slate-600 text-white">جديد</button>

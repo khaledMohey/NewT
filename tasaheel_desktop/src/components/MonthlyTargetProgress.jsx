@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { getMonthlyTargetsProgress } from '../api/dataApi'
+import { formatMoneyDisplay } from '../utils/numberFormat'
 
 const TITLES = {
   licenses_legal: 'تارجت التراخيص والاستشارات القانونية',
@@ -10,9 +11,9 @@ const TITLES = {
   manager_registration: 'تارجت تسجيل مدير',
 }
 
-const fmt = (n) => Number(n || 0).toFixed(2)
+const fmt = (n) => formatMoneyDisplay(Number(n || 0))
 
-export default function MonthlyTargetProgress({ sectionKey, compact = false }) {
+export default function MonthlyTargetProgress({ sectionKey, compact = false, metrics = false }) {
   const [data, setData] = useState({ month: '', targets: {} })
 
   useEffect(() => {
@@ -38,6 +39,37 @@ export default function MonthlyTargetProgress({ sectionKey, compact = false }) {
   }, [data, sectionKey])
 
   if (!rows.length) return null
+
+  if (metrics) {
+    return (
+      <div className="rounded-2xl border border-white/10 bg-slate-900/40 p-4 mb-4">
+        {rows.map((r) => (
+          <div key={r.key}>
+            <div className="flex items-center justify-between gap-3 mb-3">
+              <p className="text-white font-semibold text-sm">{r.title}</p>
+              <p className="text-slate-400 text-xs">{periodLabel}</p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="rounded-xl bg-slate-800/70 px-3 py-2">
+                <p className="text-slate-400 text-xs">الفلوس المدفوعة</p>
+                <p className="text-white text-xl font-bold mt-1">{fmt(r.done_amount)}</p>
+                <p className="text-slate-400 text-xs mt-1">من {fmt(r.target_amount)}</p>
+              </div>
+              <div className="rounded-xl bg-slate-800/70 px-3 py-2">
+                <p className="text-slate-400 text-xs">المتبقي من الفلوس</p>
+                <p className="text-white text-xl font-bold mt-1">{fmt(r.remaining_amount)}</p>
+              </div>
+              <div className="rounded-xl bg-slate-800/70 px-3 py-2">
+                <p className="text-slate-400 text-xs">عدد الطلبات</p>
+                <p className="text-white text-xl font-bold mt-1">{Number(r.done_count || 0)}</p>
+                <p className="text-slate-400 text-xs mt-1">من {Number(r.target_count || 0)} — المتبقي {Number(r.remaining_count || 0)}</p>
+              </div>
+            </div>
+          </div>
+        ))}
+      </div>
+    )
+  }
 
   return (
     <div className={`rounded-2xl border border-cyan-500/30 bg-slate-800/50 ${compact ? 'p-4' : 'p-5'} mb-4`}>

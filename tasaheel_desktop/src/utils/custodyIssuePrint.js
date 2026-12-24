@@ -1,4 +1,6 @@
 import { printHtmlDocument } from './openHtmlDocument'
+import { akTechCreditHtml } from './akTechBrand'
+import { formatMoneyDisplay } from './numberFormat'
 
 const RECEIPT_COMPANY = 'تساهيل'
 const RECEIPT_PHONE = '01034568277'
@@ -24,8 +26,7 @@ const receiptLogoMarkup = (logoUrl) => {
   return `<div style="text-align:center;margin-bottom:6px"><img src="${esc(logoUrl)}" alt="" style="max-height:48px;max-width:120px" /></div>`
 }
 
-const formatMoney = (v) =>
-  Number(v || 0).toLocaleString('ar-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+const formatMoney = (v) => formatMoneyDisplay(v)
 
 /** إيصال صرف عهدة للموظف. */
 export function buildCustodyIssueReceiptHtml({
@@ -77,6 +78,7 @@ ${receiptBlock}
 <div class="dline"><span class="dk">الغرض</span><span class="dv">${purposeLab}</span></div>
 <div class="dline"><span class="dk">صرف بواسطة</span><span class="dv">${by}</span></div>
 <p class="footer">تم صرف العهدة — يُخصم من الخزنة</p>
+${akTechCreditHtml({ logoHeight: 22, fontSize: 9, marginTop: 4 })}
 </div>`
     return `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>إيصال عهدة</title><style>${css}</style></head><body>${inner}<script>window.onload=function(){setTimeout(function(){window.print();},120);};<\/script></body></html>`
   }
@@ -98,6 +100,7 @@ ${receiptBlock}
 <tr><th>صرف بواسطة</th><td>${by}</td></tr>
 </table>
 <p style="text-align:center;font-size:12px;color:#666;margin-top:16px">تم صرف العهدة — يُخصم من الخزنة</p>
+${akTechCreditHtml({ logoHeight: 30, fontSize: 11, marginTop: 8 })}
 </div>`
   return `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>إيصال عهدة</title><style>${css}</style></head><body>${inner}<script>window.onload=function(){setTimeout(function(){window.print();},120);};<\/script></body></html>`
 }

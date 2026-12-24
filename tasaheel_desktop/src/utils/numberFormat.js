@@ -23,18 +23,32 @@ export function parseFormattedNumber(v) {
   return Number.isFinite(n) ? Math.round(n * 100) / 100 : 0
 }
 
-export function formatNumberDisplay(v, { minFractionDigits = 0, maxFractionDigits = 2 } = {}) {
+function formatGroupedNumber(n) {
+  const rounded = Math.round(n * 100) / 100
+  const negative = rounded < 0
+  const abs = Math.abs(rounded)
+  const cents = Math.round(abs * 100)
+  const whole = Math.floor(cents / 100)
+  const fraction = cents % 100
+  const grouped = whole >= 10000
+    ? String(whole).replace(/\B(?=(\d{3})+(?!\d))/g, '.')
+    : String(whole)
+  const frac = fraction ? `,${String(fraction).padStart(2, '0')}` : ''
+  return `${negative ? '-' : ''}${grouped}${frac}`
+}
+
+export function formatNumberDisplay(v) {
   if (v === '' || v === null || v === undefined) return ''
   const n = typeof v === 'number' ? v : parseFormattedNumber(v)
   if (!Number.isFinite(n)) return ''
-  return n.toLocaleString('en-US', {
-    minimumFractionDigits: minFractionDigits,
-    maximumFractionDigits: maxFractionDigits,
-  })
+  return formatGroupedNumber(n)
 }
 
 export function formatMoneyDisplay(v) {
-  return formatNumberDisplay(v, { minFractionDigits: 2, maxFractionDigits: 2 })
+  if (v === '' || v === null || v === undefined) return '0'
+  const raw = typeof v === 'number' ? v : parseFormattedNumber(v)
+  if (!Number.isFinite(raw)) return '0'
+  return formatGroupedNumber(raw)
 }
 
 /** تنسيق أثناء الكتابة: أرقام + نقطة عشرية واحدة + فواصل آلاف */

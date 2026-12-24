@@ -6,7 +6,7 @@ const Reports = () => (
       <div className="mb-4">
         <h1 className="text-2xl md:text-3xl font-bold text-white tracking-tight">لوحة التقارير</h1>
         <p className="text-slate-400 text-sm mt-1">
-          تقارير تفصيلية رسمية — أرباح، خزنة، إيرادات، مصروفات، خدمات، تراخيص، طلبات، عروض، موظفين
+          تقارير تفصيلية رسمية — أرباح، خزنة، إيرادات، مصروفات، خدمات، مخزن، تراخيص، طلبات، عروض، موظفين
         </p>
       </div>
       <DetailedReportsPanel />

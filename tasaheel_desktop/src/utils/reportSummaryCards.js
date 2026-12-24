@@ -105,6 +105,14 @@ const evaluateCompute = (compute, reportData) => {
       )
 
     case 'profitByMethod': {
+      const totals = reportData?.reportTotals
+      const method = compute.method
+      if (totals && method === 'كاش' && totals.net_profit_cash != null) {
+        return formatReportColumnTotal(Number(totals.net_profit_cash))
+      }
+      if (totals && (method === 'بنك' || method === 'فيزا') && totals.net_profit_bank != null) {
+        return formatReportColumnTotal(Number(totals.net_profit_bank))
+      }
       const income = sumSectionTitles(reportData, PROFIT_INCOME_SECTIONS, 'amount', {
         method: compute.method,
       })
@@ -115,6 +123,10 @@ const evaluateCompute = (compute, reportData) => {
     }
 
     case 'profitTotal': {
+      const totals = reportData?.reportTotals
+      if (totals?.net_profit_total != null) {
+        return formatReportColumnTotal(Number(totals.net_profit_total))
+      }
       const income = sumSectionTitles(reportData, PROFIT_INCOME_SECTIONS, 'amount')
       const expense = sumSectionTitles(reportData, PROFIT_EXPENSE_SECTIONS, 'amount')
       return formatReportColumnTotal(income - expense)

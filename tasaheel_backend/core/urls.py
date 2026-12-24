@@ -1,6 +1,7 @@
 from django.urls import path
 from . import views
 from . import inventory_views
+from . import office_warehouse
 from . import admin_data_reset
 
 urlpatterns = [
@@ -22,6 +23,13 @@ urlpatterns = [
     path('office-service-types/', views.office_service_types_list),
     path('office-service-types/add/', views.office_service_type_add),
     path('office-service-types/<str:name>/delete/', views.office_service_type_delete),
+    path('office-warehouse/', office_warehouse.office_warehouse_overview),
+    path('office-warehouse/stock/', office_warehouse.office_warehouse_stock),
+    path('office-warehouse/items/', office_warehouse.office_warehouse_item_add),
+    path('office-warehouse/items/update/', office_warehouse.office_warehouse_item_update),
+    path('office-warehouse/lots/update/', office_warehouse.office_warehouse_lot_update),
+    path('office-warehouse/receive/', office_warehouse.office_warehouse_receive),
+    path('office-warehouse/report/', office_warehouse.office_warehouse_report),
     path('establishments/', views.establishment_list),
     path('establishments/create/', views.establishment_create),
     path('establishments/<str:pk>/', views.establishment_update),
@@ -32,9 +40,14 @@ urlpatterns = [
     path('pharmacy-license-types/<str:name>/delete/', views.pharmacy_license_type_delete),
     path('pharmacy-license-types/order/', views.pharmacy_license_types_order),
     path('pharmacy-licenses/', views.pharmacy_license_list),
+    path('pharmacy-licenses/dashboard/', views.pharmacy_license_dashboard),
+    path('pharmacy-licenses/dashboard/records/', views.pharmacy_license_dashboard_records),
     path('pharmacy-licenses/by-establishment/<str:establishment_id>/', views.pharmacy_license_by_establishment),
     path('pharmacy-licenses/create/', views.pharmacy_license_create),
     path('pharmacy-licenses/<str:pk>/permanent-delete/', views.pharmacy_license_permanent_delete),
+    path('pharmacy-licenses/<str:pk>/detail/', views.pharmacy_license_detail),
+    path('pharmacy-licenses/<str:pk>/lock/', views.pharmacy_license_lock),
+    path('pharmacy-licenses/<str:pk>/cancel/', views.pharmacy_license_cancel),
     path('pharmacy-licenses/<str:pk>/', views.pharmacy_license_update),
     # Alerts
     path('alerts/due/', views.alerts_due),

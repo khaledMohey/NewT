@@ -140,7 +140,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   dbGetTreasurySummary: (branch) => ipcRenderer.invoke('db:getTreasurySummary', branch),
   dbGetTreasuryTransactions: (search, branch) => ipcRenderer.invoke('db:getTreasuryTransactions', search, branch),
   dbCreateTreasuryTransaction: (data) => ipcRenderer.invoke('db:createTreasuryTransaction', data),
-  dbDeleteTreasuryTransaction: (txId) => ipcRenderer.invoke('db:deleteTreasuryTransaction', txId),
+  dbDeleteTreasuryTransaction: (txId, purgeScope) => ipcRenderer.invoke('db:deleteTreasuryTransaction', txId, purgeScope),
   dbUpdateTreasuryTransaction: (txId, payload) => ipcRenderer.invoke('db:updateTreasuryTransaction', txId, payload),
   dbClearTreasuryTransactions: () => ipcRenderer.invoke('db:clearTreasuryTransactions'),
   // Central Finance

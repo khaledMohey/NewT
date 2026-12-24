@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { formatMoneyDisplay } from '../../utils/numberFormat'
+import { useFlashSuccess } from '../../contexts/ToastContext'
 import {
   computeEmployeePayroll,
   finalizeEmployeePayrollCycle,
@@ -17,6 +19,7 @@ const PayrollRun = () => {
   const [selectedCycleId, setSelectedCycleId] = useState(null)
   const [lines, setLines] = useState([])
   const [status, setStatus] = useState('')
+  useFlashSuccess(String(status).trim().startsWith('تم') ? status : '')
 
   const loadCycles = async () => {
     const c = await getEmployeePayrollCycles()
@@ -78,7 +81,7 @@ const PayrollRun = () => {
             <input type="date" value={periodEnd} onChange={(e) => setPeriodEnd(e.target.value)} className="px-3 py-2 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white" />
             <button onClick={runCompute} className="px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-700 text-white">حساب الدورة</button>
           </div>
-          {status && <div className="text-sm text-cyan-300 mt-2">{status}</div>}
+          {status && !String(status).trim().startsWith('تم') && <div className="text-sm text-cyan-300 mt-2">{status}</div>}
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -114,17 +117,17 @@ const PayrollRun = () => {
                     return (
                       <tr key={line.id} className="border-b border-slate-800 text-slate-200">
                         <td className="py-2">{line.employee_name || '-'}</td>
-                        <td className="py-2">{Number(line.base_salary || 0).toFixed(2)}</td>
-                        <td className="py-2">{overtime.toFixed(2)}</td>
-                        <td className="py-2">{cuts.toFixed(2)}</td>
-                        <td className="py-2 text-cyan-300 font-semibold">{Number(line.net_salary || 0).toFixed(2)}</td>
+                        <td className="py-2">{formatMoneyDisplay(Number(line.base_salary || 0))}</td>
+                        <td className="py-2">{formatMoneyDisplay(overtime)}</td>
+                        <td className="py-2">{formatMoneyDisplay(cuts)}</td>
+                        <td className="py-2 text-cyan-300 font-semibold">{formatMoneyDisplay(Number(line.net_salary || 0))}</td>
                       </tr>
                     )
                   })}
                 </tbody>
               </table>
             </div>
-            <div className="mt-3 text-slate-200 font-semibold">إجمالي صافي الدورة: <span className="text-cyan-300">{totalNet.toFixed(2)}</span></div>
+            <div className="mt-3 text-slate-200 font-semibold">إجمالي صافي الدورة: <span className="text-cyan-300">{formatMoneyDisplay(totalNet)}</span></div>
           </div>
         </div>
       </div>

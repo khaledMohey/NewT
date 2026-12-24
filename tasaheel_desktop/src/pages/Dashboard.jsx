@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../contexts/AuthContext'
+import { canAccessPharmacyLicenses } from '../config/dashboardPermissions'
 import LogoImg from '../components/LogoImg'
 import { getAlertsDue } from '../api/dataApi'
 import { useTranslation } from 'react-i18next'
@@ -121,7 +122,7 @@ const sections = [
   {
     title: 'التراخيص والاستشارات القانونية',
     items: [
-      { id: 'pharmacy-licenses', title: 'تراخيص واستشارات قانونية', Icon: IconPill, path: '/pharmacy-licenses', gradient: 'from-emerald-500 to-teal-600' },
+      { id: 'pharmacy-licenses', title: 'تراخيص واستشارات قانونية', Icon: IconPill, path: '/pharmacy-licenses/dashboard', gradient: 'from-emerald-500 to-teal-600' },
     ]
   },
   {
@@ -142,6 +143,7 @@ const sections = [
     title: 'خدمات مكتبية',
     items: [
       { id: 'office-services', title: 'خدمات مكتبية', Icon: IconOffice, path: '/office-services', description: '', gradient: 'from-slate-500 to-slate-600' },
+      { id: 'office-warehouse', title: 'المخزن', Icon: IconBox, path: '/office-warehouse', description: 'أصناف وكميات وتكلفة FIFO', gradient: 'from-amber-500 to-orange-600' },
     ]
   },
   {
@@ -175,7 +177,14 @@ const allItems = sections.flatMap((s) => s.items)
 
 const Dashboard = () => {
   const navigate = useNavigate()
-  const { user, hasPermission, loading: authLoading } = useAuth()
+  const { user, permissions, hasPermission, loading: authLoading } = useAuth()
+  const canOpenPage = (pageId) => (
+    pageId === 'pharmacy-licenses'
+      ? canAccessPharmacyLicenses(permissions, user?.role)
+      : pageId === 'office-warehouse'
+        ? (hasPermission('office-warehouse') || hasPermission('office-services') || hasPermission('marketing-orders'))
+        : hasPermission(pageId)
+  )
   const { t } = useTranslation()
   const { language } = useLanguage()
   const tr = useCallback((value) => (language === 'en' ? fallbackTranslateText(value || '') : value || ''), [language])
@@ -254,20 +263,20 @@ const Dashboard = () => {
         page.id === 'employees' || page.id === 'monthly-targets' || page.id === 'admin-data-reset' ? user?.role === 'Admin'
         : page.id === 'alerts' ? true
         : page.id === 'product-management' ? (hasPermission('product-management') || hasPermission('finances'))
-        : hasPermission(page.id)
+        : canOpenPage(page.id)
       )
       return { ...section, visibleItems }
     }).filter((s) => s.visibleItems.length > 0)
-  }, [filteredSections, user?.role, hasPermission])
+  }, [filteredSections, user?.role, hasPermission, permissions])
 
   const recentFiltered = useMemo(() => {
     return recentItems.filter((r) => {
       if ((r.id === 'employees' || r.id === 'monthly-targets' || r.id === 'admin-data-reset') && user?.role !== 'Admin') return false
       if (r.id === 'product-management') return hasPermission('product-management') || hasPermission('finances')
-      if (r.id !== 'employees' && r.id !== 'alerts' && !hasPermission(r.id)) return false
+      if (r.id !== 'employees' && r.id !== 'alerts' && !canOpenPage(r.id)) return false
       return true
     })
-  }, [recentItems, user?.role, hasPermission])
+  }, [recentItems, user?.role, hasPermission, permissions])
 
   const pinnedItems = useMemo(() => {
     return pinnedIds.map((id) => allItems.find((p) => p.id === id)).filter(Boolean)
@@ -281,7 +290,7 @@ const Dashboard = () => {
 
   const Card = ({ page, badge, showPin = true }) => {
     const isPinned = pinnedIds.includes(page.id)
-    const canShow = (page.id === 'employees' || page.id === 'monthly-targets' || page.id === 'admin-data-reset') ? user?.role === 'Admin' : page.id === 'alerts' ? true : page.id === 'product-management' ? (hasPermission('product-management') || hasPermission('finances')) : hasPermission(page.id)
+    const canShow = (page.id === 'employees' || page.id === 'monthly-targets' || page.id === 'admin-data-reset') ? user?.role === 'Admin' : page.id === 'alerts' ? true : page.id === 'product-management' ? (hasPermission('product-management') || hasPermission('finances')) : canOpenPage(page.id)
     if (!canShow) return null
     return (
       <div
@@ -334,7 +343,7 @@ const Dashboard = () => {
     s.items.some((p) => {
       if (p.id === 'employees') return false
       if (p.id === 'product-management') return hasPermission('product-management') || hasPermission('finances')
-      return hasPermission(p.id)
+      return canOpenPage(p.id)
     })
   ) || user?.role === 'Admin'
 
@@ -487,7 +496,7 @@ const Dashboard = () => {
               {recentFiltered.map((item) => {
                 const page = allItems.find((p) => p.id === item.id)
                 if (!page || pinnedIds.includes(page.id)) return null
-                const canShow = (page.id === 'employees' || page.id === 'monthly-targets') ? user?.role === 'Admin' : page.id === 'alerts' ? true : (page.id === 'office-services' ? hasPermission('marketing-orders') || hasPermission('office-services') : page.id === 'manager-registration' ? hasPermission('marketing-orders') || hasPermission('manager-registration') : page.id === 'product-management' ? (hasPermission('product-management') || hasPermission('finances')) : hasPermission(page.id))
+                const canShow = (page.id === 'employees' || page.id === 'monthly-targets') ? user?.role === 'Admin' : page.id === 'alerts' ? true : (page.id === 'office-services' ? hasPermission('marketing-orders') || hasPermission('office-services') : page.id === 'manager-registration' ? hasPermission('marketing-orders') || hasPermission('manager-registration') : page.id === 'product-management' ? (hasPermission('product-management') || hasPermission('finances')) : canOpenPage(page.id))
                 if (!canShow) return null
                 return (
                   <button

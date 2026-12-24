@@ -21,6 +21,7 @@ import {
   getTreasuryTransactions,
 } from '../api/dataApi'
 import BranchFilter from '../components/BranchFilter'
+import { formatMoneyDisplay } from '../utils/numberFormat'
 
 const PERIODS = [
   { id: 'today', label: 'اليوم' },
@@ -359,7 +360,7 @@ const ActivityData = () => {
       return {
         key: `treasury-${t.id}`,
         time: t.updated_at || t.created_at || t.transaction_date,
-        text: `خزنة — ${label} ${amt.toLocaleString('ar-EG')} ج.م — ${t.category || ''}${t.notes ? ` — ${t.notes}` : ''} — المستخدم: ${user}`,
+        text: `خزنة — ${label} ${formatMoneyDisplay(amt)} ج.م — ${t.category || ''}${t.notes ? ` — ${t.notes}` : ''} — المستخدم: ${user}`,
         kind: 'treasury',
       }
     })
@@ -371,7 +372,7 @@ const ActivityData = () => {
         ev.push({
           key: `inv-${x.id}-c`,
           time: x.created_at,
-          text: `مخزن — بيع جديد رقم ${String(x.id).slice(0, 8)}… — ${Number(x.total_sale || 0).toLocaleString('ar-EG')} ج.م — ${x.status || ''} — المستخدم: ${user}`,
+          text: `مخزن — بيع جديد رقم ${String(x.id).slice(0, 8)}… — ${formatMoneyDisplay(Number(x.total_sale || 0))} ج.م — ${x.status || ''} — المستخدم: ${user}`,
           kind: 'inventory',
         })
       }
@@ -603,7 +604,7 @@ const ActivityData = () => {
                 {overdueRequests.map((r) => (
                   <div key={r.id} className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-3">
                     <p className="text-amber-100 text-sm">{r.title} - {r.customer_name || 'عميل غير محدد'}</p>
-                    <p className="text-amber-200 text-xs mt-1">المتبقي: {Number(r.remaining_amount || 0).toFixed(2)} | آخر تحديث: {toLocalDateOnly(r.updated_at || r.created_at) || '-'}</p>
+                    <p className="text-amber-200 text-xs mt-1">المتبقي: {formatMoneyDisplay(Number(r.remaining_amount || 0))} | آخر تحديث: {toLocalDateOnly(r.updated_at || r.created_at) || '-'}</p>
                   </div>
                 ))}
                 {!overdueRequests.length && <p className="text-slate-500">لا توجد طلبات متأخرة حاليًا.</p>}

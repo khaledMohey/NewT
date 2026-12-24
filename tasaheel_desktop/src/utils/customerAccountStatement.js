@@ -1,12 +1,11 @@
 import { labelForModuleKey } from './customerServiceLabels'
 import { resolveLogoUrl } from './logoUrl'
 import { openHtmlDocument } from './openHtmlDocument'
+import { akTechCreditHtml } from './akTechBrand'
 import { financeRowMatchesCustomer } from './financeCustomerMatch'
+import { formatMoneyDisplay } from './numberFormat'
 
-export const formatStatementMoney = (n) => {
-  const v = Math.round((Number(n) || 0) * 100) / 100
-  return v.toLocaleString('ar-EG', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-}
+export const formatStatementMoney = (n) => formatMoneyDisplay(n)
 
 /** عناوين أعمدة حركة الحساب (بديل مدين/دائن) */
 export const LEDGER_COL_CHARGE = 'عليه'
@@ -42,7 +41,7 @@ export async function buildCustomerStatementOffline(customer, {
   getFinanceRequestTransactions,
   getCustomerPayments,
 }) {
-  const financeRows = await getFinanceRequests('', '', '', branchFilter, true)
+  const financeRows = await getFinanceRequests('', '', '', branchFilter, false, { strict: true })
   const match = (row) => financeRowMatchesCustomer(row, customer)
 
   const matched = (financeRows || []).filter(match)
@@ -245,6 +244,7 @@ th { background: #f1f5f9; font-size: 11px; }
   <tr><th>التاريخ</th><th>البيان</th><th>${LEDGER_COL_CHARGE}</th><th>${LEDGER_COL_PAYMENT}</th><th>مصروف (تكلفة)</th><th>الرصيد</th></tr>
   ${ledgerRows || '<tr><td colspan="6">لا توجد حركات</td></tr>'}
 </table>
+${akTechCreditHtml({ logoHeight: 30, fontSize: 11, marginTop: 12 })}
 </body></html>`
 }
 

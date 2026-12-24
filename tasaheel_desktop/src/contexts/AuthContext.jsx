@@ -1,6 +1,12 @@
-import { createContext, useContext, useState, useEffect } from 'react'
+import { createContext, useContext, useState, useEffect, useCallback } from 'react'
 import axios from 'axios'
 import { DASHBOARD_PERMISSIONS } from '../config/dashboardPermissions'
+import {
+  clearAuthActivity,
+  isAuthIdleExpired,
+  setAuthLogoutReason,
+  touchAuthActivity,
+} from '../utils/authSession'
 
 const AuthContext = createContext()
 
@@ -24,15 +30,25 @@ export const AuthProvider = ({ children }) => {
     const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8000'
 
     if (token && storedUser) {
-      const u = JSON.parse(storedUser)
-      setUser(u)
-      window.__currentUser = u
-      setPermissions(storedPermissions ? JSON.parse(storedPermissions) : [])
-      if (window.electronAPI) {
-        window.electronAPI.authSetToken(token)
-        window.electronAPI.authSetSyncApiUrl(apiUrl)
+      if (token !== 'demo-offline' && isAuthIdleExpired()) {
+        localStorage.removeItem('access_token')
+        localStorage.removeItem('refresh_token')
+        localStorage.removeItem('user')
+        localStorage.removeItem('permissions')
+        clearAuthActivity()
+        setAuthLogoutReason('انتهت الجلسة بعد 30 دقيقة بدون نشاط. سجّل الدخول مرة أخرى.')
       } else {
-        axios.defaults.headers.common['Authorization'] = `Bearer ${token}`
+        const u = JSON.parse(storedUser)
+        setUser(u)
+        window.__currentUser = u
+        setPermissions(storedPermissions ? JSON.parse(storedPermissions) : [])
+        if (token !== 'demo-offline') touchAuthActivity()
+        if (window.electronAPI) {
+          window.electronAPI.authSetToken(token)
+          window.electronAPI.authSetSyncApiUrl(apiUrl)
+        } else {
+          axios.defaults.headers.common['Authorization'] = `Bearer ${token}`
+        }
       }
     } else if (window.electronAPI) {
       window.electronAPI.authSetToken(null)
@@ -85,6 +101,7 @@ export const AuthProvider = ({ children }) => {
       setUser(userData)
       setPermissions(userPermissions)
       window.__currentUser = userData
+      touchAuthActivity()
 
       return { success: true }
     } catch (error) {
@@ -119,10 +136,10 @@ export const AuthProvider = ({ children }) => {
     }
   }
 
-  const logout = async () => {
+  const logout = useCallback(async () => {
     const token = localStorage.getItem('access_token')
     const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:8000'
-    if (token && apiUrl && typeof localStorage !== 'undefined') {
+    if (token && token !== 'demo-offline' && apiUrl && typeof localStorage !== 'undefined') {
       try {
         await axios.post(`${apiUrl}/api/auth/logout/`, { device_id: getDeviceId() }, {
           headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
@@ -134,6 +151,7 @@ export const AuthProvider = ({ children }) => {
     localStorage.removeItem('refresh_token')
     localStorage.removeItem('user')
     localStorage.removeItem('permissions')
+    clearAuthActivity()
     
     if (window.electronAPI) {
       window.electronAPI.authSetToken(null)
@@ -143,7 +161,7 @@ export const AuthProvider = ({ children }) => {
     
     setUser(null)
     setPermissions([])
-  }
+  }, [])
 
   const updateCachedUser = (nextUser) => {
     if (!nextUser) return

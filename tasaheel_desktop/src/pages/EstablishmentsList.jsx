@@ -6,6 +6,7 @@ import NeighborhoodSelect from '../components/NeighborhoodSelect'
 import BranchFilter from '../components/BranchFilter'
 import AutoCompleteInput from '../components/AutoCompleteInput'
 import { triggerPrint } from '../utils/print'
+import { useFlashSuccess } from '../contexts/ToastContext'
 
 const DEFAULT_TYPES = ['صيدلية', 'مخزن', 'مستشفي', 'عيادة', 'عيادة تخصصية', 'مركز طبي', 'صيدلية خاصة بمستشفي', 'ملحق تابع مخزن ادوية', 'محل خزن تابع صيدلية', 'اخرى']
 
@@ -47,6 +48,7 @@ const EstablishmentsList = () => {
   const [fetching, setFetching] = useState(true)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
+  useFlashSuccess(success)
   const [activeTab, setActiveTab] = useState('basic')
   const [establishmentTypes, setEstablishmentTypes] = useState(DEFAULT_TYPES)
   const [showAddType, setShowAddType] = useState(false)
@@ -456,11 +458,7 @@ const EstablishmentsList = () => {
                   {error}
                 </div>
               )}
-              {success && (
-                <div className="mb-4 p-3 rounded-xl bg-green-500/20 border border-green-500/30 text-green-200 text-sm">
-                  {success}
-                </div>
-              )}
+              {null}
 
               <form onSubmit={selectedEstablishment ? handleUpdate : handleRegister} className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>

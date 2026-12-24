@@ -5,6 +5,7 @@ import AutoCompleteInput from '../components/AutoCompleteInput'
 import LogoImg from '../components/LogoImg'
 import ConfirmDialog from '../components/ConfirmDialog'
 import BranchFilter from '../components/BranchFilter'
+import { useFlashSuccess } from '../contexts/ToastContext'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
 import { triggerPrint } from '../utils/print'
 import {
@@ -17,6 +18,7 @@ import TimestampedNotesBlock from '../components/TimestampedNotesBlock'
 import MonthlyTargetProgress from '../components/MonthlyTargetProgress'
 import OrderClassSelect from '../components/OrderClassSelect'
 import MarketingRecordsSidebarFilters from '../components/MarketingRecordsSidebarFilters'
+import WhatsAppSendButton from '../components/WhatsAppSendButton'
 import ReceiptNumberField from '../components/ReceiptNumberField'
 import { validateReceiptNumber } from '../utils/receiptNumber'
 import { filterMarketingOrderRecords, getRecordOrderClass, normalizeOrderClass } from '../utils/orderClass'
@@ -221,6 +223,7 @@ const MarketingOrders = () => {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
+  useFlashSuccess(success)
   const [clientNotesDraft, setClientNotesDraft] = useState('')
 
   // ايجار/شراء/بيع صيدليات
@@ -693,6 +696,13 @@ const MarketingOrders = () => {
             >
               طباعة A4
             </button>
+            <WhatsAppSendButton
+              phone={clientData.client_phone}
+              filename="marketing-order.pdf"
+              label="واتساب ملف الطلب"
+              className="mr-2 px-4 py-2 rounded-xl bg-green-600 hover:bg-green-500 text-white text-sm font-medium disabled:opacity-50"
+              printSelector=".print-main"
+            />
           </div>
         ) : null}
         {/* بيع / ايجار / استثمار */}
@@ -755,7 +765,7 @@ const MarketingOrders = () => {
           <div className="lg:col-span-3">
             <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-6">
               {error && <div className="mb-4 p-3 rounded-xl bg-red-500/20 border border-red-500/30 text-red-200 text-sm">{error}</div>}
-              {success && <div className="mb-4 p-3 rounded-xl bg-green-500/20 border border-green-500/30 text-green-200 text-sm">{success}</div>}
+              {null}
               <form onSubmit={handleRegister} className="space-y-8">
                 {/* بيانات الطلب - أولاً */}
                 <div className="space-y-6 border-t border-slate-600/50 pt-6">

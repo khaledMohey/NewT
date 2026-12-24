@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { adjustCustodyRemainderToTreasury } from '../../api/dataApi'
 import { useToast } from '../../contexts/ToastContext'
+import { formatMoneyDisplay } from '../../utils/numberFormat'
 
 const CustodyReturnRemainderModal = ({ open, data, branchFilter, onClose, onDone }) => {
   const { showToast } = useToast()
@@ -23,7 +24,7 @@ const CustodyReturnRemainderModal = ({ open, data, branchFilter, onClose, onDone
           showToast(adj?.error || 'فشل رد المتبقي للخزنة', 'error')
           return
         }
-        showToast(`تم تعديل حركة صرف العهدة في الخزنة ورد ${remainder.toFixed(2)} ج.م للخزنة`, 'success')
+        showToast(`تم تعديل حركة صرف العهدة في الخزنة ورد ${formatMoneyDisplay(remainder)} ج.م للخزنة`, 'success')
       }
       onDone?.({ returnedToTreasury: returnToTreasury })
       onClose?.()
@@ -46,12 +47,12 @@ const CustodyReturnRemainderModal = ({ open, data, branchFilter, onClose, onDone
         <h3 className="text-lg font-bold text-white mb-2">رد المتبقي للخزنة؟</h3>
         <p className="text-slate-300 text-sm leading-relaxed mb-4">
           الموظف <strong className="text-white">{employee_name}</strong> كان عليه عهدة{' '}
-          <strong className="text-amber-200">{balance_before.toFixed(2)}</strong> ج.م،
+          <strong className="text-amber-200">{formatMoneyDisplay(balance_before)}</strong> ج.م،
           وسجّلت رد عهدة بمبلغ{' '}
-          <strong className="text-cyan-200">{returned_amount.toFixed(2)}</strong> ج.م.
+          <strong className="text-cyan-200">{formatMoneyDisplay(returned_amount)}</strong> ج.م.
           <br />
           المتبقي على العهدة:{' '}
-          <strong className="text-rose-200">{remainder.toFixed(2)}</strong> ج.م.
+          <strong className="text-rose-200">{formatMoneyDisplay(remainder)}</strong> ج.م.
           <br />
           <span className="text-slate-400 text-xs mt-2 block">
             عند اختيار «نعم» يُنقص مبلغ حركة صرف العهدة في الخزنة بمقدار المتبقي ويُعاد للخزنة — بدون حركة خزنة جديدة.

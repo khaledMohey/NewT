@@ -1065,10 +1065,10 @@ ipcMain.handle('db:createTreasuryTransaction', async (event, data) => {
   }
 })
 
-ipcMain.handle('db:deleteTreasuryTransaction', async (event, txId) => {
+ipcMain.handle('db:deleteTreasuryTransaction', async (event, txId, purgeScope) => {
   if (!db) return { success: false, error: 'DB unavailable' }
   try {
-    return await db.deleteTreasuryTransaction(txId)
+    return await db.deleteTreasuryTransaction(txId, purgeScope)
   } catch (error) {
     return { success: false, error: error.message }
   }

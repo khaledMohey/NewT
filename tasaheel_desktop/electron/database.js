@@ -3148,6 +3148,7 @@ class Database {
   }
 
   async getEmployeeCustodyAccounts({ branchFilter = null, status = '' } = {}) {
+    if (this.sqlite) this._cleanupOrphanCustodyAccounts()
     const mapRows = (rows) =>
       (rows || []).map((r) => ({
         ...r,
@@ -3198,26 +3199,92 @@ class Database {
     return []
   }
 
+  _cleanupOrphanCustodyAccounts() {
+    const accounts = this._sqlAll('SELECT * FROM employee_custody_accounts') || []
+    for (const account of accounts) {
+      const movements = this._sqlAll('SELECT * FROM employee_custody_movements WHERE account_id = ?', [account.id]) || []
+      if (!movements.length) {
+        this._sqlRun('DELETE FROM employee_custody_accounts WHERE id = ?', [account.id])
+        continue
+      }
+      const hasIssue = movements.some(
+        (m) => String(m.movement_type || '').trim() === 'issue' && parseFloat(m.amount || 0) > 0,
+      )
+      if (!hasIssue) {
+        this._sqlRun('DELETE FROM employee_custody_movements WHERE account_id = ?', [account.id])
+        this._sqlRun('DELETE FROM employee_custody_accounts WHERE id = ?', [account.id])
+      }
+    }
+    this._saveSqlite()
+  }
+
+  _filterCustodyMovementsForDisplay(movements) {
+    const list = (movements || []).filter((m) => parseFloat(m.amount || 0) > 0)
+    if (!list.length) return []
+    const treasuryIds = [...new Set(list.map((m) => String(m.treasury_transaction_id || '').trim()).filter(Boolean))]
+    const liveTreasury = new Set()
+    for (const tid of treasuryIds) {
+      const tx = this._sqlGet('SELECT * FROM treasury_transactions WHERE id = ?', [tid])
+      if (tx && !this._isRecordCancelled(tx) && parseFloat(tx.amount || 0) > 0.001) {
+        liveTreasury.add(String(tid))
+      }
+    }
+    const issues = list
+      .filter((m) => String(m.movement_type || '').trim() === 'issue')
+      .sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')))
+    const voidedIssueIds = new Set()
+    for (const issue of issues) {
+      const tid = String(issue.treasury_transaction_id || '').trim()
+      if (tid && !liveTreasury.has(tid)) voidedIssueIds.add(issue.id)
+    }
+    const liveIssues = issues.filter((issue) => {
+      const tid = String(issue.treasury_transaction_id || '').trim()
+      if (!tid) return parseFloat(issue.amount || 0) > 0
+      return liveTreasury.has(tid)
+    })
+    const inVoidedCycle = (mov) => {
+      for (const issue of issues) {
+        if (!voidedIssueIds.has(issue.id)) continue
+        const next = issues.find((i) => i.id !== issue.id && String(i.created_at || '') > String(issue.created_at || ''))
+        const mAt = String(mov.created_at || '')
+        const start = String(issue.created_at || '')
+        const end = next ? String(next.created_at || '') : null
+        if (mAt >= start && (!end || mAt < end)) return true
+      }
+      return false
+    }
+    return list.filter((m) => {
+      const mtype = String(m.movement_type || '').trim()
+      if (mtype === 'issue') {
+        const tid = String(m.treasury_transaction_id || '').trim()
+        if (tid && !liveTreasury.has(tid)) return false
+        return true
+      }
+      if (!liveIssues.length) return false
+      return !inVoidedCycle(m)
+    })
+  }
+
   async getEmployeeCustodyMovements(accountId) {
     const aid = String(accountId || '').trim()
     if (!aid) return []
     const mapRows = (rows) => (rows || []).map((r) => ({ ...r, amount: parseFloat(r.amount || 0) }))
+    let rows = []
     if (this.sqlite) {
-      return mapRows(
+      rows = mapRows(
         this._sqlAll(
-          'SELECT * FROM employee_custody_movements WHERE account_id = ? ORDER BY movement_date DESC, updated_at DESC',
+          'SELECT * FROM employee_custody_movements WHERE account_id = ? AND COALESCE(amount, 0) > 0 ORDER BY movement_date DESC, updated_at DESC',
           [aid],
         ),
       )
-    }
-    if (this._usePg()) {
-      const { rows } = await this._pgQuery(
-        'SELECT * FROM employee_custody_movements WHERE account_id = $1 ORDER BY movement_date DESC NULLS LAST, updated_at DESC NULLS LAST',
+    } else if (this._usePg()) {
+      const { rows: pgRows } = await this._pgQuery(
+        'SELECT * FROM employee_custody_movements WHERE account_id = $1 AND COALESCE(amount, 0) > 0 ORDER BY movement_date DESC NULLS LAST, updated_at DESC NULLS LAST',
         [aid],
       )
-      return mapRows(rows)
+      rows = mapRows(pgRows)
     }
-    return []
+    return this._filterCustodyMovementsForDisplay(rows)
   }
 
   _findOpenCustodyAccountSqlite({ employeeName, profileId, branch }) {
@@ -3681,11 +3748,6 @@ class Database {
     return { success: true }
   }
 
-    _treasuryEffectiveAmount(tx) {
-    if (this._isOfficeWithholdingSettlementTreasuryTx(tx)) return 0
-    return Math.round(parseFloat(tx?.amount || 0) * 100) / 100
-  }
-
   _isOfficeWithholdingSettlementTreasuryTx(tx) {
     const note = String(tx?.notes || '')
     if (!note.includes('office_service/')) return false
@@ -3698,6 +3760,20 @@ class Database {
       return true
     }
     return false
+  }
+
+  _isRequestServiceExpenseTreasuryTx(tx) {
+    if (String(tx?.status || '').toLowerCase() === 'cancelled') return false
+    if (String(tx?.transaction_type || '') !== 'expense') return false
+    const note = String(tx?.notes || '')
+    if (note.includes('مصروف طلب')) return true
+    return /(pharmacy_license|pharmacy_licenses|legal_consultation|office_service)\/[a-f0-9-]{36}/i.test(note)
+  }
+
+  _treasuryEffectiveAmount(tx) {
+    if (String(tx?.status || '').toLowerCase() === 'cancelled') return 0
+    if (this._isOfficeWithholdingSettlementTreasuryTx(tx)) return 0
+    return Math.round(parseFloat(tx?.amount || 0) * 100) / 100
   }
 
   async getTreasurySummary(branchFilter) {
@@ -3740,7 +3816,7 @@ class Database {
       const totalCashNet = Math.round((totalCash - (seDed.cash || 0)) * 100) / 100
       const totalBankNet = Math.round((totalBank - (seDed.bank || 0)) * 100) / 100
       return {
-        current_balance: Math.round((deposits - expenses) * 100) / 100,
+        current_balance: Math.round((totalCashNet + totalBankNet) * 100) / 100,
         total_deposits: deposits,
         total_expenses: expenses,
         total_cash: totalCashNet,
@@ -4206,7 +4282,13 @@ class Database {
       ) || []
       if (!pays.length) continue
       const se = this._serviceExpensesOnRequestRow(mk, rid)
-      if (se <= 0.001) continue
+      const withdrawnRows = this._sqlAll(
+        `SELECT amount FROM treasury_transactions WHERE transaction_type = 'expense' AND notes LIKE ? AND IFNULL(status, 'active') != 'cancelled'`,
+        [`%${rid}%`],
+      ) || []
+      const withdrawn = withdrawnRows.reduce((sum, row) => sum + (parseFloat(row.amount || 0) || 0), 0)
+      const remainder = Math.max(0, Math.round((se - withdrawn) * 100) / 100)
+      if (remainder <= 0.001) continue
       seen.add(pair)
       let cashPaid = 0
       let bankPaid = 0
@@ -4217,8 +4299,8 @@ class Database {
       }
       const total = cashPaid + bankPaid
       if (total <= 0.001) continue
-      cash += se * (cashPaid / total)
-      bank += se * (bankPaid / total)
+      cash += remainder * (cashPaid / total)
+      bank += remainder * (bankPaid / total)
     }
     return { cash: Math.round(cash * 100) / 100, bank: Math.round(bank * 100) / 100 }
   }
@@ -4311,6 +4393,7 @@ class Database {
       const tExp = Math.round(parseFloat((eRows[0] || {}).total_expenses || 0) * 100) / 100
       const tSvc = await this._totalServiceExpensesForIndexRows(rows)
       const effectiveCost = await this._totalEffectiveCostForIndexRows(rows, branchFilter)
+      const clientMoney = await this._totalClientMoneyRemainingForIndexRows(rows)
       return {
         total_requests: parseInt(row.total_requests || 0, 10),
         total_price: tp,
@@ -4318,7 +4401,7 @@ class Database {
         total_remaining: tRem,
         total_expenses: tExp,
         total_service_expenses: tSvc,
-        total_client_money_remaining_with_us: Math.round((tPaid - tExp) * 100) / 100,
+        total_client_money_remaining_with_us: clientMoney,
         net_profit: Math.round((tPaid - effectiveCost) * 100) / 100,
       }
     }
@@ -4340,6 +4423,7 @@ class Database {
       const tExp2 = Math.round(parseFloat(eRow.total_expenses || 0) * 100) / 100
       const tSvc2 = await this._totalServiceExpensesForIndexRows(idxRows)
       const effectiveCost2 = await this._totalEffectiveCostForIndexRows(idxRows, branchFilter)
+      const clientMoney2 = await this._totalClientMoneyRemainingForIndexRows(idxRows)
       return {
         total_requests: parseInt(row.total_requests || 0, 10),
         total_price: tp2,
@@ -4347,7 +4431,7 @@ class Database {
         total_remaining: tRem2,
         total_expenses: tExp2,
         total_service_expenses: tSvc2,
-        total_client_money_remaining_with_us: Math.round((tPaid2 - tExp2) * 100) / 100,
+        total_client_money_remaining_with_us: clientMoney2,
         net_profit: Math.round((tPaid2 - effectiveCost2) * 100) / 100,
       }
     }
@@ -4459,10 +4543,12 @@ class Database {
         requestTotalExpenses = Math.round(parseFloat(eRow.total_expenses || 0) * 100) / 100
       }
       const paidAmount = norm.paid_amount
+      const serviceBudget = await this._approvedServiceExpensesOnRequestRow(moduleKey, requestId)
+      const effectiveCost = Math.max(serviceBudget, requestTotalExpenses)
       return {
         ...norm,
         request_total_expenses: this._isRecordCancelled(norm) ? 0 : requestTotalExpenses,
-        client_money_remaining_with_us: this._isRecordCancelled(norm) ? 0 : Math.round((paidAmount - requestTotalExpenses) * 100) / 100,
+        client_money_remaining_with_us: this._isRecordCancelled(norm) ? 0 : Math.round((paidAmount - effectiveCost) * 100) / 100,
       }
     }
     if (this.sqlite) {
@@ -4556,32 +4642,18 @@ class Database {
     const request = await this.getFinanceRequestDetails(moduleKey, requestId)
     if (!request) return { success: false, error: 'الطلب غير موجود' }
 
-    const txId = uuidv4()
-    if (this._usePg()) {
-      await this._pgQuery(`INSERT INTO finance_expense_transactions (id,module_key,request_id,amount,expense_item,notes,expense_date,created_by_user_id,created_by_username,branch,created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [txId, moduleKey, requestId, amount, expenseItem, notes, expenseDate, createdByUserId, createdByUsername, branch, now])
-    }
-    if (this.sqlite) {
-      this._sqlRun(`INSERT OR REPLACE INTO finance_expense_transactions (id,module_key,request_id,amount,expense_item,notes,expense_date,created_by_user_id,created_by_username,branch,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)`, [txId, moduleKey, requestId, amount, expenseItem, notes, expenseDate, createdByUserId, createdByUsername, branch, now])
-    }
-    this._queueLocalWrite('finance_expense_transactions', 'insert', txId, {
-      id: txId,
-      module_key: moduleKey,
-      request_id: requestId,
-      amount,
-      expense_item: expenseItem,
-      notes,
-      expense_date: expenseDate,
-      branch,
-      created_by_user_id: createdByUserId,
-      created_by_username: createdByUsername,
-    })
+    const pmRaw = String(payload.payment_method || payload.method || 'cash').trim().toLowerCase()
+    const paymentMethod = ['bank', 'فيزا', 'visa', 'بنك', 'حساب بنكي'].includes(pmRaw) ? 'bank' : 'cash'
 
     const category = expenseItem.slice(0, 255)
-    const treasuryNotes = (notes || `مصروف طلب ${moduleKey}/${requestId}`).trim()
+    const linkNote = `مصروف طلب ${moduleKey}/${requestId}`
+    const treasuryNotes = notes && String(notes).includes(`${moduleKey}/${requestId}`)
+      ? String(notes).trim()
+      : `${linkNote}${notes ? ` — ${String(notes).trim()}` : ''}`
     await this.createTreasuryTransaction({
       transaction_type: 'expense',
       amount: Math.round(amount * 100) / 100,
-      payment_method: 'cash',
+      payment_method: paymentMethod,
       category,
       notes: treasuryNotes,
       transaction_date: expenseDate.slice(0, 10),
@@ -4766,6 +4838,7 @@ class Database {
       const serviceBudget = await this._approvedServiceExpensesOnRequestRow(mk, rid)
       expenses = await this._appendServiceExpenseBudgetForTransactions(mk, rid, expenses)
       const totalPayments = Math.round(paymentsNorm.reduce((s, x) => s + x.amount, 0) * 100) / 100
+      const effectiveCost = Math.max(serviceBudget, recordedTotal)
       return {
         payments: paymentsNorm,
         expenses,
@@ -4774,7 +4847,7 @@ class Database {
           total_recorded_expenses: recordedTotal,
           total_service_expenses: Math.round(serviceBudget * 100) / 100,
           total_expenses: recordedTotal,
-          client_money_remaining_with_us: Math.round((totalPayments - recordedTotal) * 100) / 100,
+          client_money_remaining_with_us: Math.round(Math.max(0, totalPayments - effectiveCost) * 100) / 100,
         },
       }
     }
@@ -5389,8 +5462,21 @@ class Database {
     const status = remaining <= 0 ? 'paid' : (newPaid > 0 ? 'partial' : 'unpaid')
     const now = new Date().toISOString()
     for (const mk of this._financePaymentModuleKeys(moduleKey)) {
-      this._sqlRun('UPDATE finance_request_index SET paid_amount=?, remaining_amount=?, status=?, updated_at=? WHERE module_key=? AND request_id=?',
-        [newPaid, remaining, status, now, mk, requestId])
+      const row = this._getFinanceRequestIndexRow(mk, requestId)
+      let extraPayload = row?.extra_payload || null
+      if (extraPayload) {
+        try {
+          const ep = typeof extraPayload === 'string' ? JSON.parse(extraPayload) : extraPayload
+          if (ep && Object.prototype.hasOwnProperty.call(ep, 'submitted_paid_amount')) {
+            ep.submitted_paid_amount = newPaid
+            extraPayload = JSON.stringify(ep)
+          }
+        } catch (_) {}
+      }
+      this._sqlRun(
+        'UPDATE finance_request_index SET paid_amount=?, remaining_amount=?, status=?, extra_payload=?, updated_at=? WHERE module_key=? AND request_id=?',
+        [newPaid, remaining, status, extraPayload, now, mk, requestId],
+      )
     }
     if (this.sqlite && (moduleKey === 'pharmacy_license' || moduleKey === 'pharmacy_licenses')) {
       this._sqlRun('UPDATE pharmacy_licenses SET amount_paid=?, updated_at=? WHERE id=?', [newPaid, now, requestId])
@@ -5441,6 +5527,7 @@ class Database {
     const requestTitle = String(request?.title || '').trim()
     const matched = []
     const seen = new Set()
+    const legacy = []
     const add = (tx) => {
       if (!seen.has(tx.id)) {
         seen.add(tx.id)
@@ -5448,6 +5535,7 @@ class Database {
       }
     }
     for (const tx of rows) {
+      if (this._isRecordCancelled(tx)) continue
       if (transactionType && tx.transaction_type !== transactionType) continue
       const note = String(tx.notes || '').trim()
       const cat = String(tx.category || '').trim()
@@ -5459,15 +5547,13 @@ class Database {
         } else add(tx)
         continue
       }
-      if (transactionType === 'deposit' && moduleKey === 'office_service') {
-        if (customerName && note.includes(customerName)) add(tx)
-        else if (requestTitle && (cat.includes(requestTitle) || requestTitle.includes(cat))) add(tx)
+      const linkedElsewhere = this._parseFinanceLinkFromTreasuryNotes(note)
+      if (linkedElsewhere?.requestId && String(linkedElsewhere.requestId) !== String(requestId)) continue
+      if (transactionType === 'deposit' && !matched.length && customerName.length >= 3 && (note.includes(customerName) || cat.includes(customerName))) {
+        legacy.push(tx)
       }
     }
-    if (transactionType === 'deposit' && !matched.length) {
-      const remaining = rows.filter((tx) => !seen.has(tx.id) && (!transactionType || tx.transaction_type === transactionType))
-      if (remaining.length === 1) add(remaining[0])
-    }
+    if (transactionType === 'deposit' && !matched.length && legacy.length === 1) add(legacy[0])
     return matched
   }
 
@@ -5501,17 +5587,19 @@ class Database {
       params.push(tx.created_by_username)
     }
     sql += ' ORDER BY created_at DESC'
-    const candidates = this._sqlAll(sql, params) || []
+    const candidates = (this._sqlAll(sql, params) || []).filter((pay) => !this._isRecordCancelled(pay))
     if (!candidates.length) return null
-    const customerGuess = this._officeServiceCustomerFromTreasuryNotes(tx.notes)
+    const note = String(tx.notes || '').trim()
     const cat = String(tx.category || '').trim()
+    const customerGuess = this._officeServiceCustomerFromTreasuryNotes(note)
+    const named = []
     for (const pay of candidates) {
       const req = this._getFinanceRequestIndexRow(pay.module_key, pay.request_id)
-      if (!req) continue
-      if (customerGuess && String(req.customer_name || '').trim() === customerGuess) return pay
-      if (cat && String(req.title || '').includes(cat)) return pay
+      const customer = String(req?.customer_name || '').trim()
+      if (customer.length < 3) continue
+      if (note.includes(customer) || cat.includes(customer) || (customerGuess && customer === customerGuess)) named.push(pay)
     }
-    return candidates.length === 1 ? candidates[0] : null
+    return named.length === 1 ? named[0] : null
   }
 
   async _deleteFinancePaymentRow(pay, skipTreasuryIds = [], skipIndexUpdate = false) {
@@ -5592,43 +5680,58 @@ class Database {
   }
 
   _findFinanceExpenseForTreasuryExpense(tx) {
+    const link = this._parseFinanceLinkFromTreasuryNotes(tx.notes)
+    if (!link?.requestId) return null
     const amount = Math.round(parseFloat(tx.amount || 0) * 100) / 100
     const txDate = String(tx.transaction_date || '').slice(0, 10)
     const cat = String(tx.category || '').trim()
-    const params = [amount, txDate]
-    let sql = 'SELECT * FROM finance_expense_transactions WHERE amount = ? AND substr(expense_date,1,10) = ?'
-    if (tx.created_by_username) {
-      sql += ' AND created_by_username = ?'
-      params.push(tx.created_by_username)
-    }
-    sql += ' ORDER BY created_at DESC'
-    const candidates = this._sqlAll(sql, params) || []
+    const note = String(tx.notes || '').trim()
+    const keys = this._financePaymentModuleKeys(link.moduleKey)
+    const placeholders = keys.map(() => '?').join(',')
+    const candidates = (this._sqlAll(
+      `SELECT * FROM finance_expense_transactions
+       WHERE module_key IN (${placeholders}) AND request_id = ? AND amount = ?
+       ORDER BY created_at DESC`,
+      [...keys, link.requestId, amount],
+    ) || []).filter((exp) => !this._isRecordCancelled(exp))
     if (!candidates.length) return null
-    for (const exp of candidates) {
+    const dated = candidates.filter((exp) => String(exp.expense_date || '').slice(0, 10) === txDate)
+    const pool = dated.length ? dated : candidates
+    const itemMatches = pool.filter((exp) => {
       const item = String(exp.expense_item || '').trim()
-      if (item && (cat.includes(item) || item.includes(cat))) return exp
-    }
-    return candidates.length === 1 ? candidates[0] : null
+      return item && (item === cat || note.includes(item))
+    })
+    const chosen = itemMatches.length ? itemMatches : pool
+    return chosen.length === 1 ? chosen[0] : null
   }
 
   _findTreasuryExpenseForFinanceExpense(exp) {
     const amount = Math.round(parseFloat(exp.amount || 0) * 100) / 100
+    const requestId = String(exp.request_id || '').trim()
+    if (!requestId || !(amount > 0)) return null
     const expDate = String(exp.expense_date || '').slice(0, 10)
     const item = String(exp.expense_item || '').trim()
-    const params = [amount, expDate]
-    let sql = "SELECT * FROM treasury_transactions WHERE transaction_type = 'expense' AND amount = ? AND substr(transaction_date,1,10) = ?"
-    if (exp.created_by_username) {
-      sql += ' AND created_by_username = ?'
-      params.push(exp.created_by_username)
-    }
-    sql += ' ORDER BY created_at DESC'
-    const candidates = this._sqlAll(sql, params) || []
+    const rows = this._sqlAll(
+      "SELECT * FROM treasury_transactions WHERE transaction_type = 'expense' AND amount = ? AND notes LIKE ?",
+      [amount, `%${requestId}%`],
+    ) || []
+    const candidates = rows.filter((tx) => {
+      if (this._isRecordCancelled(tx)) return false
+      const note = String(tx.notes || '')
+      if (note.includes('custody_issue|')) return false
+      if (expDate && String(tx.transaction_date || '').slice(0, 10) !== expDate) return false
+      const link = this._parseFinanceLinkFromTreasuryNotes(note)
+      if (link?.requestId && String(link.requestId) !== requestId) return false
+      return note.includes(requestId)
+    })
     if (!candidates.length) return null
-    for (const tx of candidates) {
+    const itemMatches = candidates.filter((tx) => {
       const cat = String(tx.category || '').trim()
-      if (item && (cat.includes(item) || item.includes(cat))) return tx
-    }
-    return candidates.length === 1 ? candidates[0] : null
+      const note = String(tx.notes || '')
+      return item && (item === cat || note.includes(item))
+    })
+    const pool = itemMatches.length ? itemMatches : candidates
+    return pool[0]
   }
 
   async deleteFinanceExpense(expenseId) {
@@ -5670,10 +5773,34 @@ class Database {
     const deposits = this._sqlAll("SELECT * FROM treasury_transactions WHERE transaction_type = 'deposit'") || []
     for (const remTx of deposits) {
       if (skipTxId && String(remTx.id) === String(skipTxId)) continue
+      if (this._isRecordCancelled(remTx) || !(parseFloat(remTx.amount || 0) > 0.001)) continue
       const note = String(remTx.notes || '').trim()
       if (note.includes(linkToken) || note.includes(canonToken) || note.includes(officeToken)) return true
     }
     return false
+  }
+
+  _hasActiveFinancePaymentsForRequest(moduleKey, requestId) {
+    const keys = this._financePaymentModuleKeys(moduleKey)
+    const rid = String(requestId || '').trim()
+    const placeholders = keys.map(() => '?').join(',')
+    const pays = this._sqlAll(
+      `SELECT * FROM finance_payment_transactions WHERE request_id = ? AND module_key IN (${placeholders})`,
+      [rid, ...keys],
+    ) || []
+    return pays.some((pay) => !this._isRecordCancelled(pay) && parseFloat(pay.amount || 0) > 0.001)
+  }
+
+  _financeModuleSyncsFromSourceRecord(moduleKey) {
+    const mk = String(moduleKey || '').trim()
+    const canon = mk === 'pharmacy_license' ? 'pharmacy_licenses' : mk
+  const synced = new Set([
+      'pharmacy_licenses', 'pharmacy_license', 'pharmacy_marketing_sale', 'preliminary_inspection_sale',
+      'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing',
+      'pharmacist_registration', 'engineering_drawing_request', 'facility_search_request',
+      'certificate', 'legal_consultation', 'marketing_order',
+    ])
+    return synced.has(canon) || synced.has(mk)
   }
 
   _resolveFinanceRequestFromTreasuryDeposit(tx, pay = null) {
@@ -5683,23 +5810,307 @@ class Database {
     return { moduleKey: '', requestId: '' }
   }
 
-  async _maybePurgeFinanceRequestAfterTreasuryDeposit() {
-    return
+  async _totalClientMoneyRemainingForIndexRows(rows) {
+    let total = 0
+    for (const r of rows || []) {
+      const mk = r.module_key
+      const rid = String(r.request_id || '').trim()
+      if (!rid) continue
+      const idx = this._getFinanceRequestIndexRow(mk, rid)
+      if (!idx || this._isRecordCancelled(idx)) continue
+      const paid = Math.round(parseFloat(idx.paid_amount || 0) * 100) / 100
+      if (paid <= 0) continue
+      const se = await this._approvedServiceExpensesOnRequestRow(mk, rid)
+      let recSum = 0
+      if (this.sqlite) {
+        const eRow = this._sqlGet(
+          "SELECT IFNULL(SUM(amount),0) AS total FROM finance_expense_transactions WHERE module_key=? AND request_id=? AND (status IS NULL OR status != 'cancelled')",
+          [mk, rid],
+        ) || {}
+        recSum = Math.round(parseFloat(eRow.total || 0) * 100) / 100
+      }
+      const cost = this._financeEffectiveTotalCost(se, recSum)
+      total += Math.max(0, Math.round((paid - cost) * 100) / 100)
+    }
+    return Math.round(total * 100) / 100
   }
 
-  async _cascadeDeleteTreasuryTransaction(tx) {
-    if (!tx || this._isRecordCancelled(tx)) return { success: true }
+  async _purgeFinanceRequestAfterTreasuryFullDelete(moduleKey, requestId) {
+    const mk = String(moduleKey || '').trim()
+    const rid = String(requestId || '').trim()
+    if (!mk || !rid) return
+    const idx = this._getFinanceRequestIndexRow(mk, rid)
+    if (!idx || this._isRecordCancelled(idx)) return
+    await this.deleteFinanceRequest(mk, rid)
+    if (!this._financeModuleSyncsFromSourceRecord(mk)) {
+      const keys = this._financePaymentModuleKeys(mk)
+      const placeholders = keys.map(() => '?').join(',')
+      this._sqlRun(
+        `DELETE FROM finance_request_index WHERE request_id = ? AND module_key IN (${placeholders})`,
+        [rid, ...keys],
+      )
+      this._saveSqlite()
+    }
+  }
+
+  async _maybePurgeFinanceRequestAfterTreasuryDeposit(tx, pay = null) {
+    if (!tx || String(tx.transaction_type || '') !== 'deposit') return
+    const { moduleKey, requestId } = this._resolveFinanceRequestFromTreasuryDeposit(tx, pay)
+    if (!moduleKey || !requestId) return
+    if (this._treasuryDepositStillLinkedToFinanceRequest(moduleKey, requestId, tx.id)) return
+    if (this._hasActiveFinancePaymentsForRequest(moduleKey, requestId)) return
+    const keys = this._financePaymentModuleKeys(moduleKey)
+    const idx = this._getFinanceRequestIndexRow(moduleKey, requestId)
+    if (!idx || this._isRecordCancelled(idx)) return
+    await this.deleteFinanceRequest(moduleKey, requestId)
+    if (!this._financeModuleSyncsFromSourceRecord(moduleKey)) {
+      const placeholders = keys.map(() => '?').join(',')
+      this._sqlRun(
+        `DELETE FROM finance_request_index WHERE request_id = ? AND module_key IN (${placeholders})`,
+        [requestId, ...keys],
+      )
+      this._saveSqlite()
+    }
+  }
+
+  _isCustodyTreasuryTx(tx) {
+    if (!tx) return false
+    const notes = String(tx.notes || '').trim()
+    if (notes.includes('custody_issue|') || notes.includes('custody_return|')) return true
+    const category = String(tx.category || '').trim()
+    if (category.includes('عهدة موظف')) return true
+    const section = String(tx.section || '').trim()
+    if (section === 'قسم العهدة') return true
+    const linked = this._sqlGet(
+      'SELECT id FROM employee_custody_movements WHERE treasury_transaction_id = ? LIMIT 1',
+      [tx.id],
+    )
+    return !!linked
+  }
+
+  _parseCustodyEmployeeFromTreasury(tx) {
+    const notes = String(tx.notes || '').trim()
+    const category = String(tx.category || '').trim()
+    const m = notes.match(/employee:([^|]+)/i)
+    if (m) return String(m[1] || '').trim()
+    if (category.includes('عهدة موظف')) {
+      for (const sep of ['—', '-', '–']) {
+        if (category.includes(sep)) return category.split(sep).slice(1).join(sep).trim()
+      }
+    }
+    return ''
+  }
+
+  _fallbackCustodyMovementsForTreasuryPurge(tx) {
+    const employee = this._parseCustodyEmployeeFromTreasury(tx)
+    const amount = this._roundMoney(parseFloat(tx.amount || 0))
+    const txDate = String(tx.transaction_date || '').slice(0, 10)
+    let sql = `SELECT m.* FROM employee_custody_movements m WHERE m.movement_type = 'issue'`
+    const params = []
+    if (amount > 0) {
+      sql += ' AND m.amount = ?'
+      params.push(amount)
+    }
+    if (txDate) {
+      sql += ' AND m.movement_date = ?'
+      params.push(txDate)
+    }
+    if (employee) {
+      sql += ` AND m.account_id IN (SELECT id FROM employee_custody_accounts WHERE LOWER(TRIM(employee_name)) = LOWER(TRIM(?)))`
+      params.push(employee)
+    }
+    sql += ' ORDER BY m.created_at DESC'
+    const candidates = this._sqlAll(sql, params) || []
+    if (!candidates.length) return []
+    const txId = String(tx.id || '').trim()
+    for (const cand of candidates) {
+      const tid = String(cand.treasury_transaction_id || '').trim()
+      if (txId && tid === txId) return this._custodyCycleMovementsForIssue(cand)
+      if (!tid) return this._custodyCycleMovementsForIssue(cand)
+    }
+    if (candidates.length === 1) return this._custodyCycleMovementsForIssue(candidates[0])
+    return []
+  }
+
+  _custodyCycleMovementsForIssue(issueMov) {
+    const accountId = issueMov.account_id
+    const issueCreated = issueMov.created_at || ''
+    const nextIssue = this._sqlGet(
+      `SELECT * FROM employee_custody_movements WHERE account_id = ? AND movement_type = 'issue' AND created_at > ? ORDER BY created_at ASC LIMIT 1`,
+      [accountId, issueCreated],
+    )
+    let rows =
+      this._sqlAll(
+        `SELECT * FROM employee_custody_movements WHERE account_id = ? AND created_at >= ?${nextIssue ? ' AND created_at < ?' : ''} ORDER BY created_at ASC`,
+        nextIssue ? [accountId, issueCreated, nextIssue.created_at] : [accountId, issueCreated],
+      ) || []
+    if (!rows.some((r) => r.id === issueMov.id)) rows = [issueMov, ...rows]
+    return rows
+  }
+
+  _collectCustodyMovementsForTreasuryPurge(tx) {
+    const txId = String(tx.id)
+    const linked =
+      this._sqlAll('SELECT * FROM employee_custody_movements WHERE treasury_transaction_id = ?', [txId]) || []
+    const toDelete = new Map()
+    for (const mov of linked) {
+      toDelete.set(mov.id, mov)
+      if (String(mov.movement_type || '').trim() === 'issue') {
+        for (const related of this._custodyCycleMovementsForIssue(mov)) {
+          toDelete.set(related.id, related)
+        }
+      }
+    }
+    if (!toDelete.size) {
+      for (const mov of this._fallbackCustodyMovementsForTreasuryPurge(tx)) {
+        toDelete.set(mov.id, mov)
+      }
+    }
+    return [...toDelete.values()]
+  }
+
+  async _recalculateCustodyAccountFromMovements(accountId) {
+    const account = this._sqlGet('SELECT * FROM employee_custody_accounts WHERE id = ?', [accountId])
+    if (!account) return
+    const now = new Date().toISOString()
+    this._sqlRun('DELETE FROM employee_custody_movements WHERE account_id = ? AND COALESCE(amount, 0) <= 0', [accountId])
+    if (this._usePg()) {
+      await this._pgQuery(
+        'DELETE FROM employee_custody_movements WHERE account_id = $1 AND COALESCE(amount, 0) <= 0',
+        [accountId],
+      )
+    }
+    const movements =
+      this._sqlAll(
+        'SELECT * FROM employee_custody_movements WHERE account_id = ? ORDER BY created_at ASC, id ASC',
+        [accountId],
+      ) || []
+    if (!movements.length) {
+      this._sqlRun('DELETE FROM employee_custody_accounts WHERE id = ?', [accountId])
+      if (this._usePg()) await this._pgQuery('DELETE FROM employee_custody_accounts WHERE id = $1', [accountId])
+      this._addToSyncQueue('employee_custody_accounts', 'delete', accountId, { id: accountId })
+      return
+    }
+    const issuesWithAmount = movements.filter(
+      (m) => String(m.movement_type || '').trim() === 'issue' && parseFloat(m.amount || 0) > 0,
+    )
+    if (!issuesWithAmount.length) {
+      this._sqlRun('DELETE FROM employee_custody_movements WHERE account_id = ?', [accountId])
+      if (this._usePg()) await this._pgQuery('DELETE FROM employee_custody_movements WHERE account_id = $1', [accountId])
+      this._sqlRun('DELETE FROM employee_custody_accounts WHERE id = ?', [accountId])
+      if (this._usePg()) await this._pgQuery('DELETE FROM employee_custody_accounts WHERE id = $1', [accountId])
+      this._addToSyncQueue('employee_custody_accounts', 'delete', accountId, { id: accountId })
+      return
+    }
+    let balance = 0
+    let totalIssued = 0
+    let totalSettled = 0
+    for (const mov of movements) {
+      const amt = this._roundMoney(parseFloat(mov.amount || 0))
+      const mtype = String(mov.movement_type || '').trim()
+      if (mtype === 'issue') {
+        balance = this._roundMoney(balance + amt)
+        totalIssued = this._roundMoney(totalIssued + amt)
+      } else if (mtype === 'return' || mtype === 'settlement') {
+        balance = this._roundMoney(balance - amt)
+        totalSettled = this._roundMoney(totalSettled + amt)
+      }
+    }
+    balance = this._roundMoney(Math.max(0, balance))
+    let status = account.status || 'open'
+    let closedAt = account.closed_at || ''
+    if (balance <= 0) {
+      balance = 0
+      status = 'closed'
+      if (!closedAt) closedAt = now.slice(0, 10)
+    } else {
+      status = 'open'
+      closedAt = ''
+    }
+    this._sqlRun(
+      'UPDATE employee_custody_accounts SET balance=?, total_issued=?, total_settled=?, status=?, closed_at=?, updated_at=? WHERE id=?',
+      [balance, totalIssued, totalSettled, status, closedAt, now, accountId],
+    )
+    if (this._usePg()) {
+      await this._pgQuery(
+        'UPDATE employee_custody_accounts SET balance=$1, total_issued=$2, total_settled=$3, status=$4, closed_at=$5, updated_at=$6 WHERE id=$7',
+        [balance, totalIssued, totalSettled, status, closedAt, now, accountId],
+      )
+    }
+    this._addToSyncQueue('employee_custody_accounts', 'update', accountId, {
+      id: accountId,
+      balance,
+      total_issued: totalIssued,
+      total_settled: totalSettled,
+      status,
+      closed_at: closedAt,
+      updated_at: now,
+    })
+  }
+
+  async _purgeCustodyForTreasuryTransaction(tx) {
+    if (!tx?.id) return false
+    if (!this._isCustodyTreasuryTx(tx)) return false
+    const txId = String(tx.id)
+    const movements = this._collectCustodyMovementsForTreasuryPurge(tx)
+    const accountIds = new Set(movements.map((m) => m.account_id).filter(Boolean))
+    for (const mov of movements) {
+      this._sqlRun('DELETE FROM employee_custody_movements WHERE id = ?', [mov.id])
+      if (this._usePg()) {
+        await this._pgQuery('DELETE FROM employee_custody_movements WHERE id = $1', [mov.id])
+      }
+      this._addToSyncQueue('employee_custody_movements', 'delete', mov.id, { id: mov.id })
+    }
+    for (const accountId of accountIds) {
+      await this._recalculateCustodyAccountFromMovements(accountId)
+    }
+    this._cleanupOrphanCustodyAccounts()
+
+    this._sqlRun('DELETE FROM treasury_transactions WHERE id = ?', [txId])
+    if (this._usePg()) {
+      await this._pgQuery('DELETE FROM treasury_transactions WHERE id = $1', [txId])
+    }
+    this._addToSyncQueue('treasury_transactions', 'delete', txId, { id: txId })
+    this._saveSqlite()
+    return true
+  }
+
+  async _cascadeDeleteTreasuryTransaction(tx, purgeScope = 'auto') {
+    if (!tx) return { success: true }
+    if (await this._purgeCustodyForTreasuryTransaction(tx)) {
+      return { success: true }
+    }
+    if (this._isRecordCancelled(tx)) return { success: true }
+    const scope = String(purgeScope || 'auto').trim().toLowerCase()
     if (tx.transaction_type === 'deposit') {
       const pay = this._findFinancePaymentForTreasuryDeposit(tx)
+      const { moduleKey, requestId } = this._resolveFinanceRequestFromTreasuryDeposit(tx, pay)
+      if (scope === 'full' && moduleKey && requestId) {
+        if (pay && !this._isRecordCancelled(pay)) {
+          const res = await this._deleteFinancePaymentRow(pay, [tx.id])
+          if (!res?.success) return res
+        }
+        if (this._sqlGet('SELECT id FROM treasury_transactions WHERE id = ?', [tx.id])) {
+          this._cancelTreasuryRow(tx)
+        }
+        await this._purgeFinanceRequestAfterTreasuryFullDelete(moduleKey, requestId)
+        return { success: true }
+      }
       if (pay && !this._isRecordCancelled(pay)) {
         const res = await this._deleteFinancePaymentRow(pay, [tx.id])
         if (!res?.success) return res
         if (this._sqlGet('SELECT id FROM treasury_transactions WHERE id = ?', [tx.id])) {
           this._cancelTreasuryRow(tx)
         }
+        if (scope !== 'partial') {
+          await this._maybePurgeFinanceRequestAfterTreasuryDeposit(tx, pay)
+        }
         return { success: true }
       }
       this._cancelTreasuryRow(tx)
+      if (scope !== 'partial') {
+        await this._maybePurgeFinanceRequestAfterTreasuryDeposit(tx, null)
+      }
       return { success: true }
     }
     const link = this._parseFinanceLinkFromTreasuryNotes(tx.notes)
@@ -5733,11 +6144,22 @@ class Database {
     return { success: true }
   }
 
-  async deleteTreasuryTransaction(txId) {
+  async deleteTreasuryTransaction(txId, purgeScope = 'auto') {
     if (!this.sqlite) return { success: false, error: 'غير متاح' }
     const tx = this._sqlGet('SELECT * FROM treasury_transactions WHERE id = ?', [txId])
-    if (!tx) return { success: false, error: 'الحركة غير موجودة' }
-    return this._cascadeDeleteTreasuryTransaction(tx)
+    if (tx) return this._cascadeDeleteTreasuryTransaction(tx, purgeScope)
+    const linked = this._sqlGet(
+      'SELECT id FROM employee_custody_movements WHERE treasury_transaction_id = ? LIMIT 1',
+      [txId],
+    )
+    if (linked) {
+      await this._purgeCustodyForTreasuryTransaction({
+        id: txId,
+        notes: 'custody_issue|',
+        category: 'عهدة موظف',
+      })
+    }
+    return { success: true }
   }
 
   async clearTreasuryTransactions() {

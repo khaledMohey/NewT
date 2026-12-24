@@ -5,6 +5,8 @@ import LogoImg from '../components/LogoImg'
 import BranchFilter from '../components/BranchFilter'
 import { triggerPrint } from '../utils/print'
 import { getRecordOrderClass, ORDER_CLASS_FILTER_OPTIONS } from '../utils/orderClass'
+import { formatMoneyDisplay } from '../utils/numberFormat'
+import WhatsAppSendButton from '../components/WhatsAppSendButton'
 
 const OFFER_TYPES = [
   { key: '', label: 'كل الأنواع' },
@@ -62,7 +64,7 @@ function getRequestedAmountNumber(typeKey, raw) {
 
 function formatOfferAmount(n) {
   if (n == null || !Number.isFinite(n)) return '—'
-  return n.toLocaleString('en-US', { minimumFractionDigits: 0, maximumFractionDigits: 2 })
+  return formatMoneyDisplay(n)
 }
 
 const OFFER_CATEGORIES = ORDER_CLASS_FILTER_OPTIONS
@@ -435,6 +437,13 @@ export default function MarketingOffersFollowUp() {
                       >
                         {markingId === item.id ? '...' : 'تم'}
                       </button>
+                      <WhatsAppSendButton
+                        phone={item.client_phone}
+                        filename="customer-request.pdf"
+                        label="واتساب"
+                        className="px-3 py-1.5 rounded-xl bg-green-600 hover:bg-green-500 text-white text-sm disabled:opacity-50"
+                        getHtml={() => `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>طلب عميل</title></head><body style="font-family:Tahoma;padding:16px"><h1>طلب عميل</h1><p>العميل: ${item.client_name || ''}</p><p>التليفون: ${item.client_phone || ''}</p><p>النوع: ${item.typeDisplay || ''}</p><p>التاريخ: ${item.registration_date || ''}</p></body></html>`}
+                      />
                     </div>
                   </li>
                 ))}
@@ -490,6 +499,13 @@ export default function MarketingOffersFollowUp() {
                         >
                           {markingId === item.id ? '...' : 'تم'}
                         </button>
+                        <WhatsAppSendButton
+                          phone={item.client_phone}
+                          filename="customer-request.pdf"
+                          label="واتساب"
+                          className="mr-2 px-3 py-1.5 rounded-xl bg-green-600 hover:bg-green-500 text-white text-sm disabled:opacity-50"
+                          getHtml={() => `<!DOCTYPE html><html dir="rtl" lang="ar"><head><meta charset="utf-8"><title>طلب عميل</title></head><body style="font-family:Tahoma;padding:16px"><h1>طلب عميل</h1><p>العميل: ${item.client_name || ''}</p><p>التليفون: ${item.client_phone || ''}</p><p>النوع: ${item.typeDisplay || ''}</p><p>التاريخ: ${item.registration_date || ''}</p></body></html>`}
+                        />
                       </td>
                     </tr>
                   ))}

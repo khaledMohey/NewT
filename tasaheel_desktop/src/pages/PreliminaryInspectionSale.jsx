@@ -5,9 +5,11 @@ import { ensureCustomerExists, ensureEstablishmentExists } from '../utils/ensure
 import AutoCompleteInput from '../components/AutoCompleteInput'
 import LogoImg from '../components/LogoImg'
 import BranchFilter from '../components/BranchFilter'
+import { useFlashSuccess } from '../contexts/ToastContext'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
 import ReceiptNumberField from '../components/ReceiptNumberField'
 import { validateReceiptNumber } from '../utils/receiptNumber'
+import WhatsAppSendButton from '../components/WhatsAppSendButton'
 import {
   migrateLegacyNotes,
   mergeDraftIntoStoredNotes,
@@ -111,6 +113,7 @@ const PreliminaryInspectionSale = () => {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
+  useFlashSuccess(success)
   const messageRef = useRef(null)
   const [sortOrder, setSortOrder] = useState('newest_first')
   const [clientNotesDraft, setClientNotesDraft] = useState('')
@@ -454,7 +457,7 @@ const PreliminaryInspectionSale = () => {
             <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-6">
               <div ref={messageRef} className="min-h-0" />
               {error && <div className="mb-4 p-4 rounded-xl bg-red-500/30 border-2 border-red-500/50 text-red-100 font-medium">{error}</div>}
-              {success && <div className="mb-4 p-4 rounded-xl bg-green-500/30 border-2 border-green-500/50 text-green-100 font-medium text-base">{success}</div>}
+              {null}
 
               <form onSubmit={handleSave} className="space-y-8">
                 {/* ١ بيانات العميل */}
@@ -617,6 +620,14 @@ const PreliminaryInspectionSale = () => {
                   >
                     {loading ? 'جاري الحفظ...' : selectedRecord?.id ? 'تحديث' : 'حفظ'}
                   </button>
+                  {selectedRecord?.id ? (
+                    <WhatsAppSendButton
+                      phone={clientData.client_phone}
+                      filename="customer-request.pdf"
+                      label="واتساب ملف الطلب"
+                      className="mt-2 w-full py-3 rounded-xl bg-green-600 hover:bg-green-500 text-white font-bold disabled:opacity-50"
+                    />
+                  ) : null}
                 </div>
               </form>
             </div>

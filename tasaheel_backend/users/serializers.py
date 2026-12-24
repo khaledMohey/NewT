@@ -3,6 +3,47 @@ from django.contrib.auth.password_validation import validate_password
 from .models import User
 from permissions.models import Permission, UserPermission
 
+PERMISSION_NAMES = {
+    'employees': 'تسجيل الموظفين',
+    'customers': 'قوائم العملاء',
+    'establishments': 'قوائم المنشآت',
+    'pharmacy-licenses': 'تراخيص و استشارات قانونيه',
+    'pharmacy-licenses.licenses': 'التراخيص',
+    'pharmacy-licenses.client-accounts': 'حسابات عملاء التراخيص',
+    'pharmacy-licenses.ownership-transfer': 'نقل الملكية',
+    'pharmacy-licenses.engineering-drawing': 'تعديل رسم هندسي',
+    'pharmacy-licenses.warehouse-renewal': 'تجديد مدة سريان مخزن',
+    'pharmacy-licenses.legal': 'استشارات قانونية داخل التراخيص',
+    'pharmacy-licenses.legal.minutes-violations': 'نموذج محاضر و مخالفات',
+    'pharmacy-licenses.legal.consultations-form': 'نموذج استشارات قانونية',
+    'pharmacy-licenses.legal.syndicate-problems': 'نموذج مشاكل النقابة',
+    'pharmacy-licenses.legal.company-formation': 'تأسيس شركات',
+    'marketing-orders': 'طلبات',
+    'efficiency-improvement': 'رفع كفاءة',
+    'office-services': 'خدمات مكتبية',
+    'manager-registration': 'تسجيل مدير',
+    'marketing-offers': 'عروض',
+    'tashteebat': 'تشطيبات',
+    'alerts': 'التنبيهات',
+    'reports': 'تقارير',
+    'finances': 'الماليات',
+    'product-management': 'إدارة المنتجات',
+    'employee-accounts': 'حسابات الموظفين',
+    'activity-data': 'بيانات النشاط',
+}
+
+
+def _assign_permissions(user, permissions):
+    for code in permissions or []:
+        code = str(code or '').strip()
+        if not code:
+            continue
+        perm, _created = Permission.objects.get_or_create(
+            code=code,
+            defaults={'name': PERMISSION_NAMES.get(code, code)},
+        )
+        UserPermission.objects.get_or_create(user=user, permission=perm)
+
 
 class UserSerializer(serializers.ModelSerializer):
     permissions = serializers.SerializerMethodField()
@@ -82,13 +123,7 @@ class UserCreateSerializer(serializers.ModelSerializer):
         validated_data['role'] = 'Employee'
         validated_data['sync_status'] = 'synced'
         user = User.objects.create_user(password=password, **validated_data)
-        # Assign permissions
-        for code in permissions:
-            try:
-                perm = Permission.objects.get(code=code)
-                UserPermission.objects.get_or_create(user=user, permission=perm)
-            except Permission.DoesNotExist:
-                pass
+        _assign_permissions(user, permissions)
         return user
 
 
@@ -103,7 +138,10 @@ class UserListSerializer(serializers.ModelSerializer):
         read_only_fields = ('id', 'created_at', 'updated_at')
 
     def get_permissions(self, obj):
-        user_permissions = UserPermission.objects.filter(user=obj)
+        prefetched = getattr(obj, '_prefetched_objects_cache', {})
+        if 'user_permissions' in prefetched:
+            return [up.permission.code for up in obj.user_permissions.all() if getattr(up, 'permission', None)]
+        user_permissions = UserPermission.objects.filter(user=obj).select_related('permission')
         return [up.permission.code for up in user_permissions]
 
     def get_profile_photo_url(self, obj):
@@ -146,10 +184,5 @@ class UserUpdateSerializer(serializers.ModelSerializer):
         instance.save()
         if permissions is not None:
             UserPermission.objects.filter(user=instance).delete()
-            for code in permissions:
-                try:
-                    perm = Permission.objects.get(code=code)
-                    UserPermission.objects.get_or_create(user=instance, permission=perm)
-                except Permission.DoesNotExist:
-                    pass
+            _assign_permissions(instance, permissions)
         return instance

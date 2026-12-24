@@ -15,6 +15,8 @@ import {
   updateEmployeeHoliday,
 } from '../../api/dataApi'
 import BranchFilter from '../../components/BranchFilter'
+import { formatMoneyDisplay } from '../../utils/numberFormat'
+import { useFlashSuccess } from '../../contexts/ToastContext'
 
 const EmployeeLedger = () => {
   const navigate = useNavigate()
@@ -23,6 +25,7 @@ const EmployeeLedger = () => {
   const [search, setSearch] = useState('')
   const [sortOrder, setSortOrder] = useState('newest_first') // newest_first | oldest_first
   const [status, setStatus] = useState('')
+  useFlashSuccess(String(status).trim().startsWith('تم') ? status : '')
   const [profiles, setProfiles] = useState([])
   const [compensations, setCompensations] = useState([])
   const [holidays, setHolidays] = useState([])
@@ -238,7 +241,7 @@ const EmployeeLedger = () => {
               {compensationRecords.map((r) => (
                 <button key={r.id} onClick={() => { setSelectedCompId(r.id); setCompForm({ employee_profile_id: r.employee_profile_id || '', employee_id: r.employee_id || '', employee_name: r.employee_name || '', comp_date: r.comp_date || '', comp_type: r.comp_type || 'bonus', amount: String(r.amount || 0), notes: r.notes || '' }) }} className={`w-full text-right p-3 rounded-lg border ${selectedCompId === r.id ? 'border-cyan-400 bg-cyan-500/10' : 'border-slate-700 bg-slate-700/20 hover:bg-slate-700/40'}`}>
                   <div className="text-white font-semibold">{r.employee_name || 'بدون اسم'} - {r.comp_type}</div>
-                  <div className="text-slate-400 text-sm">{r.comp_date || '-'} | {r.amount || 0}</div>
+                  <div className="text-slate-400 text-sm">{r.comp_date || '-'} | {formatMoneyDisplay(r.amount || 0)}</div>
                 </button>
               ))}
             </div>
@@ -303,7 +306,7 @@ const EmployeeLedger = () => {
             </div>
           </div>
         )}
-        {status && <div className="mt-4 text-sm text-cyan-300">{status}</div>}
+        {status && !String(status).trim().startsWith('تم') && <div className="mt-4 text-sm text-cyan-300">{status}</div>}
       </div>
     </div>
   )

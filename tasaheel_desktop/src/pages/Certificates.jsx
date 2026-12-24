@@ -6,6 +6,8 @@ import BranchFilter from '../components/BranchFilter'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
 import ReceiptNumberField from '../components/ReceiptNumberField'
 import { validateReceiptNumber } from '../utils/receiptNumber'
+import { useFlashSuccess } from '../contexts/ToastContext'
+import WhatsAppSendButton from '../components/WhatsAppSendButton'
 
 const OPTIONS = [
   { id: 'invoice-compliance', name: 'نموذج فواتير توافق اوضاع' },
@@ -60,6 +62,7 @@ const Certificates = () => {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
+  useFlashSuccess(success)
 
   const [savedRecords, setSavedRecords] = useState([])
   const [sortOrder, setSortOrder] = useState('newest_first') // newest_first | oldest_first
@@ -291,11 +294,7 @@ const Certificates = () => {
                     {error}
                   </div>
                 )}
-                {success && (
-                  <div className="mb-4 p-3 rounded-xl bg-green-500/20 border border-green-500/30 text-green-200 text-sm">
-                    {success}
-                  </div>
-                )}
+                {null}
 
                 <form onSubmit={handleRegister} className="space-y-8">
                   {/* بيانات العميل */}
@@ -424,6 +423,14 @@ const Certificates = () => {
                     <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
                       {loading ? 'جاري الحفظ...' : 'التسجيل'}
                     </button>
+                    {selectedRecord?.id ? (
+                      <WhatsAppSendButton
+                        phone={clientData.client_phone}
+                        filename="customer-request.pdf"
+                        label="واتساب ملف الطلب"
+                        className="mt-2 w-full py-3 rounded-xl bg-green-600 hover:bg-green-500 text-white font-bold disabled:opacity-50"
+                      />
+                    ) : null}
                   </div>
                 </form>
               </div>
@@ -437,7 +444,7 @@ const Certificates = () => {
             <div className="lg:col-span-3">
               <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-6">
                 {error && <div className="mb-4 p-3 rounded-xl bg-red-500/20 border border-red-500/30 text-red-200 text-sm">{error}</div>}
-                {success && <div className="mb-4 p-3 rounded-xl bg-green-500/20 border border-green-500/30 text-green-200 text-sm">{success}</div>}
+                {null}
                 <form onSubmit={handleRegister} className="space-y-8">
                   <div className="space-y-4">
                     <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">بيانات العميل</h3>
@@ -486,6 +493,14 @@ const Certificates = () => {
                     <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
                       {loading ? 'جاري الحفظ...' : 'التسجيل'}
                     </button>
+                    {selectedRecord?.id ? (
+                      <WhatsAppSendButton
+                        phone={clientData.client_phone}
+                        filename="customer-request.pdf"
+                        label="واتساب ملف الطلب"
+                        className="mt-2 w-full py-3 rounded-xl bg-green-600 hover:bg-green-500 text-white font-bold disabled:opacity-50"
+                      />
+                    ) : null}
                   </div>
                 </form>
               </div>

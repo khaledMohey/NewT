@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useAuth } from '../contexts/AuthContext'
 import { deleteMyProfileFile, getMyProfile, updateMyProfile } from '../api/dataApi'
+import { useFlashSuccess } from '../contexts/ToastContext'
 
 const DOCUMENT_FIELDS = [
   { key: 'id_card_image', label: 'صورة البطاقة الشخصية', accept: 'image/*,.pdf' },
@@ -22,6 +23,7 @@ export default function EmployeeProfile() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState('')
+  useFlashSuccess(message)
   const [error, setError] = useState('')
   const [passwordForm, setPasswordForm] = useState({ old_password: '', new_password: '', password_confirm: '' })
   const [profilePhoto, setProfilePhoto] = useState(null)
@@ -138,7 +140,7 @@ export default function EmployeeProfile() {
         </div>
 
         {error && <div className="mb-4 rounded-xl border border-red-500/30 bg-red-500/20 p-4 text-red-200">{error}</div>}
-        {message && <div className="mb-4 rounded-xl border border-emerald-500/30 bg-emerald-500/20 p-4 text-emerald-200">{message}</div>}
+        {null}
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           <div className="rounded-2xl border border-white/10 bg-slate-900/70 p-6">

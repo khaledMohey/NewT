@@ -1,6 +1,7 @@
 import json
 import os
 from datetime import datetime
+from django.db.models import Prefetch
 from rest_framework import status, generics
 from rest_framework.decorators import api_view, permission_classes, parser_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -8,6 +9,7 @@ from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
 from rest_framework.response import Response
 from rest_framework_simplejwt.views import TokenObtainPairView
 from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.settings import api_settings as jwt_settings
 from django.contrib.auth import authenticate
 from .models import User, SystemSetting, ActiveSession, SystemSetting, ActiveSession
 from .serializers import UserSerializer, UserCreateSerializer, UserListSerializer, UserUpdateSerializer
@@ -185,10 +187,18 @@ def refresh_token_view(request):
     
     try:
         refresh = RefreshToken(refresh_token)
-        access_token = refresh.access_token
-        return Response({
-            'access': str(access_token),
-        }, status=status.HTTP_200_OK)
+        data = {'access': str(refresh.access_token)}
+        if jwt_settings.ROTATE_REFRESH_TOKENS:
+            if jwt_settings.BLACKLIST_AFTER_ROTATION:
+                try:
+                    refresh.blacklist()
+                except AttributeError:
+                    pass
+            refresh.set_jti()
+            refresh.set_exp()
+            refresh.set_iat()
+            data['refresh'] = str(refresh)
+        return Response(data, status=status.HTTP_200_OK)
     except Exception as e:
         return Response(
             {'error': 'رمز التحديث غير صالح'},
@@ -236,12 +246,15 @@ class EmployeeCreateView(generics.CreateAPIView):
 class EmployeeListView(generics.ListAPIView):
     serializer_class = UserListSerializer
     permission_classes = [IsAuthenticated]
+    pagination_class = None
 
     def get_queryset(self):
         if not self.request.user.is_admin:
             return User.objects.none()
-        
-        return User.objects.filter(role='Employee').order_by('-created_at')
+
+        return User.objects.filter(role='Employee').prefetch_related(
+            Prefetch('user_permissions', queryset=UserPermission.objects.select_related('permission'))
+        ).order_by('-created_at')
 
 
 class EmployeeUpdateView(generics.UpdateAPIView):

@@ -1,0 +1,45 @@
+{
+  "manifest_version": 3,
+  "name": "تساهيل واتساب",
+  "version": "1.0.33",
+  "description": "تجهيز فاتورة أو كشف حساب PDF داخل شات واتساب ويب. الإرسال يدوي.",
+  "minimum_chrome_version": "109",
+  "permissions": ["tabs", "scripting", "downloads", "debugger", "offscreen"],
+  "host_permissions": [
+    "https://web.whatsapp.com/*",
+    "http://128.140.127.179/*",
+    "https://128.140.127.179/*",
+    "http://localhost/*",
+    "https://localhost/*",
+    "http://127.0.0.1/*",
+    "https://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://128.140.127.179/*",
+        "https://128.140.127.179/*",
+        "http://localhost/*",
+        "https://localhost/*",
+        "http://127.0.0.1/*",
+        "https://127.0.0.1/*"
+      ],
+      "js": ["bridge.js"],
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://web.whatsapp.com/*"],
+      "js": ["whatsapp.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["page.js"],
+      "matches": ["https://web.whatsapp.com/*"]
+    }
+  ]
+}

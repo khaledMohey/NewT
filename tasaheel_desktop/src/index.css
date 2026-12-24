@@ -28,10 +28,27 @@ input[type='number'] {
   appearance: textfield;
 }
 
+html,
+body,
+#root {
+  min-height: 100%;
+  background-color: #020617;
+}
+
 body {
   font-family: 'Alexandria', 'Cairo', 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
-  background-color: #F8FAFC;
+  background-color: #020617;
   direction: rtl;
+}
+
+html.light-mode,
+html.light-mode body,
+html.light-mode #root {
+  background-color: #F8FAFC;
+}
+
+html.light-mode .bg-slate-950 {
+  background-color: #e8eef8 !important;
 }
 
 @media print {

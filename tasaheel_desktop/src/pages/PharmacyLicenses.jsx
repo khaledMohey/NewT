@@ -1,16 +1,20 @@
-import { useState, useEffect, useMemo } from 'react'
-import { useLocation } from 'react-router-dom'
+import { Fragment, useState, useEffect, useMemo, useRef } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 import * as dataApi from '../api/dataApi'
 import AutoCompleteInput from '../components/AutoCompleteInput'
 import LogoImg from '../components/LogoImg'
 import ConfirmDialog from '../components/ConfirmDialog'
 import { useToast } from '../contexts/ToastContext'
 import { useAuth } from '../contexts/AuthContext'
+import { canSeePharmacyLicenseTab } from '../config/dashboardPermissions'
 import CollapsibleSection from '../components/CollapsibleSection'
 import BranchFilter from '../components/BranchFilter'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
 import LegalConsultations from './LegalConsultations'
 import { triggerPrint } from '../utils/print'
+import { printHtmlDocument } from '../utils/openHtmlDocument'
+import { buildLicenseRequestStatementHtml } from '../utils/licenseRequestStatement'
+import WhatsAppSendButton from '../components/WhatsAppSendButton'
 import {
   migrateLegacyNotes,
   mergeDraftIntoStoredNotes,
@@ -23,6 +27,8 @@ import ReceiptNumberField from '../components/ReceiptNumberField'
 import FulfillmentFilesField from '../components/FulfillmentFilesField'
 import { getFulfillmentFiles, hasFulfillmentFiles } from '../utils/fulfillmentFiles'
 import { validateReceiptNumber, parseReceiptFromLocationData, normalizeReceiptNumber } from '../utils/receiptNumber'
+import { formatMoneyDisplay } from '../utils/numberFormat'
+import { isLicenseCancelled, isLicenseOperationsLocked, recordHasLicenseAlerts, tabForLicenseRecord } from '../utils/licenseAlerts'
 
 const DEFAULT_LICENSE_TYPES = ['صيدلية عامة', 'محل خزن تابع صيدلية', 'صيدلية خاصة بمستشفى', 'مخازن', 'ملحق تابع مخزن ادوية', 'عيادة خاصة', 'عيادة تخصصية', 'مركز طبي متخصص', 'مستشفى']
 
@@ -653,10 +659,18 @@ const PharmacyLicenses = () => {
   const PAGE_SIZE = 40
   const [recordsPage, setRecordsPage] = useState(1)
   const [followUpPage, setFollowUpPage] = useState(1)
+  const [followUpSearch, setFollowUpSearch] = useState('')
   const { showToast } = useToast()
-  const { user } = useAuth()
+  const { user, permissions } = useAuth()
   const location = useLocation()
+  const navigate = useNavigate()
+  const allowedTabs = ['التراخيص', 'حسابات عملاء التراخيص', 'نقل الملكية', 'تعديل رسم هندسي', 'تجديد مدة سريان مخزن', 'استشارات قانونية']
+    .filter((tab) => canSeePharmacyLicenseTab(permissions, user?.role, tab))
   const [activeTab, setActiveTab] = useState('التراخيص')
+  const [licenseAlertsCount, setLicenseAlertsCount] = useState(0)
+  const pendingOpenRecordRef = useRef(null)
+  const canSeeLicenseAlerts = canSeePharmacyLicenseTab(permissions, user?.role, 'حسابات عملاء التراخيص')
+  const canSeeLicenseDashboard = canSeePharmacyLicenseTab(permissions, user?.role, 'التراخيص')
   const [fulfillmentOrderMap, setFulfillmentOrderMap] = useState(() => {
     try {
       const raw = localStorage.getItem(FULFILLMENT_ORDER_STORAGE_KEY)
@@ -668,10 +682,16 @@ const PharmacyLicenses = () => {
 
   useEffect(() => {
     const tab = location.state?.openTab
-    if (tab && ['التراخيص', 'حسابات عملاء التراخيص', 'نقل الملكية', 'تعديل رسم هندسي', 'تجديد مدة سريان مخزن', 'استشارات قانونية'].includes(tab)) {
+    if (tab && allowedTabs.includes(tab)) {
       setActiveTab(tab)
     }
-  }, [location.state?.openTab])
+  }, [location.state?.openTab, allowedTabs.join('|')])
+
+  useEffect(() => {
+    if (allowedTabs.length && !allowedTabs.includes(activeTab)) {
+      setActiveTab(allowedTabs[0])
+    }
+  }, [activeTab, allowedTabs.join('|')])
 
   useEffect(() => {
     try {
@@ -719,6 +739,8 @@ const PharmacyLicenses = () => {
   const [financePaymentForm, setFinancePaymentForm] = useState({ amount: '', payment_date: new Date().toISOString().slice(0, 10), payment_method: 'cash', notes: '' })
   const [financeExpenseForm, setFinanceExpenseForm] = useState({ amount: '', expense_item: '', expense_date: new Date().toISOString().slice(0, 10), payment_method: 'cash', notes: '' })
   const [generalWithdrawForm, setGeneralWithdrawForm] = useState({ amount: '', category: '', payment_method: 'cash', notes: '' })
+  const selectedLicenseLocked = isLicenseOperationsLocked(selectedLicense)
+  const selectedFinanceLocked = isLicenseOperationsLocked(selectedFinanceRequest?._sourceRecord)
 
   const showConfirm = (message, action) => {
     setConfirmMessage(message)
@@ -990,7 +1012,7 @@ const PharmacyLicenses = () => {
       setFetching(true)
       setHasSearched(true)
       const result = await dataApi.getPharmacyLicenses(q, branchFilter, tabFilterPrefix || licensesOnly ? null : (typeFilter || null))
-      let list = result || []
+      let list = (Array.isArray(result) ? result : []).filter((r) => !isLicenseCancelled(r))
       if (tabFilterPrefix && typeof tabFilterPrefix === 'string') {
         list = list.filter((r) => (r.license_type || '').startsWith(tabFilterPrefix))
       }
@@ -1160,20 +1182,62 @@ const PharmacyLicenses = () => {
     setSavedRecords([])
     setHasSearched(false)
     setRecordsSearch('')
-    const openingFromFollowUp = activeTab === 'التراخيص' && selectedRecord
-    if (!openingFromFollowUp) setSelectedRecord(null)
-    if (!openingFromFollowUp) clearForm()
-    setTransferData(initialTransferData)
-    setAreasData(initialAreasData)
-    setAreasMode(null)
-    setTransferKind(null)
-    setTransferWarehouseData(initialTransferWarehouseData)
-    setRenewalWarehouseData(initialRenewalWarehouseData)
-    setExtractReplaceData(initialExtractReplaceData)
-    setEngineeringData(initialEngineeringData)
-    setCancelLicenseData(initialCancelLicenseData)
+    const pending = pendingOpenRecordRef.current
+    const recordToOpen = pending?.tab === activeTab ? pending.record : selectedRecord
+    const openingRecord = !!recordToOpen && tabForLicenseRecord(recordToOpen) === activeTab
+    if (openingRecord) {
+      pendingOpenRecordRef.current = null
+      setSelectedRecord(recordToOpen)
+      loadRecordIntoForm(recordToOpen)
+    } else {
+      setSelectedRecord(null)
+      clearForm()
+      setTransferData(initialTransferData)
+      setAreasData(initialAreasData)
+      setAreasMode(null)
+      setTransferKind(null)
+      setTransferWarehouseData(initialTransferWarehouseData)
+      setRenewalWarehouseData(initialRenewalWarehouseData)
+      setExtractReplaceData(initialExtractReplaceData)
+      setEngineeringData(initialEngineeringData)
+      setCancelLicenseData(initialCancelLicenseData)
+    }
     if (activeTab !== 'استشارات قانونية') setFollowUpLegalRecord(null)
   }, [activeTab])
+
+  useEffect(() => {
+    const record = location.state?.openRecord
+    if (!record?.id) return
+    const nextTab = location.state?.openTab || tabForLicenseRecord(record)
+    if (!allowedTabs.includes(nextTab)) return
+    if (nextTab === activeTab) {
+      pendingOpenRecordRef.current = null
+      setSelectedRecord(record)
+      loadRecordIntoForm(record)
+    } else {
+      pendingOpenRecordRef.current = { record, tab: nextTab }
+      setActiveTab(nextTab)
+      setSelectedRecord(record)
+    }
+    navigate('/pharmacy-licenses', { replace: true, state: { openTab: nextTab } })
+  }, [location.state?.openRecord?.id])
+
+  useEffect(() => {
+    const licenseId = location.state?.openLicenseId
+    if (!licenseId || !allowedTabs.includes('التراخيص')) return
+    let cancelled = false
+    dataApi.getPharmacyLicense(licenseId).then((record) => {
+      if (cancelled || !record?.id) return
+      pendingOpenRecordRef.current = { record, tab: 'التراخيص' }
+      setActiveTab('التراخيص')
+      setSelectedRecord(record)
+      loadRecordIntoForm(record)
+      navigate('/pharmacy-licenses', { replace: true, state: { openTab: 'التراخيص' } })
+    }).catch(() => {
+      if (!cancelled) showToast('تعذر فتح الترخيص', 'error')
+    })
+    return () => { cancelled = true }
+  }, [location.state?.openLicenseId])
 
   useEffect(() => {
     if (selectedRecord) {
@@ -1411,6 +1475,14 @@ const PharmacyLicenses = () => {
   const handleAddFinancePayment = async (e) => {
     e.preventDefault()
     if (!selectedFinanceRequest) return
+    if (isLicenseCancelled(selectedFinanceRequest._sourceRecord)) {
+      showToast('هذا الترخيص ملغي، ولا يمكن إضافة سداد', 'error')
+      return
+    }
+    if (isLicenseOperationsLocked(selectedFinanceRequest._sourceRecord)) {
+      showToast('هذا الترخيص مقفول، ولا يمكن إضافة سداد', 'error')
+      return
+    }
     const amount = Number(financePaymentForm.amount || 0)
     if (!(amount > 0)) {
       showToast('أدخل مبلغاً صحيحاً', 'error')
@@ -1450,27 +1522,37 @@ const PharmacyLicenses = () => {
       showToast('أدخل البند', 'error')
       return
     }
+    if (isLicenseCancelled(selectedFinanceRequest?._sourceRecord)) {
+      showToast('هذا الترخيص ملغي، ولا يمكن إضافة مصروف', 'error')
+      return
+    }
+    if (isLicenseOperationsLocked(selectedFinanceRequest?._sourceRecord)) {
+      showToast('هذا الترخيص مقفول، ولا يمكن إضافة مصروف', 'error')
+      return
+    }
     setTreasurySubmitLoading(true)
     try {
+      const remainingWithUs = Number(
+        selectedFinanceDetails?.client_money_remaining_with_us
+          ?? financeRequestTransactions?.totals?.client_money_remaining_with_us
+          ?? 0,
+      )
+      if (amount - remainingWithUs > 0.001) {
+        showToast(`المبلغ أكبر من فلوس العميل المتبقية عندنا (${formatMoneyDisplay(remainingWithUs)})`, 'error')
+        return
+      }
       const pm = financeExpenseForm.payment_method || 'cash'
-      const pendRes = await dataApi.createPendingTreasuryRequest({
-        id: generateUUID(),
-        type: 'withdrawal',
+      const expenseRes = await dataApi.addFinanceExpense(selectedFinanceRequest.module_key, selectedFinanceRequest.request_id, {
         amount,
-        category: `مصروف من طلب عميل - ${financeExpenseForm.expense_item.trim()}`,
-        payment_method: pm,
-        notes: `طلب: ${selectedFinanceDetails?.customer_name || selectedFinanceRequest.customer_name || ''} | ${financeExpenseForm.notes?.trim() || ''}`.trim(),
-        from_page: 'pharmacy_licenses',
-        linked_module_key: selectedFinanceRequest.module_key,
-        linked_request_id: selectedFinanceRequest.request_id,
         expense_item: financeExpenseForm.expense_item.trim(),
         expense_date: financeExpenseForm.expense_date || new Date().toISOString().slice(0, 10),
-        expense_notes: financeExpenseForm.notes?.trim() || '',
+        payment_method: pm,
+        notes: financeExpenseForm.notes?.trim() || '',
       })
-      if (pendRes?.success === false) {
-        showToast(pendRes.error || 'فشل في إرسال طلب المصروف', 'error')
+      if (expenseRes?.success === false) {
+        showToast(expenseRes.error || 'فشل في تسجيل المصروف', 'error')
       } else {
-        showToast('تم إرسال طلب المصروف - انتظر موافقة المحاسب (الفلوستتبقى في حساب العميل حتى الموافقة)', 'success')
+        showToast('تم صرف المبلغ من فلوس العميل وخصمه من الخزنة', 'success')
         setFinanceExpenseForm({ amount: '', expense_item: '', expense_date: new Date().toISOString().slice(0, 10), payment_method: 'cash', notes: '' })
         openFinanceRequestDetails(selectedFinanceRequest)
       }
@@ -1523,6 +1605,22 @@ const PharmacyLicenses = () => {
     }
     return () => { cancelled = true }
   }, [activeTab, branchFilter])
+
+  useEffect(() => {
+    if (!canSeeLicenseAlerts) {
+      setLicenseAlertsCount(0)
+      return undefined
+    }
+    let cancelled = false
+    dataApi.getPharmacyLicenses('', branchFilter).then((list) => {
+      if (cancelled) return
+      const count = (Array.isArray(list) ? list : []).filter((record) => recordHasLicenseAlerts(record)).length
+      setLicenseAlertsCount(count)
+    }).catch(() => {
+      if (!cancelled) setLicenseAlertsCount(0)
+    })
+    return () => { cancelled = true }
+  }, [branchFilter, canSeeLicenseAlerts])
 
   const handleAddNewType = async () => {
     const name = newTypeName.trim()
@@ -2088,6 +2186,14 @@ const PharmacyLicenses = () => {
   const handleUpdate = async (e) => {
     e.preventDefault()
     if (!selectedLicense) return
+    if (isLicenseCancelled(selectedLicense)) {
+      showToast('هذا الترخيص ملغي، ولا يمكن التعديل أو رفع الأوراق', 'error')
+      return
+    }
+    if (isLicenseOperationsLocked(selectedLicense)) {
+      showToast('هذا الترخيص مقفول، ولا يمكن التعديل أو رفع الأوراق', 'error')
+      return
+    }
     if (requireReceiptOrAbort()) return
     setLoading(true)
     try {
@@ -2139,6 +2245,14 @@ const PharmacyLicenses = () => {
 
   const persistLocationDataUpdate = async (locFinal) => {
     if (!selectedLicense?.id) return { success: false }
+    if (isLicenseCancelled(selectedLicense)) {
+      showToast('هذا الترخيص ملغي، ولا يمكن التعديل أو رفع الأوراق', 'error')
+      return { success: false }
+    }
+    if (isLicenseOperationsLocked(selectedLicense)) {
+      showToast('هذا الترخيص مقفول، ولا يمكن التعديل أو رفع الأوراق', 'error')
+      return { success: false }
+    }
     const data = {
       establishment_id: selectedEstablishment?.id || null,
       license_type: formData.license_type || null,
@@ -2551,30 +2665,65 @@ const PharmacyLicenses = () => {
     setFulfillmentOrderMap((prev) => ({ ...(prev || {}), [sectionKey]: next.map((x) => x.key) }))
   }
 
-  const tabs = ['التراخيص', 'حسابات عملاء التراخيص', 'نقل الملكية', 'تعديل رسم هندسي', 'تجديد مدة سريان مخزن', 'استشارات قانونية']
+  const tabs = allowedTabs
   const [followUpRecords, setFollowUpRecords] = useState([])
   const [followUpFetching, setFollowUpFetching] = useState(false)
   const [followUpLegalRecord, setFollowUpLegalRecord] = useState(null)
-  const followUpRecordsWithAlerts = useMemo(() => {
-    return (followUpRecords || []).filter((r) => {
-      if (r._followUpSource === 'legal_consultation') return false
-      const regular = getAlertsForRecord(r)
-      const issue = getLicenseIssueAlertForRecord(r)
-      return regular.length > 0 || !!issue
+  const followUpAlertsCount = licenseAlertsCount
+  const filteredFollowUpRecords = useMemo(() => {
+    const visibleRecords = (followUpRecords || []).filter((r) => (
+      r._followUpSource !== 'legal_consultation' || allowedTabs.includes('استشارات قانونية')
+    ))
+    const q = followUpSearch.trim().toLowerCase()
+    if (!q) return visibleRecords
+    return visibleRecords.filter((r) => {
+      if (r._followUpSource === 'legal_consultation' && !allowedTabs.includes('استشارات قانونية')) return false
+      const isLegal = r._followUpSource === 'legal_consultation'
+      const name = isLegal
+        ? String(r.client_name || r.client_data?.client_name || '')
+        : String(getLicenseRecordDisplayName(r) || r.client_name || '')
+      const hay = [
+        name,
+        r.license_type,
+        r.client_mobile,
+        r.client_national_id,
+        r.client_address,
+      ].join(' ').toLowerCase()
+      return hay.includes(q)
     })
-  }, [followUpRecords])
-  const followUpAlertsCount = useMemo(() => followUpRecordsWithAlerts.length, [followUpRecordsWithAlerts])
-  const followUpTotalPages = useMemo(() => Math.max(1, Math.ceil((followUpRecords || []).length / PAGE_SIZE)), [followUpRecords.length])
+  }, [followUpRecords, followUpSearch, allowedTabs.join('|')])
+  const followUpTotalPages = useMemo(() => Math.max(1, Math.ceil((filteredFollowUpRecords || []).length / PAGE_SIZE)), [filteredFollowUpRecords.length])
   const paginatedFollowUpRecords = useMemo(() => {
     const p = Math.min(Math.max(1, followUpPage), followUpTotalPages)
     const start = (p - 1) * PAGE_SIZE
-    return (followUpRecords || []).slice(start, start + PAGE_SIZE)
-  }, [followUpRecords, followUpPage, followUpTotalPages])
+    return (filteredFollowUpRecords || []).slice(start, start + PAGE_SIZE)
+  }, [filteredFollowUpRecords, followUpPage, followUpTotalPages])
 
   const canPrintCurrentView =
     (activeTab !== 'حسابات عملاء التراخيص' && activeTab !== 'استشارات قانونية' && !!selectedRecord) ||
     (activeTab === 'حسابات عملاء التراخيص' && !!selectedFinanceRequest)
-  const handlePrintCurrentView = () => {
+  const handlePrintCurrentView = async () => {
+    if (activeTab === 'حسابات عملاء التراخيص' && selectedFinanceRequest) {
+      let details = selectedFinanceDetails
+      let transactions = financeRequestTransactions
+      if (!details) {
+        const [fetchedDetails, fetchedTransactions] = await Promise.all([
+          dataApi.getFinanceRequestDetails(selectedFinanceRequest.module_key, selectedFinanceRequest.request_id),
+          dataApi.getFinanceRequestTransactions(selectedFinanceRequest.module_key, selectedFinanceRequest.request_id),
+        ])
+        details = fetchedDetails
+        transactions = fetchedTransactions || transactions
+      }
+      const html = buildLicenseRequestStatementHtml({
+        details,
+        request: selectedFinanceRequest,
+        transactions,
+      })
+      if (!printHtmlDocument(html, { title: 'كشف حساب الطلب' })) {
+        showToast('تعذر فتح كشف حساب الطلب', 'error')
+      }
+      return
+    }
     triggerPrint()
   }
 
@@ -2625,29 +2774,49 @@ const PharmacyLicenses = () => {
       {/* Tabs */}
       <div className="print-hide max-w-7xl mx-auto px-6 py-2 border-b border-white/5">
         <div className="flex gap-2 flex-wrap">
-          {tabs.map((tab) => (
+          {canSeeLicenseDashboard && (
             <button
-              key={tab}
-              onClick={() => setActiveTab(tab)}
-              className={`relative px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
-                activeTab === tab
-                  ? 'bg-cyan-500/30 text-cyan-200 border border-cyan-500/50'
-                  : 'text-slate-400 hover:text-white hover:bg-white/5'
-              }`}
+              type="button"
+              onClick={() => navigate('/pharmacy-licenses/dashboard')}
+              className="relative px-4 py-2 rounded-lg text-sm font-medium transition-colors text-slate-400 hover:text-white hover:bg-white/5"
             >
-              {tab}
-              {tab === 'حسابات عملاء التراخيص' && followUpAlertsCount > 0 && (
-                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] flex items-center justify-center rounded-full bg-rose-500 text-white text-xs font-bold px-1">
-                  {followUpAlertsCount > 99 ? '99+' : followUpAlertsCount}
-                </span>
-              )}
+              Dash Board
             </button>
+          )}
+          {tabs.map((tab) => (
+            <Fragment key={tab}>
+              <button
+                type="button"
+                onClick={() => setActiveTab(tab)}
+                className={`relative px-4 py-2 rounded-lg text-sm font-medium transition-colors ${
+                  activeTab === tab
+                    ? 'bg-cyan-500/30 text-cyan-200 border border-cyan-500/50'
+                    : 'text-slate-400 hover:text-white hover:bg-white/5'
+                }`}
+              >
+                {tab}
+              </button>
+              {tab === 'حسابات عملاء التراخيص' && canSeeLicenseAlerts && (
+                <button
+                  type="button"
+                  onClick={() => navigate('/pharmacy-licenses/alerts', { state: { returnTo: '/pharmacy-licenses', openTab: activeTab } })}
+                  className="relative px-4 py-2 rounded-lg text-sm font-medium transition-colors text-slate-400 hover:text-white hover:bg-white/5"
+                >
+                  التنبيهات
+                  {followUpAlertsCount > 0 && (
+                    <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] flex items-center justify-center rounded-full bg-rose-500 text-white text-xs font-bold px-1">
+                      {followUpAlertsCount > 99 ? '99+' : followUpAlertsCount}
+                    </span>
+                  )}
+                </button>
+              )}
+            </Fragment>
           ))}
         </div>
       </div>
 
       <div className="max-w-7xl mx-auto p-6">
-        <MonthlyTargetProgress sectionKey="licenses_legal" />
+        <MonthlyTargetProgress sectionKey="licenses_legal" metrics={activeTab === 'حسابات عملاء التراخيص'} />
         {canPrintCurrentView ? (
           <div className="print-hide mb-4 flex justify-end">
             <button
@@ -2657,13 +2826,45 @@ const PharmacyLicenses = () => {
             >
               طباعة A4
             </button>
+            <WhatsAppSendButton
+              phone={
+                selectedFinanceDetails?.customer_phone
+                || selectedFinanceRequest?.customer_phone
+                || selectedRecord?.client_mobile
+                || selectedRecord?.client_phone
+                || formData.client_mobile
+                || formData.client_phone
+                || formData.owner_mobile
+              }
+              filename={activeTab === 'حسابات عملاء التراخيص' ? 'license-statement.pdf' : 'license-request.pdf'}
+              label={activeTab === 'حسابات عملاء التراخيص' ? 'واتساب كشف الحساب' : 'واتساب ملف الطلب'}
+              className="mr-2 px-4 py-2 rounded-xl bg-green-600 hover:bg-green-500 text-white text-sm font-medium disabled:opacity-50"
+              getHtml={async () => {
+                if (activeTab === 'حسابات عملاء التراخيص' && selectedFinanceRequest) {
+                  let details = selectedFinanceDetails
+                  let transactions = financeRequestTransactions
+                  if (!details) {
+                    const [fetchedDetails, fetchedTransactions] = await Promise.all([
+                      dataApi.getFinanceRequestDetails(selectedFinanceRequest.module_key, selectedFinanceRequest.request_id),
+                      dataApi.getFinanceRequestTransactions(selectedFinanceRequest.module_key, selectedFinanceRequest.request_id),
+                    ])
+                    details = fetchedDetails
+                    transactions = fetchedTransactions || transactions
+                  }
+                  return buildLicenseRequestStatementHtml({ details, request: selectedFinanceRequest, transactions })
+                }
+                const { capturePrintAreaHtml } = await import('../utils/whatsapp')
+                return capturePrintAreaHtml('.print-main')
+              }}
+              onResult={(result) => { if (!result?.ok) showToast(result?.error || 'تعذر تجهيز واتساب', 'error'); else showToast('الملف اتجهز في واتساب. الإرسال يدوي.', 'success') }}
+            />
           </div>
         ) : null}
         <div className={`print-main grid grid-cols-1 gap-6 ${activeTab === 'استشارات قانونية' ? 'lg:grid-cols-1' : 'lg:grid-cols-3'}`}>
           {/* Left Panel - hidden for استشارات قانونية */}
           {activeTab !== 'استشارات قانونية' && (
           <div className="print-hide lg:col-span-1 space-y-4">
-            <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-4 overflow-hidden">
+            <div className={`p-4 overflow-hidden ${activeTab === 'حسابات عملاء التراخيص' ? 'rounded-2xl border border-white/10 bg-slate-900/40' : 'rounded-2xl bg-slate-800/50 border border-white/10'}`}>
               <h3 className="text-sm font-bold text-slate-300 mb-2">السجلات المحفوظة</h3>
               <div className="mb-2">
                 <BranchFilter value={branchFilter} onChange={setBranchFilter} />
@@ -2700,10 +2901,13 @@ const PharmacyLicenses = () => {
                 <button
                   type="button"
                   onClick={() => {
+                    if (activeTab === 'التراخيص') {
+                      navigate('/pharmacy-licenses/customers')
+                      return
+                    }
                     if (activeTab === 'نقل الملكية') fetchSavedRecords('', 'نقل ملكية')
                     else if (activeTab === 'تعديل رسم هندسي') fetchSavedRecords('', null, 'تعديل رسم هندسي')
                     else if (activeTab === 'تجديد مدة سريان مخزن') fetchSavedRecords('', 'تجديد مدة سريان مخزن')
-                    else if (activeTab === 'التراخيص') fetchSavedRecords('', recordsFilterLicenseType || undefined, undefined, !recordsFilterLicenseType)
                     else fetchSavedRecords('', recordsFilterLicenseType || undefined)
                   }}
                   className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-sm shrink-0"
@@ -2799,6 +3003,61 @@ const PharmacyLicenses = () => {
                   onSubmit={selectedLicense ? handleUpdate : handleRegister}
                   className="space-y-4"
                 >
+                  {selectedLicense && (
+                    <div className={`rounded-xl border px-4 py-3 ${selectedLicenseLocked ? 'border-rose-500/40 bg-rose-500/10' : 'border-white/10 bg-slate-900/40'}`}>
+                      <div className="flex flex-wrap items-center justify-between gap-3">
+                        <p className={`text-sm ${selectedLicenseLocked ? 'text-rose-200' : 'text-slate-300'}`}>
+                          {selectedLicenseLocked
+                            ? 'هذا الترخيص مقفول. لا يمكن التعديل أو السداد أو المصروف أو رفع الأوراق.'
+                            : 'يمكن قفل الترخيص بعد الانتهاء منه، وبعد القفل تتوقف كل المعاملات عليه.'}
+                        </p>
+                        {selectedLicenseLocked ? (
+                          user?.role === 'Admin' ? (
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                const res = await dataApi.setPharmacyLicenseLock(selectedLicense.id, false)
+                                if (res?.success === false) {
+                                  showToast(res.error || 'تعذر فك القفل', 'error')
+                                  return
+                                }
+                                const location = { ...normalizeLocationData(selectedLicense.location_data), license_operations_locked: false, license_operations_locked_at: '' }
+                                const next = { ...selectedLicense, location_data: location }
+                                setSelectedLicense(next)
+                                setSelectedRecord(next)
+                                setLocationData((prev) => ({ ...prev, license_operations_locked: false, license_operations_locked_at: '' }))
+                                showToast('تم فك قفل الترخيص', 'success')
+                              }}
+                              className="px-3 py-1.5 rounded-lg bg-slate-600 hover:bg-slate-500 text-white text-sm"
+                            >
+                              فك القفل
+                            </button>
+                          ) : null
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const res = await dataApi.setPharmacyLicenseLock(selectedLicense.id, true)
+                              if (res?.success === false) {
+                                showToast(res.error || 'تعذر قفل الترخيص', 'error')
+                                return
+                              }
+                              const location = { ...normalizeLocationData(selectedLicense.location_data), license_operations_locked: true }
+                              const next = { ...selectedLicense, location_data: location }
+                              setSelectedLicense(next)
+                              setSelectedRecord(next)
+                              setLocationData((prev) => ({ ...prev, license_operations_locked: true }))
+                              showToast('تم قفل الترخيص', 'success')
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-600 text-white text-sm"
+                          >
+                            قفل الترخيص
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                  <fieldset disabled={selectedLicenseLocked} className="space-y-4 disabled:opacity-70">
                   {/* نوع الترخيص */}
                   <div>
                     <label className="block text-sm font-medium text-slate-400 mb-1">
@@ -3023,44 +3282,6 @@ const PharmacyLicenses = () => {
                         type="number"
                         step="1"
                         value={formData.service_value}
-                        onChange={handleChange}
-                        className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium text-slate-400 mb-1">
-                        مصاريف الخدمة
-                      </label>
-                      <input
-                        name="service_expenses"
-                        type="number"
-                        step="1"
-                        value={formData.service_expenses}
-                        onChange={handleChange}
-                        className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium text-cyan-300 mb-1">
-                        الصافي (سعر الطلب)
-                      </label>
-                      <input
-                        type="number"
-                        step="1"
-                        value={calcNetAmount(formData.service_value, formData.service_expenses)}
-                        readOnly
-                        className="w-full px-4 py-2 rounded-xl bg-slate-800/70 border border-cyan-700/40 text-cyan-200"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium text-slate-400 mb-1">
-                        المبلغ المدفوع
-                      </label>
-                      <input
-                        name="amount_paid"
-                        type="number"
-                        step="1"
-                        value={formData.amount_paid}
                         onChange={handleChange}
                         className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
                       />
@@ -4021,65 +4242,24 @@ const PharmacyLicenses = () => {
                   </div>
                   </>
                   )}
+                  </fieldset>
                 </form>
               )}
 
               {activeTab === 'حسابات عملاء التراخيص' && (
-                <div className="space-y-6">
-                  <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">التنبيهات</h3>
-                  <p className="text-slate-400 text-sm">تنبيهات لأي حاجة متأخرة (استيفاء متأخر + صدور الرخصة بعد أسبوع من اكتمال الاستيفاء)</p>
-                  {followUpFetching ? (
-                    <p className="text-slate-500 py-4">جاري التحميل...</p>
-                  ) : (() => {
-                    const recordsWithAlerts = followUpRecordsWithAlerts
-                    return recordsWithAlerts.length === 0 ? (
-                      <p className="text-slate-500 py-4">لا توجد تنبيهات متأخرة</p>
-                    ) : (
-                      <div className="space-y-2 max-h-64 overflow-y-auto">
-                        {recordsWithAlerts.map((r) => {
-                          const alerts = getAlertsForRecord(r)
-                          const issueAlert = getLicenseIssueAlertForRecord(r)
-                          const ld = normalizeLocationData(r.location_data)
-                          const name = getLicenseRecordDisplayName(r)
-                          return (
-                            <div
-                              key={r.id}
-                              onClick={() => {
-                                setSelectedRecord(r)
-                                if ((r.license_type || '') === 'نقل ملكية') setActiveTab('نقل الملكية')
-                                else if ((r.license_type || '').startsWith('تعديل رسم هندسي')) setActiveTab('تعديل رسم هندسي')
-                                else if ((r.license_type || '') === 'تجديد مدة سريان مخزن') setActiveTab('تجديد مدة سريان مخزن')
-                                else setActiveTab('التراخيص')
-                              }}
-                              className="p-4 rounded-xl bg-rose-500/10 border border-rose-500/30 hover:bg-rose-500/20 cursor-pointer transition-colors"
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-medium text-white">{name}</span>
-                                <span className="text-rose-400 text-xs font-bold">{alerts.length + (issueAlert ? 1 : 0)} تحذير</span>
-                              </div>
-                              {alerts.length > 0 && <p className="text-slate-400 text-sm mt-1">النقص: {alerts.map((a) => a.label).join('، ')}</p>}
-                              {issueAlert && (
-                                <div className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-amber-500/10 border border-amber-500/30 px-3 py-2">
-                                  <p className="text-amber-200 text-xs">تنبيه: {issueAlert.label} (مستحق منذ {issueAlert.dueDate})</p>
-                                  <button
-                                    type="button"
-                                    onClick={(e) => handleMarkLicenseIssued(r, e)}
-                                    className="px-2 py-1 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-xs"
-                                  >
-                                    تم الصدور
-                                  </button>
-                                </div>
-                              )}
-                              <p className="text-slate-500 text-xs mt-1">اضغط لفتح الطلب وتحديث الاستيفاء</p>
-                            </div>
-                          )
-                        })}
-                      </div>
-                    )
-                  })()}
-
-                  <div className="pt-6 border-t border-white/10">
-                    <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2 mb-4">العملاء وحساباتهم</h3>
+                <div className="space-y-4">
+                  <section className="rounded-2xl border border-white/10 bg-slate-900/40 p-4">
+                    <h3 className="text-base font-bold text-white mb-3">العملاء وحساباتهم</h3>
+                    <input
+                      type="search"
+                      value={followUpSearch}
+                      onChange={(e) => {
+                        setFollowUpSearch(e.target.value)
+                        setFollowUpPage(1)
+                      }}
+                      placeholder="بحث باسم العميل أو نوع الطلب أو التليفون"
+                      className="w-full mb-3 px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white"
+                    />
                     {treasuryRejections.length > 0 && (
                       <div className="mb-4 space-y-2">
                         <h4 className="text-sm font-bold text-rose-300">طلبات مالية رُفضت من الماليات</h4>
@@ -4091,7 +4271,7 @@ const PharmacyLicenses = () => {
                             <div className="flex flex-wrap items-start justify-between gap-2">
                               <div>
                                 <span className="text-rose-200 font-medium">
-                                  {(rj.request_type || rj.type) === 'deposit' ? 'إيداع' : 'سحب'} — {Number(rj.amount || 0).toFixed(2)}
+                                  {(rj.request_type || rj.type) === 'deposit' ? 'إيداع' : 'سحب'} — {formatMoneyDisplay(Number(rj.amount || 0))}
                                 </span>
                                 {rj.category ? <span className="text-slate-400 mr-2"> — {rj.category}</span> : null}
                                 {rj.notes ? <p className="text-slate-500 text-xs mt-1">{rj.notes}</p> : null}
@@ -4113,13 +4293,13 @@ const PharmacyLicenses = () => {
                         ))}
                       </div>
                     )}
-                    <p className="text-slate-400 text-sm mb-4">اضغط على الطلب لفتح إيداع وسحب من فلوس العميل. أو اضغط «فتح الطلب» للانتقال لصفحة الطلب.</p>
+                    <p className="text-slate-400 text-sm mb-3">اضغط على الطلب لفتح إيداع وسحب من فلوس العميل. أو اضغط «فتح الطلب» للانتقال لصفحة الطلب.</p>
                     {!selectedFinanceRequest ? (
-                      <div className="space-y-2 max-h-64 overflow-y-auto mb-6">
+                      <div className="max-h-72 overflow-y-auto mb-4 divide-y divide-white/10">
                         {followUpFetching ? (
                           <p className="text-slate-500 py-4">جاري التحميل...</p>
-                        ) : followUpRecords.length === 0 ? (
-                          <p className="text-slate-500 py-4">لا توجد طلبات</p>
+                        ) : filteredFollowUpRecords.length === 0 ? (
+                          <p className="text-slate-500 py-4">{followUpSearch.trim() ? 'لا توجد نتائج مطابقة للبحث' : 'لا توجد طلبات'}</p>
                         ) : (
                           paginatedFollowUpRecords.map((r) => {
                             const isLegal = r._followUpSource === 'legal_consultation'
@@ -4131,21 +4311,26 @@ const PharmacyLicenses = () => {
                             const goToRequestInTab = (e) => {
                               e.stopPropagation()
                               if (isLegal) {
+                                if (!allowedTabs.includes('استشارات قانونية')) return
                                 setFollowUpLegalRecord(r)
                                 setActiveTab('استشارات قانونية')
                               } else {
                                 setSelectedRecord(r)
-                                if ((r.license_type || '') === 'نقل ملكية') setActiveTab('نقل الملكية')
-                                else if ((r.license_type || '').startsWith('تعديل رسم هندسي')) setActiveTab('تعديل رسم هندسي')
-                                else if ((r.license_type || '') === 'تجديد مدة سريان مخزن') setActiveTab('تجديد مدة سريان مخزن')
-                                else setActiveTab('التراخيص')
+                                const nextTab = (r.license_type || '') === 'نقل ملكية'
+                                  ? 'نقل الملكية'
+                                  : (r.license_type || '').startsWith('تعديل رسم هندسي')
+                                    ? 'تعديل رسم هندسي'
+                                    : (r.license_type || '') === 'تجديد مدة سريان مخزن'
+                                      ? 'تجديد مدة سريان مخزن'
+                                      : 'التراخيص'
+                                if (allowedTabs.includes(nextTab)) setActiveTab(nextTab)
                               }
                             }
                             return (
                               <div
                                 key={isLegal ? `legal-${r.id}` : r.id}
                                 onClick={() => openFinanceRequestDetails(financeReq)}
-                                className="p-4 rounded-xl bg-slate-700/30 border border-slate-600/50 hover:bg-cyan-500/20 hover:border-cyan-500/40 cursor-pointer transition-colors"
+                                className="py-3 cursor-pointer hover:bg-white/5"
                               >
                                 <div className="flex items-center justify-between gap-2 flex-wrap">
                                   <span className="font-medium text-white">{name}</span>
@@ -4155,15 +4340,54 @@ const PharmacyLicenses = () => {
                                   <button type="button" onClick={goToRequestInTab} className="text-xs px-2 py-1 rounded-lg bg-slate-600/70 hover:bg-cyan-600 text-slate-200 hover:text-white">
                                     فتح الطلب
                                   </button>
+                                  <button
+                                    type="button"
+                                    onClick={async (e) => {
+                                      e.stopPropagation()
+                                      const [details, tx] = await Promise.all([
+                                        dataApi.getFinanceRequestDetails(financeReq.module_key, financeReq.request_id),
+                                        dataApi.getFinanceRequestTransactions(financeReq.module_key, financeReq.request_id),
+                                      ])
+                                      const html = buildLicenseRequestStatementHtml({
+                                        details: details || { customer_name: name, title: typeLabel },
+                                        request: financeReq,
+                                        transactions: tx,
+                                      })
+                                      if (!printHtmlDocument(html, { title: 'كشف حساب الطلب' })) {
+                                        showToast('تعذر فتح كشف حساب الطلب', 'error')
+                                      }
+                                    }}
+                                    className="text-xs px-2 py-1 rounded-lg bg-cyan-700/80 hover:bg-cyan-600 text-white"
+                                  >
+                                    كشف حساب الطلب
+                                  </button>
+                                  <WhatsAppSendButton
+                                    phone={financeReq.customer_phone || r.client_mobile}
+                                    filename="license-statement.pdf"
+                                    label="واتساب"
+                                    className="text-xs px-2 py-1 rounded-lg bg-green-700 hover:bg-green-600 text-white"
+                                    getHtml={async () => {
+                                      const [details, tx] = await Promise.all([
+                                        dataApi.getFinanceRequestDetails(financeReq.module_key, financeReq.request_id),
+                                        dataApi.getFinanceRequestTransactions(financeReq.module_key, financeReq.request_id),
+                                      ])
+                                      return buildLicenseRequestStatementHtml({
+                                        details: details || { customer_name: name, title: typeLabel },
+                                        request: financeReq,
+                                        transactions: tx,
+                                      })
+                                    }}
+                                    onResult={(result) => { if (!result?.ok) showToast(result?.error || 'تعذر تجهيز واتساب', 'error'); else showToast('كشف الحساب اتجهز في واتساب. الإرسال يدوي.', 'success') }}
+                                  />
                                 </div>
-                                <p className="text-slate-500 text-xs mt-1">اضغط على البطاقة للحساب (إيداع / سحب)</p>
+                                <p className="text-slate-500 text-xs mt-1">اضغط على الصف لفتح إيداع وسحب الفلوس</p>
                               </div>
                             )
                           })
                         )}
                       </div>
                     ) : null}
-                    {!selectedFinanceRequest && followUpRecords.length > PAGE_SIZE && (
+                    {!selectedFinanceRequest && filteredFollowUpRecords.length > PAGE_SIZE && (
                       <div className="mt-2 flex items-center justify-between gap-2">
                         <button
                           type="button"
@@ -4174,7 +4398,7 @@ const PharmacyLicenses = () => {
                           السابق
                         </button>
                         <span className="text-slate-400 text-xs">
-                          صفحة {Math.min(Math.max(1, followUpPage), followUpTotalPages)} من {followUpTotalPages} — إجمالي {followUpRecords.length}
+                          صفحة {Math.min(Math.max(1, followUpPage), followUpTotalPages)} من {followUpTotalPages} — إجمالي {filteredFollowUpRecords.length}
                         </span>
                         <button
                           type="button"
@@ -4186,7 +4410,7 @@ const PharmacyLicenses = () => {
                         </button>
                       </div>
                     )}
-                    <div className="mb-6 rounded-xl bg-slate-800/50 border border-rose-500/30 p-4">
+                    <div className="mb-4 pt-3 border-t border-white/10">
                       <h5 className="text-sm font-bold text-rose-400 mb-2">طلب سحب من الخزنة (غير مرتبط بطلب عميل)</h5>
                       <form onSubmit={handleGeneralWithdrawSubmit} className="flex flex-wrap gap-3 items-end">
                         <input type="number" step="0.01" min="0" value={generalWithdrawForm.amount} onChange={(e) => setGeneralWithdrawForm((p) => ({ ...p, amount: e.target.value }))} required placeholder="المبلغ" className="w-28 px-3 py-2 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm" />
@@ -4208,7 +4432,7 @@ const PharmacyLicenses = () => {
                         <button type="button" onClick={() => { setSelectedFinanceRequest(null); setSelectedFinanceDetails(null) }} className="text-cyan-400 hover:text-cyan-300 text-sm">
                           ← رجوع للقائمة
                         </button>
-                        <div className="rounded-xl bg-slate-800/50 border border-white/10 p-4">
+                        <div className="rounded-xl bg-slate-800/40 border border-white/10 p-4">
                           <h4 className="font-bold text-white mb-2">
                             {selectedFinanceDetails?.customer_name ||
                               selectedFinanceRequest.customer_name ||
@@ -4220,19 +4444,56 @@ const PharmacyLicenses = () => {
                           <p className="text-slate-400 text-sm">{selectedFinanceDetails?.title || selectedFinanceRequest.title || '-'}</p>
                           <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mt-3 text-sm">
                             <span className="text-slate-400">السعر:</span>
-                            <span className="text-white">{Number(selectedFinanceDetails?.price || selectedFinanceRequest.price || 0).toFixed(2)}</span>
+                            <span className="text-white">{formatMoneyDisplay(Number(selectedFinanceDetails?.price || selectedFinanceRequest.price || 0))}</span>
                             <span className="text-slate-400">المدفوع:</span>
-                            <span className="text-emerald-400">{Number(selectedFinanceDetails?.paid_amount || selectedFinanceRequest.paid_amount || 0).toFixed(2)}</span>
+                            <span className="text-emerald-400">{formatMoneyDisplay(Number(selectedFinanceDetails?.paid_amount || selectedFinanceRequest.paid_amount || 0))}</span>
                             <span className="text-slate-400">المتبقي للدفع:</span>
-                            <span className="text-amber-400">{Number(selectedFinanceDetails?.remaining_amount || selectedFinanceRequest.remaining_amount || 0).toFixed(2)}</span>
+                            <span className="text-amber-400">{formatMoneyDisplay(Number(selectedFinanceDetails?.remaining_amount || selectedFinanceRequest.remaining_amount || 0))}</span>
                             <span className="text-slate-400">فلوس العميل المتبقية عندنا:</span>
-                            <span className="text-cyan-400">{Number(selectedFinanceDetails?.client_money_remaining_with_us ?? financeRequestTransactions?.totals?.client_money_remaining_with_us ?? 0).toFixed(2)}</span>
+                            <span className="text-cyan-400">{formatMoneyDisplay(Number(selectedFinanceDetails?.client_money_remaining_with_us ?? financeRequestTransactions?.totals?.client_money_remaining_with_us ?? 0))}</span>
                           </div>
-                          <p className="text-slate-300 text-sm mt-3">العميل متبقي من فلوسه عندنا: {Number(selectedFinanceDetails?.client_money_remaining_with_us ?? financeRequestTransactions?.totals?.client_money_remaining_with_us ?? 0).toFixed(2)} | اتصرف منها: {Number(financeRequestTransactions?.totals?.total_expenses || 0).toFixed(2)} | الباقي: {Number(selectedFinanceDetails?.client_money_remaining_with_us ?? financeRequestTransactions?.totals?.client_money_remaining_with_us ?? 0).toFixed(2)}</p>
+                          <p className="text-slate-300 text-sm mt-3">
+                            فلوس العميل المدفوعة: {formatMoneyDisplay(Number(selectedFinanceDetails?.paid_amount || selectedFinanceRequest.paid_amount || 0))}
+                            {' | '}
+                            اتصرف منها: {formatMoneyDisplay(Number(financeRequestTransactions?.totals?.total_expenses || 0))}
+                            {' | '}
+                            الباقي عندنا: {formatMoneyDisplay(Number(selectedFinanceDetails?.client_money_remaining_with_us ?? financeRequestTransactions?.totals?.client_money_remaining_with_us ?? 0))}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const html = buildLicenseRequestStatementHtml({
+                                details: selectedFinanceDetails,
+                                request: selectedFinanceRequest,
+                                transactions: financeRequestTransactions,
+                              })
+                              if (!printHtmlDocument(html, { title: 'كشف حساب الطلب' })) {
+                                showToast('تعذر فتح كشف حساب الطلب', 'error')
+                              }
+                            }}
+                            className="mt-3 px-3 py-1.5 rounded-lg bg-cyan-700 hover:bg-cyan-600 text-white text-sm"
+                          >
+                            كشف حساب الطلب
+                          </button>
+                          <WhatsAppSendButton
+                            phone={selectedFinanceDetails?.customer_phone || selectedFinanceRequest.customer_phone || selectedFinanceRequest._sourceRecord?.client_mobile}
+                            filename="license-statement.pdf"
+                            label="واتساب كشف الحساب"
+                            className="mt-3 mr-2 px-3 py-1.5 rounded-lg bg-green-700 hover:bg-green-600 text-white text-sm"
+                            getHtml={() => buildLicenseRequestStatementHtml({
+                              details: selectedFinanceDetails,
+                              request: selectedFinanceRequest,
+                              transactions: financeRequestTransactions,
+                            })}
+                            onResult={(result) => { if (!result?.ok) showToast(result?.error || 'تعذر تجهيز واتساب', 'error'); else showToast('كشف الحساب اتجهز في واتساب. الإرسال يدوي.', 'success') }}
+                          />
                         </div>
 
+                        {selectedFinanceLocked ? (
+                          <p className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-sm text-rose-200">هذا الترخيص مقفول، ولا يمكن إضافة سداد أو مصروف.</p>
+                        ) : (
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                          <div className="rounded-xl bg-slate-800/50 border border-white/10 p-4">
+                          <div className="rounded-xl bg-emerald-500/5 border border-emerald-500/20 p-4">
                             <h5 className="text-sm font-bold text-emerald-400 mb-2">إضافة سداد</h5>
                             <form onSubmit={handleAddFinancePayment} className="space-y-2">
                               <input type="number" step="0.01" min="0" value={financePaymentForm.amount} onChange={(e) => setFinancePaymentForm((p) => ({ ...p, amount: e.target.value }))} required placeholder="المبلغ" className="w-full px-3 py-2 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm" />
@@ -4248,7 +4509,7 @@ const PharmacyLicenses = () => {
                               <button type="submit" disabled={treasurySubmitLoading} className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm disabled:opacity-50">إضافة سداد</button>
                             </form>
                           </div>
-                          <div className="rounded-xl bg-slate-800/50 border border-white/10 p-4">
+                          <div className="rounded-xl bg-amber-500/5 border border-amber-500/20 p-4">
                             <h5 className="text-sm font-bold text-amber-400 mb-2">إضافة مصروف (من فلوس العميل)</h5>
                             <form onSubmit={handleAddFinanceExpense} className="space-y-2">
                               <input type="number" step="0.01" min="0" value={financeExpenseForm.amount} onChange={(e) => setFinanceExpenseForm((p) => ({ ...p, amount: e.target.value }))} required placeholder="المبلغ" className="w-full px-3 py-2 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm" />
@@ -4265,9 +4526,10 @@ const PharmacyLicenses = () => {
                               </div>
                               <button type="submit" disabled={treasurySubmitLoading} className="w-full py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-sm disabled:opacity-50">إضافة مصروف</button>
                             </form>
-                            <p className="text-slate-500 text-xs mt-1">الخصم من الخزنة يحتاج موافقة من الماليات</p>
+                            <p className="text-slate-500 text-xs mt-1">المصروف يتسجل فوراً ويتخصم من فلوس العميل ومن الخزنة</p>
                           </div>
                         </div>
+                        )}
 
                         <div className="rounded-xl bg-slate-800/50 border border-white/10 p-4">
                           <h5 className="text-sm font-bold text-slate-300 mb-2">سجل الحركات</h5>
@@ -4276,11 +4538,11 @@ const PharmacyLicenses = () => {
                               .sort((a, b) => (b.payment_date || b.expense_date || b.created_at || '').localeCompare(a.payment_date || a.expense_date || a.created_at || ''))
                               .map((item) => item._type === 'payment' ? (
                                 <div key={`p-${item.id}`} className="py-1.5 flex justify-between text-emerald-400/90">
-                                  <span>سداد: {Number(item.amount || 0).toFixed(2)} — {item.payment_date || '-'} — {item.payment_method === 'bank' ? 'بنك' : 'كاش'}</span>
+                                  <span>سداد: {formatMoneyDisplay(Number(item.amount || 0))} — {item.payment_date || '-'} — {item.payment_method === 'bank' ? 'بنك' : 'كاش'}</span>
                                 </div>
                               ) : (
                                 <div key={`e-${item.id}`} className="py-1.5 flex justify-between text-amber-400/90">
-                                  <span>مصروف: {Number(item.amount || 0).toFixed(2)} — {item.expense_item || '-'} — {item.expense_date || '-'}</span>
+                                  <span>مصروف: {formatMoneyDisplay(Number(item.amount || 0))} — {item.expense_item || '-'} — {item.expense_date || '-'} — {item.payment_method === 'bank' || item.method === 'بنك' ? 'بنك' : (item.payment_method === 'cash' || item.method === 'كاش' ? 'كاش' : '—')}</span>
                                 </div>
                               ))}
                             {((financeRequestTransactions?.payments?.length || 0) + (financeRequestTransactions?.expenses?.length || 0)) === 0 && (
@@ -4290,7 +4552,7 @@ const PharmacyLicenses = () => {
                         </div>
                       </div>
                     ) : null}
-                  </div>
+                  </section>
                 </div>
               )}
 
@@ -4382,18 +4644,6 @@ const PharmacyLicenses = () => {
                         <div>
                           <label className="block text-sm font-medium text-slate-400 mb-1">سعر الخدمة</label>
                           <input name="service_price" type="number" step="1" value={transferData.service_price} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium text-slate-400 mb-1">مصاريف الخدمة</label>
-                          <input name="service_expenses" type="number" step="1" value={transferData.service_expenses} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium text-cyan-300 mb-1">الصافي (سعر الطلب)</label>
-                          <input type="number" step="1" value={calcNetAmount(transferData.service_price, transferData.service_expenses)} readOnly className="w-full px-4 py-2 rounded-xl bg-slate-800/70 border border-cyan-700/40 text-cyan-200" />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label>
-                          <input name="amount_paid" type="number" step="1" value={transferData.amount_paid} onChange={handleTransferChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                         </div>
                       </div>
                       <div>
@@ -4734,20 +4984,8 @@ const PharmacyLicenses = () => {
                           <label className="block text-sm font-medium text-slate-400 mb-1">سعر الخدمة</label>
                           <input name="service_price" type="number" value={transferWarehouseData.service_price} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                         </div>
-                        <div>
-                          <label className="block text-sm font-medium text-slate-400 mb-1">مصاريف الخدمة</label>
-                          <input name="service_expenses" type="number" value={transferWarehouseData.service_expenses} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium text-cyan-300 mb-1">الصافي (سعر الطلب)</label>
-                          <input type="number" value={calcNetAmount(transferWarehouseData.service_price, transferWarehouseData.service_expenses)} readOnly className="w-full px-4 py-2 rounded-xl bg-slate-800/70 border border-cyan-700/40 text-cyan-200" />
-                        </div>
                       </div>
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div>
-                          <label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label>
-                          <input name="amount_paid" type="number" value={transferWarehouseData.amount_paid} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
-                        </div>
                         <div>
                           <label className="block text-sm font-medium text-slate-400 mb-1">الموعد المقترح لانهاء الخدمة</label>
                           <input name="proposed_end_date" type="date" value={transferWarehouseData.proposed_end_date || ''} onChange={handleTransferWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
@@ -4987,20 +5225,8 @@ const PharmacyLicenses = () => {
                           <label className="block text-sm font-medium text-slate-400 mb-1">سعر الخدمة</label>
                           <input name="service_value" type="number" value={renewalWarehouseData.service_value} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                         </div>
-                        <div>
-                          <label className="block text-sm font-medium text-slate-400 mb-1">مصاريف الخدمة</label>
-                          <input name="service_expenses" type="number" value={renewalWarehouseData.service_expenses} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
-                        </div>
-                        <div>
-                          <label className="block text-sm font-medium text-cyan-300 mb-1">الصافي (سعر الطلب)</label>
-                          <input type="number" value={calcNetAmount(renewalWarehouseData.service_value, renewalWarehouseData.service_expenses)} readOnly className="w-full px-4 py-2 rounded-xl bg-slate-800/70 border border-cyan-700/40 text-cyan-200" />
-                        </div>
                       </div>
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div>
-                          <label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label>
-                          <input name="amount_paid" type="number" value={renewalWarehouseData.amount_paid} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
-                        </div>
                         <div>
                           <label className="block text-sm font-medium text-slate-400 mb-1">الموعد المقترح لانهاء الخدمة</label>
                           <input name="proposed_end_date" type="date" value={renewalWarehouseData.proposed_end_date || ''} onChange={handleRenewalWarehouseChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
@@ -5272,18 +5498,6 @@ const PharmacyLicenses = () => {
                             <label className="block text-sm font-medium text-slate-400 mb-1">سعر الخدمة</label>
                             <input name="service_price" type="number" step="1" value={areasData.service_price} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                           </div>
-                          <div>
-                            <label className="block text-sm font-medium text-slate-400 mb-1">مصاريف الخدمة</label>
-                            <input name="service_expenses" type="number" step="1" value={areasData.service_expenses} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
-                          </div>
-                          <div>
-                            <label className="block text-sm font-medium text-cyan-300 mb-1">الصافي (سعر الطلب)</label>
-                            <input type="number" step="1" value={calcNetAmount(areasData.service_price, areasData.service_expenses)} readOnly className="w-full px-4 py-2 rounded-xl bg-slate-800/70 border border-cyan-700/40 text-cyan-200" />
-                          </div>
-                          <div>
-                            <label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label>
-                            <input name="amount_paid" type="number" step="1" value={areasData.amount_paid} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
-                          </div>
                         </div>
                         <div>
                           <label className="block text-sm font-medium text-slate-400 mb-1">حالة الطلب</label>
@@ -5512,18 +5726,6 @@ const PharmacyLicenses = () => {
                           <div>
                             <label className="block text-sm font-medium text-slate-400 mb-1">سعر الخدمة</label>
                             <input name="service_price" type="number" step="1" value={areasData.service_price} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
-                          </div>
-                          <div>
-                            <label className="block text-sm font-medium text-slate-400 mb-1">مصاريف الخدمة</label>
-                            <input name="service_expenses" type="number" step="1" value={areasData.service_expenses} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
-                          </div>
-                          <div>
-                            <label className="block text-sm font-medium text-cyan-300 mb-1">الصافي (سعر الطلب)</label>
-                            <input type="number" step="1" value={calcNetAmount(areasData.service_price, areasData.service_expenses)} readOnly className="w-full px-4 py-2 rounded-xl bg-slate-800/70 border border-cyan-700/40 text-cyan-200" />
-                          </div>
-                          <div>
-                            <label className="block text-sm font-medium text-slate-400 mb-1">المبلغ المدفوع</label>
-                            <input name="amount_paid" type="number" step="1" value={areasData.amount_paid} onChange={handleAreasChange} className="w-full px-4 py-2 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white" />
                           </div>
                         </div>
                         <div>

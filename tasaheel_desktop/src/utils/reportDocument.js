@@ -1,6 +1,7 @@
 /** بناء وطباعة/PDF لتقارير شركة تساهيل الرسمية */
 
 import { openHtmlDocument } from './openHtmlDocument'
+import { akTechCreditHtml } from './akTechBrand'
 import {
   computeColumnTotals,
   formatReportColumnTotal,
@@ -239,6 +240,7 @@ export const buildReportHtmlDocument = (opts) => {
     <span>${esc(companyName)} — جميع الحقوق محفوظة</span>
     <span>تم إنشاء التقرير آلياً من نظام تساهيل</span>
   </footer>
+  ${akTechCreditHtml({ logoHeight: 30, fontSize: 11, marginTop: 10 })}
 </div>`
 
   return `<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"/>

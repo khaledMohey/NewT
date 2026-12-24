@@ -18,6 +18,7 @@ import ManagerRegistrationRequestsList, {
 } from '../components/ManagerRegistrationRequestsList'
 import ReceiptNumberField from '../components/ReceiptNumberField'
 import { validateReceiptNumber, normalizeReceiptNumber } from '../utils/receiptNumber'
+import { formatMoneyDisplay } from '../utils/numberFormat'
 
 const SERVICE_TYPES = [
   { value: 'temporary', label: 'مدير مؤقت' },
@@ -419,7 +420,7 @@ export default function ManagerRegistrationPharmacyForm() {
                           {toDateInputValue(fd.available_register_date ?? rec.manager_needed_date) || '—'}
                         </td>
                         <td className="py-2.5 px-2 text-slate-300">
-                          {fd.salary_requested != null && fd.salary_requested !== '' ? String(fd.salary_requested) : '—'}
+                          {fd.salary_requested != null && fd.salary_requested !== '' ? formatMoneyDisplay(fd.salary_requested) : '—'}
                         </td>
                         <td className="py-2.5 px-2 text-slate-400">
                           {REG_KIND_LABEL[fd.registration_kind] || (fd.registration_kind || '—')}
@@ -698,7 +699,7 @@ export default function ManagerRegistrationPharmacyForm() {
                   <dt className="text-slate-500">الراتب المطلوب</dt>
                   <dd>
                     {managerPreview.fd.salary_requested != null && managerPreview.fd.salary_requested !== ''
-                      ? String(managerPreview.fd.salary_requested)
+                      ? formatMoneyDisplay(managerPreview.fd.salary_requested)
                       : '—'}
                   </dd>
                 </div>

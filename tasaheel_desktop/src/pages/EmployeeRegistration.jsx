@@ -1,9 +1,18 @@
 import { useState, useEffect } from 'react'
 import { useAuth } from '../contexts/AuthContext'
-import { DASHBOARD_PERMISSIONS } from '../config/dashboardPermissions'
+import {
+  DASHBOARD_PERMISSIONS,
+  LEGAL_CONSULTATION_SECTIONS,
+  PHARMACY_LICENSE_PARENT,
+  PHARMACY_LICENSE_SECTIONS,
+  expandLegacyPharmacyPermissions,
+  permissionLabel,
+  togglePharmacyLicensePermission,
+} from '../config/dashboardPermissions'
 import axios from 'axios'
 import { branchUserLabelAr } from '../utils/branchLabels'
 import { deleteEmployeeProfileFileAdmin, getEmployeeProfileAdmin, updateEmployeeProfileAdmin } from '../api/dataApi'
+import { useFlashSuccess } from '../contexts/ToastContext'
 
 const api = () => {
   const base = import.meta.env.VITE_API_URL || 'http://localhost:8000'
@@ -30,6 +39,7 @@ const EmployeeRegistration = () => {
   const [fetching, setFetching] = useState(true)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
+  useFlashSuccess(success)
   const [formData, setFormData] = useState({
     username: '',
     password: '',
@@ -115,7 +125,7 @@ const EmployeeRegistration = () => {
         role: 'Employee',
         branch: (window.electronAPI && !apiMode) ? formData.branch : normalizeBranchForApi(formData.branch),
         is_active: formData.is_active,
-        permissions: formData.permissions,
+        permissions: expandLegacyPharmacyPermissions(formData.permissions),
       }
       if (window.electronAPI && !apiMode) {
         const id = 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => {
@@ -153,7 +163,7 @@ const EmployeeRegistration = () => {
         username: editModal.username,
         branch: (window.electronAPI && !apiMode) ? editModal.branch : normalizeBranchForApi(editModal.branch),
         is_active: editModal.is_active,
-        permissions: editModal.permissions,
+        permissions: expandLegacyPharmacyPermissions(editModal.permissions || []),
       }
       if (editModal.password) {
         payload.password = editModal.password
@@ -305,9 +315,64 @@ const EmployeeRegistration = () => {
     }
   }
 
-  const togglePermission = (list, code, setter) => {
-    const next = list.includes(code) ? list.filter(p => p !== code) : [...list, code]
-    setter(next)
+  const renderPermissionPicker = (permissions, onChange) => {
+    const selected = expandLegacyPharmacyPermissions(permissions || [])
+    return (
+      <div className="space-y-2 max-h-64 overflow-y-auto p-3 rounded-xl bg-slate-800/30 border border-slate-600/30">
+        <div className="flex flex-wrap gap-2">
+          {DASHBOARD_PERMISSIONS.map((p) => (
+            <label key={p.code} className="flex items-center gap-2 cursor-pointer px-3 py-2 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 border border-slate-600/30 hover:border-cyan-500/30 transition-all">
+              <input
+                type="checkbox"
+                checked={p.code === PHARMACY_LICENSE_PARENT ? selected.includes(PHARMACY_LICENSE_PARENT) || PHARMACY_LICENSE_SECTIONS.some((section) => selected.includes(section.code)) : selected.includes(p.code)}
+                onChange={() => {
+                  if (p.code === PHARMACY_LICENSE_PARENT) onChange(togglePharmacyLicensePermission(selected, p.code))
+                  else onChange(selected.includes(p.code) ? selected.filter((item) => item !== p.code) : [...selected, p.code])
+                }}
+                className="rounded border-slate-500 text-cyan-500 focus:ring-cyan-500"
+              />
+              <span className="text-sm text-slate-200">{p.name}</span>
+            </label>
+          ))}
+        </div>
+        {(selected.includes(PHARMACY_LICENSE_PARENT) || PHARMACY_LICENSE_SECTIONS.some((section) => selected.includes(section.code))) && (
+          <div className="rounded-xl border border-cyan-500/20 bg-slate-900/40 p-3 space-y-2">
+            <p className="text-xs text-cyan-200">أقسام صفحة التراخيص والاستشارات القانونية</p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              {PHARMACY_LICENSE_SECTIONS.map((section) => (
+                <label key={section.code} className="flex items-center gap-2 cursor-pointer px-2 py-1.5 rounded-lg bg-slate-800/60">
+                  <input
+                    type="checkbox"
+                    checked={selected.includes(section.code)}
+                    onChange={() => onChange(togglePharmacyLicensePermission(selected, section.code))}
+                    className="rounded border-slate-500 text-cyan-500"
+                  />
+                  <span className="text-xs text-slate-200">{section.name}</span>
+                </label>
+              ))}
+            </div>
+            {selected.includes('pharmacy-licenses.legal') && (
+              <div className="pt-2 border-t border-white/10 space-y-2">
+                <p className="text-xs text-slate-300">نماذج الاستشارات القانونية</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {LEGAL_CONSULTATION_SECTIONS.map((section) => (
+                    <label key={section.code} className="flex items-center gap-2 cursor-pointer px-2 py-1.5 rounded-lg bg-slate-800/60">
+                      <input
+                        type="checkbox"
+                        checked={selected.includes(section.code)}
+                        onChange={() => onChange(togglePharmacyLicensePermission(selected, section.code))}
+                        className="rounded border-slate-500 text-cyan-500"
+                      />
+                      <span className="text-xs text-slate-200">{section.name}</span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    )
   }
 
   if (!user || user.role !== 'Admin') {
@@ -348,7 +413,7 @@ const EmployeeRegistration = () => {
         </div>
 
         {error && <div className="mb-6 p-4 rounded-xl bg-red-500/20 border border-red-400/30 text-red-200 flex items-center gap-3"><svg className="w-5 h-5 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" /></svg>{error}</div>}
-        {success && <div className="mb-6 p-4 rounded-xl bg-emerald-500/20 border border-emerald-400/30 text-emerald-200 flex items-center gap-3"><svg className="w-5 h-5 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20"><path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.707-9.293a1 1 0 00-1.414-1.414L9 10.586 7.707 9.293a1 1 0 00-1.414 1.414l2 2a1 1 0 001.414 0l4-4z" clipRule="evenodd" /></svg>{success}</div>}
+        {null}
 
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-8">
           {/* Form Card */}
@@ -380,14 +445,7 @@ const EmployeeRegistration = () => {
               </div>
               <div>
                 <label className="block text-sm font-medium text-slate-300 mb-2">الصلاحيات</label>
-                <div className="flex flex-wrap gap-2 max-h-36 overflow-y-auto p-3 rounded-xl bg-slate-800/30 border border-slate-600/30">
-                  {DASHBOARD_PERMISSIONS.map(p => (
-                    <label key={p.code} className="flex items-center gap-2 cursor-pointer px-3 py-2 rounded-lg bg-slate-700/50 hover:bg-slate-600/50 border border-slate-600/30 hover:border-cyan-500/30 transition-all">
-                      <input type="checkbox" checked={formData.permissions.includes(p.code)} onChange={() => togglePermission(formData.permissions, p.code, perms => setFormData(x => ({ ...x, permissions: perms })))} className="rounded border-slate-500 text-cyan-500 focus:ring-cyan-500" />
-                      <span className="text-sm text-slate-200">{p.name}</span>
-                    </label>
-                  ))}
-                </div>
+                {renderPermissionPicker(formData.permissions, (perms) => setFormData((x) => ({ ...x, permissions: perms })))}
               </div>
               <label className="flex items-center gap-3 cursor-pointer">
                 <input type="checkbox" checked={formData.is_active} onChange={e => setFormData(p => ({ ...p, is_active: e.target.checked }))} className="rounded border-slate-500 text-cyan-500 focus:ring-cyan-500" />
@@ -420,7 +478,7 @@ const EmployeeRegistration = () => {
                           </div>
                         </div>
                         {Array.isArray(emp.permissions) && emp.permissions.length > 0 && (
-                          <p className="text-xs text-slate-500 mt-2 truncate">الصلاحيات: {emp.permissions.slice(0, 3).join('، ')}{emp.permissions.length > 3 ? '...' : ''}</p>
+                          <p className="text-xs text-slate-500 mt-2 truncate">الصلاحيات: {emp.permissions.slice(0, 3).map(permissionLabel).join('، ')}{emp.permissions.length > 3 ? '...' : ''}</p>
                         )}
                       </div>
                       <span className={`px-3 py-1.5 rounded-lg text-xs font-medium ${(emp.is_active === 1 || emp.is_active === true) ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30' : 'bg-red-500/20 text-red-300 border border-red-500/30'}`}>
@@ -476,14 +534,7 @@ const EmployeeRegistration = () => {
               {(apiMode || !window.electronAPI) && (
                 <div>
                   <label className="block text-sm font-medium text-slate-300 mb-1">الصلاحيات</label>
-                  <div className="flex flex-wrap gap-2 max-h-32 overflow-y-auto p-3 rounded-xl bg-slate-800/30 border border-slate-600/30">
-                    {DASHBOARD_PERMISSIONS.map(p => (
-                      <label key={p.code} className="flex items-center gap-2 cursor-pointer px-2 py-1.5 rounded-lg bg-slate-700/50 hover:bg-slate-600/50">
-                        <input type="checkbox" checked={(editModal.permissions || []).includes(p.code)} onChange={() => togglePermission(editModal.permissions || [], p.code, perms => setEditModal(x => ({ ...x, permissions: perms })))} className="rounded text-cyan-500" />
-                        <span className="text-xs text-slate-200">{p.name}</span>
-                      </label>
-                    ))}
-                  </div>
+                  {renderPermissionPicker(editModal.permissions || [], (perms) => setEditModal((x) => ({ ...x, permissions: perms })))}
                 </div>
               )}
               <label className="flex items-center gap-2 cursor-pointer">

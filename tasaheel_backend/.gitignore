@@ -34,6 +34,8 @@ db.sqlite3-journal
 # Environment
 .env
 .env.local
+.env.test
+.env.production
 
 # IDE
 .vscode/

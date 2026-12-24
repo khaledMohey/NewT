@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { uploadPunchTimeFile } from '../../api/dataApi'
+import { formatMoneyDisplay } from '../../utils/numberFormat'
 
 const PunchTimeUpload = () => {
   const navigate = useNavigate()
@@ -106,7 +107,7 @@ const PunchTimeUpload = () => {
                 {unmatchedCount > 0 && (
                   <span className="text-amber-400 text-sm">⚠ {unmatchedCount} موظف غير مرتبط بملف مالي — أضفهم في ملف الموظف المالي برقم الموظف من البصمة وأجر الساعة حتى تُحتسب الإضافات والخصومات والسلف</span>
                 )}
-                <span className="text-cyan-400 font-bold">إجمالي صافي: {totalNet.toFixed(2)} ج.م</span>
+                <span className="text-cyan-400 font-bold">إجمالي صافي: {formatMoneyDisplay(totalNet)} ج.م</span>
               </div>
             </div>
 
@@ -138,12 +139,12 @@ const PunchTimeUpload = () => {
                       <td className="py-2 px-2 text-slate-300">{r.worked_hours}</td>
                       <td className="py-2 px-2 text-slate-300">{r.late_minutes}</td>
                       <td className="py-2 px-2 text-slate-300">{r.absent_days}</td>
-                      <td className="py-2 px-2 text-red-400/80">{(r.late_deduction || 0).toFixed(2)}</td>
-                      <td className="py-2 px-2 text-red-400/80">{(r.absence_deduction || 0).toFixed(2)}</td>
-                      <td className="py-2 px-2 text-emerald-400/80">{(r.bonuses || 0).toFixed(2)}</td>
-                      <td className="py-2 px-2 text-red-400/80">{(r.deductions || 0).toFixed(2)}</td>
-                      <td className="py-2 px-2 text-red-400/80">{(r.advances || 0).toFixed(2)}</td>
-                      <td className="py-2 px-2 font-semibold text-cyan-300">{(r.net_salary || 0).toFixed(2)}</td>
+                      <td className="py-2 px-2 text-red-400/80">{formatMoneyDisplay((r.late_deduction || 0))}</td>
+                      <td className="py-2 px-2 text-red-400/80">{formatMoneyDisplay((r.absence_deduction || 0))}</td>
+                      <td className="py-2 px-2 text-emerald-400/80">{formatMoneyDisplay((r.bonuses || 0))}</td>
+                      <td className="py-2 px-2 text-red-400/80">{formatMoneyDisplay((r.deductions || 0))}</td>
+                      <td className="py-2 px-2 text-red-400/80">{formatMoneyDisplay((r.advances || 0))}</td>
+                      <td className="py-2 px-2 font-semibold text-cyan-300">{formatMoneyDisplay((r.net_salary || 0))}</td>
                     </tr>
                   ))}
                 </tbody>

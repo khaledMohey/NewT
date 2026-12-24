@@ -13,6 +13,10 @@ import {
 import TimestampedNotesBlock from '../components/TimestampedNotesBlock'
 import ReceiptNumberField from '../components/ReceiptNumberField'
 import { validateReceiptNumber } from '../utils/receiptNumber'
+import { useAuth } from '../contexts/AuthContext'
+import { canSeeLegalConsultationOption } from '../config/dashboardPermissions'
+import { useFlashSuccess } from '../contexts/ToastContext'
+import WhatsAppSendButton from '../components/WhatsAppSendButton'
 
 const generateUUID = () => {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
@@ -227,6 +231,8 @@ const initialCompanyFormationData = {
 const FULFILLMENT_ORDER_STORAGE_KEY = 'tasaheel.legalConsultations.fulfillmentOrder.v1'
 
 const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
+  const { user, permissions } = useAuth()
+  const visibleOptions = OPTIONS.filter((opt) => canSeeLegalConsultationOption(permissions, user?.role, opt.id))
   const [selectedOption, setSelectedOption] = useState(null)
   const [savedRecords, setSavedRecords] = useState([])
   const [recordsSearch, setRecordsSearch] = useState('')
@@ -244,6 +250,7 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
+  useFlashSuccess(success)
   const [sortOrder, setSortOrder] = useState('newest_first') // newest_first | oldest_first
   const [fulfillmentOrderMap, setFulfillmentOrderMap] = useState(() => {
     try {
@@ -286,14 +293,14 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
   }
 
   const sortedRecords = useMemo(() => {
-    let list = savedRecords
+    let list = savedRecords.filter((r) => canSeeLegalConsultationOption(permissions, user?.role, r.consultation_type))
     if (selectedOption?.id) {
       list = list.filter((r) => r.consultation_type === selectedOption.id)
     }
     const dateKey = (r) => (r.updated_at || r.created_at || '').toString()
     const sorted = [...list].sort((a, b) => dateKey(b).localeCompare(dateKey(a)))
     return sortOrder === 'oldest_first' ? sorted.reverse() : sorted
-  }, [savedRecords, sortOrder, selectedOption])
+  }, [savedRecords, sortOrder, selectedOption, permissions, user?.role])
 
   const fetchSavedRecords = async (search) => {
     const q = (search !== undefined ? search : recordsSearch).trim()
@@ -349,10 +356,18 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
   }, [branchFilter])
 
   useEffect(() => {
+    if (selectedOption && !visibleOptions.some((opt) => opt.id === selectedOption.id)) {
+      setSelectedOption(null)
+      setSelectedRecord(null)
+    }
+  }, [selectedOption, visibleOptions.map((opt) => opt.id).join('|')])
+
+  useEffect(() => {
     if (initialRecord?.id) {
+      if (!canSeeLegalConsultationOption(permissions, user?.role, initialRecord.consultation_type)) return
       setSelectedRecord(initialRecord)
       if (initialRecord.consultation_type) {
-        const opt = OPTIONS.find(o => o.id === initialRecord.consultation_type)
+        const opt = visibleOptions.find(o => o.id === initialRecord.consultation_type)
         if (opt) setSelectedOption(opt)
       }
     }
@@ -361,7 +376,7 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
   useEffect(() => {
     if (selectedRecord) {
       if (selectedRecord.consultation_type) {
-        const opt = OPTIONS.find(o => o.id === selectedRecord.consultation_type)
+        const opt = visibleOptions.find(o => o.id === selectedRecord.consultation_type)
         if (opt) setSelectedOption(opt)
       }
       const mergedClient = migrateLegacyNotes(
@@ -451,7 +466,10 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
       const financeTitle = `استشارات قانونية - ${consultationLabel}`
       const res = await dataApi.updateLegalConsultation(selectedRecord.id, payload)
       if (res?.success) {
-        const syncPayload = dataApi.legalConsultationFinanceSyncPayload(payload.net_amount, payload.paid_amount, clientPayload)
+        const syncPayload = dataApi.legalConsultationFinanceSyncPayload(payload.net_amount, payload.paid_amount, clientPayload, {
+          service_gross: payload.price,
+          service_expenses: payload.service_expenses,
+        })
         const finUp = await dataApi.syncFinancePharmacyLegalAwaitingTreasury({
           moduleKey: 'legal_consultation',
           requestId: selectedRecord.id,
@@ -570,7 +588,10 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
         if (res?.success) {
           setClientNotesDraft('')
           setClientData(workingClient)
-          const syncPayload = dataApi.legalConsultationFinanceSyncPayload(payload.net_amount, payload.paid_amount, clientPayload)
+          const syncPayload = dataApi.legalConsultationFinanceSyncPayload(payload.net_amount, payload.paid_amount, clientPayload, {
+          service_gross: payload.price,
+          service_expenses: payload.service_expenses,
+        })
           const finUp = await dataApi.syncFinancePharmacyLegalAwaitingTreasury({
             moduleKey: 'legal_consultation',
             requestId: selectedRecord.id,
@@ -589,7 +610,10 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
         if (res?.success) {
           setClientNotesDraft('')
           setClientData(workingClient)
-          const syncPayload = dataApi.legalConsultationFinanceSyncPayload(payload.net_amount, payload.paid_amount, clientPayload)
+          const syncPayload = dataApi.legalConsultationFinanceSyncPayload(payload.net_amount, payload.paid_amount, clientPayload, {
+          service_gross: payload.price,
+          service_expenses: payload.service_expenses,
+        })
           const finUp = await dataApi.syncFinancePharmacyLegalAwaitingTreasury({
             moduleKey: 'legal_consultation',
             requestId: res.id,
@@ -652,9 +676,7 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
       {error && (
         <div className="mb-4 p-3 rounded-xl bg-red-500/20 border border-red-500/30 text-red-200 text-sm">{error}</div>
       )}
-      {success && (
-        <div className="mb-4 p-3 rounded-xl bg-green-500/20 border border-green-500/30 text-green-200 text-sm">{success}</div>
-      )}
+      {null}
       <form onSubmit={handleRegister} className="space-y-8">
         <div className="space-y-4">
           <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">بيانات المنشأة والشركاء</h3>
@@ -806,9 +828,7 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
       {error && (
         <div className="mb-4 p-3 rounded-xl bg-red-500/20 border border-red-500/30 text-red-200 text-sm">{error}</div>
       )}
-      {success && (
-        <div className="mb-4 p-3 rounded-xl bg-green-500/20 border border-green-500/30 text-green-200 text-sm">{success}</div>
-      )}
+      {null}
       <form onSubmit={handleRegister} className="space-y-8">
         <div className="space-y-4">
           <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">بيانات العميل</h3>
@@ -921,9 +941,7 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
       {error && (
         <div className="mb-4 p-3 rounded-xl bg-red-500/20 border border-red-500/30 text-red-200 text-sm">{error}</div>
       )}
-      {success && (
-        <div className="mb-4 p-3 rounded-xl bg-green-500/20 border border-green-500/30 text-green-200 text-sm">{success}</div>
-      )}
+      {null}
       <form onSubmit={handleRegister} className="space-y-8">
         <div className="space-y-4">
           <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">بيانات العميل</h3>
@@ -1009,9 +1027,7 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
       {error && (
         <div className="mb-4 p-3 rounded-xl bg-red-500/20 border border-red-500/30 text-red-200 text-sm">{error}</div>
       )}
-      {success && (
-        <div className="mb-4 p-3 rounded-xl bg-green-500/20 border border-green-500/30 text-green-200 text-sm">{success}</div>
-      )}
+      {null}
       <form onSubmit={handleRegister} className="space-y-8">
         <div className="space-y-4">
           <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">بيانات العميل</h3>
@@ -1100,9 +1116,7 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
       {error && (
         <div className="mb-4 p-3 rounded-xl bg-red-500/20 border border-red-500/30 text-red-200 text-sm">{error}</div>
       )}
-      {success && (
-        <div className="mb-4 p-3 rounded-xl bg-green-500/20 border border-green-500/30 text-green-200 text-sm">{success}</div>
-      )}
+      {null}
       <form onSubmit={handleRegister} className="space-y-6">
         <div className="space-y-4">
           <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">بيانات العميل</h3>
@@ -1234,13 +1248,22 @@ const LegalConsultations = ({ embedded = false, initialRecord = null }) => {
               طباعة A4
             </button>
           ) : null}
+          {selectedRecord?.id ? (
+            <WhatsAppSendButton
+              phone={clientData.client_phone}
+              filename="legal-request.pdf"
+              label="واتساب ملف الطلب"
+              className="print-hide px-4 py-2 rounded-xl bg-green-600 hover:bg-green-500 text-white text-sm font-medium disabled:opacity-50"
+              printSelector=".print-root"
+            />
+          ) : null}
         </div>
 
         {!selectedOption ? (
           <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-8 max-w-2xl">
             <h2 className="text-lg font-bold text-cyan-200 mb-4">اختر النموذج</h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              {OPTIONS.map((opt) => (
+              {visibleOptions.map((opt) => (
                 <button
                   key={opt.id}
                   type="button"

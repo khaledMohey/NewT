@@ -19,6 +19,7 @@ import ManagerRegistrationRequestsList, {
 } from '../components/ManagerRegistrationRequestsList'
 import ReceiptNumberField from '../components/ReceiptNumberField'
 import { validateReceiptNumber, normalizeReceiptNumber } from '../utils/receiptNumber'
+import { formatMoneyDisplay } from '../utils/numberFormat'
 
 const GOVERNORATE_OPTIONS = [
   'القاهرة', 'الجيزة', 'القليوبية', 'الإسكندرية', 'البحيرة', 'كفر الشيخ', 'الدقهلية',
@@ -454,7 +455,7 @@ export default function ManagerRegistrationPharmacistForm() {
                         <td className="py-2.5 px-2 text-slate-600">
                           {PHARMACY_SERVICE_LABEL[fd.service_type] || (fd.service_type || '—')}
                         </td>
-                        <td className="py-2.5 px-2 text-slate-700">{fd.salary != null && fd.salary !== '' ? String(fd.salary) : '—'}</td>
+                        <td className="py-2.5 px-2 text-slate-700">{fd.salary != null && fd.salary !== '' ? formatMoneyDisplay(fd.salary) : '—'}</td>
                         <td className="py-2.5 px-2 text-slate-600 whitespace-nowrap">
                           {rec.manager_needed_date || fd.manager_needed_date || '—'}
                         </td>

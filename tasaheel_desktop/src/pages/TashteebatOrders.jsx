@@ -7,6 +7,9 @@ import BranchFilter from '../components/BranchFilter'
 import NeighborhoodSelect from '../components/NeighborhoodSelect'
 import ReceiptNumberField from '../components/ReceiptNumberField'
 import { validateReceiptNumber } from '../utils/receiptNumber'
+import { formatMoneyDisplay } from '../utils/numberFormat'
+import { useFlashSuccess } from '../contexts/ToastContext'
+import WhatsAppSendButton from '../components/WhatsAppSendButton'
 
 const getTodayDate = () => new Date().toISOString().split('T')[0]
 
@@ -71,6 +74,7 @@ const TashteebatOrders = () => {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const [success, setSuccess] = useState('')
+  useFlashSuccess(success)
   const [sortOrder, setSortOrder] = useState('newest_first')
 
   const tashteebatRecords = useMemo(() => {
@@ -329,7 +333,7 @@ const TashteebatOrders = () => {
           <div className="lg:col-span-3">
             <div className="rounded-2xl bg-slate-800/50 border border-white/10 p-6">
               {error && <div className="mb-4 p-3 rounded-xl bg-red-500/20 border border-red-500/30 text-red-200 text-sm">{error}</div>}
-              {success && <div className="mb-4 p-3 rounded-xl bg-green-500/20 border border-green-500/30 text-green-200 text-sm">{success}</div>}
+              {null}
               <form onSubmit={handleRegister} className="space-y-8">
                 <div className="space-y-4">
                   <h3 className="text-lg font-bold text-cyan-200 border-b border-cyan-500/30 pb-2">بيانات العميل</h3>
@@ -371,7 +375,7 @@ const TashteebatOrders = () => {
                     <div>
                       <label className="block text-sm font-medium text-slate-400 mb-1">صافي المبلغ في الماليات</label>
                       <div className="w-full px-4 py-2 rounded-xl bg-slate-900/50 border border-slate-600/40 text-cyan-200 font-medium">
-                        {calcNetAmount(clientData.service_price, clientData.service_expenses).toFixed(2)}
+                        {formatMoneyDisplay(calcNetAmount(clientData.service_price, clientData.service_expenses))}
                       </div>
                       <p className="text-xs text-slate-500 mt-1">الصافي = قيمة الخدمة − مصاريف الخدمة (لا يقل عن صفر)</p>
                     </div>
@@ -482,6 +486,14 @@ const TashteebatOrders = () => {
                   <button type="submit" disabled={loading} className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-bold disabled:opacity-50">
                     {loading ? 'جاري الحفظ...' : 'التسجيل'}
                   </button>
+                  {selectedRecord?.id ? (
+                    <WhatsAppSendButton
+                      phone={clientData.client_phone}
+                      filename="customer-request.pdf"
+                      label="واتساب ملف الطلب"
+                      className="mt-2 w-full py-3 rounded-xl bg-green-600 hover:bg-green-500 text-white font-bold disabled:opacity-50"
+                    />
+                  ) : null}
                 </div>
               </form>
             </div>

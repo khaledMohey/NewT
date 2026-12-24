@@ -71,14 +71,9 @@ def _call(view_fn, method, path, data=None, pk=None, user=None, **url_kwargs):
 
 
 def _treasury_balance():
-    bal = 0.0
-    for tx in TreasuryTransaction.objects.order_by('created_at', 'id'):
-        eff = core_views._treasury_effective_amount(tx)
-        if tx.transaction_type == 'deposit':
-            bal += eff
-        elif tx.transaction_type == 'expense':
-            bal -= eff
-    return round(bal, 2)
+    req = factory.get('/treasury/summary/')
+    force_authenticate(req, user=_user())
+    return float(core_views.treasury_summary(req).data.get('current_balance', 0))
 
 
 def _cleanup(order_id):
@@ -127,7 +122,7 @@ def test_payment_and_expense_treasury():
     _assert(add_pay.status_code == 200 and add_pay.data.get('success') is not False, 'add payment')
 
     bal_after_pay = _treasury_balance()
-    _assert(abs(bal_after_pay - (bal_before + pay_amount)) < 0.02, 'treasury increased by payment')
+    _assert(abs(bal_after_pay - (bal_before + pay_amount - service_budget)) < 0.02, 'treasury reflects payment minus service budget')
 
     tx_resp = _call(
         core_views.finance_request_transactions,
@@ -168,6 +163,11 @@ def test_payment_and_expense_treasury():
     ).order_by('-created_at').first()
     _assert(treas_exp is not None, 'treasury expense row created')
 
+    req_summ = factory.get('/treasury/summary/')
+    force_authenticate(req_summ, user=_user())
+    summ_after_exp = core_views.treasury_summary(req_summ).data
+    _assert(float(summ_after_exp.get('total_expenses') or 0) >= exp_amount - 0.02, 'treasury expenses include client-money withdrawal')
+
     tx_resp2 = _call(
         core_views.finance_request_transactions,
         'GET',
@@ -176,25 +176,19 @@ def test_payment_and_expense_treasury():
         request_id=order_id,
     )
     totals2 = tx_resp2.data.get('totals') or {}
-    _assert(abs(float(totals2.get('total_expenses') or 0) - exp_amount) < 0.02, 'total_expenses = recorded only')
+    _assert(abs(float(totals2.get('total_expenses') or 0) - exp_amount) < 0.02, 'recorded client expense saved')
     _assert(
-        abs(float(totals2.get('total_service_expenses') or 0) - (service_budget + exp_amount)) < 0.02,
-        'service_expenses on order includes expense amount',
+        abs(float(totals2.get('total_service_expenses') or 0) - service_budget) < 0.02,
+        'service budget stays on the request',
     )
     _assert(
-        abs(float(totals2.get('client_money_remaining_with_us') or 0) - (pay_amount - exp_amount)) < 0.02,
-        'client money remaining = paid - recorded',
+        abs(float(totals2.get('client_money_remaining_with_us') or 0) - (pay_amount - max(service_budget, exp_amount))) < 0.02,
+        'client money remaining = paid - service costs',
     )
     expenses2 = tx_resp2.data.get('expenses') or []
-    virtual2 = [e for e in expenses2 if str(e.get('id', '')).startswith('service-expense-budget')]
-    _assert(len(virtual2) == 0, 'no virtual service budget after recorded expense')
-
-    idx = FinanceRequestIndex.objects.filter(module_key='office_service', request_id=order_id).first()
-    ep_obj = json.loads(idx.extra_payload or '{}') if idx else {}
-    _assert(
-        abs(float(ep_obj.get('service_expenses') or 0) - (service_budget + exp_amount)) < 0.02,
-        'extra_payload service_expenses updated on order',
-    )
+    recorded = [e for e in expenses2 if not str(e.get('id', '')).startswith('service-expense-budget')]
+    _assert(len(recorded) == 1, 'recorded expense line shown')
+    _assert((recorded[0].get('payment_method') or '') == 'cash', 'recorded expense keeps cash method')
 
     _cleanup(order_id)
 
