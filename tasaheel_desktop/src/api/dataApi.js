@@ -2,6 +2,7 @@
  * Unified data API: uses Electron IPC when available, otherwise REST API.
  * Both Desktop and Web share the same PostgreSQL via Backend when configured.
  */
+import { rememberAccountNames } from '../utils/paymentMethods'
 import axios from 'axios'
 import { formatHistoryDisplayLabel } from '../utils/customerServiceLabels'
 import { inferTreasurySection } from '../utils/treasurySectionInfer'
@@ -591,7 +592,7 @@ export async function syncFinanceOfficeServiceAwaitingTreasury({
       pendRes = await createPendingTreasuryRequest({
         type: 'deposit',
         amount: treasuryDelta,
-        payment_method: paymentMethod === 'انستاباى' || paymentMethod === 'bank' ? 'bank' : 'cash',
+        payment_method: /^a\d+$/.test(paymentMethod) ? paymentMethod : paymentMethod === 'انستاباى' || paymentMethod === 'bank' ? 'bank' : 'cash',
         from_page: 'خدمات مكتبية',
         linked_module_key: 'office_service',
         linked_request_id: rid,
@@ -2085,6 +2086,39 @@ export const getTreasuryTransactions = async (search = '', branchFilter = null, 
   })
 }
 
+// Extra money accounts. Offline the desktop reads its synced copy; adding and renaming need the server.
+export const getPaymentAccounts = async (branchFilter = null) => {
+  if (isElectron() && !(await useApiForData())) {
+    const rows = (await window.electronAPI.dbGetPaymentAccounts?.(branchFilter)) || []
+    rememberAccountNames(rows)
+    return rows
+  }
+  try {
+    const { data } = await api().get('/api/core/payment-accounts/', { params: { branch: branchFilter || '' } })
+    const rows = Array.isArray(data) ? data : []
+    rememberAccountNames(rows)
+    if (isElectron()) await window.electronAPI.dbSavePaymentAccounts?.(rows)
+    return rows
+  } catch {
+    return []
+  }
+}
+
+const paymentAccountRequest = async (request) => {
+  try {
+    const { data } = await request()
+    return data
+  } catch (err) {
+    return { success: false, error: err?.response?.data?.error || getNetworkErrorMessage(err) }
+  }
+}
+
+export const savePaymentAccount = (code, name) => paymentAccountRequest(() => (code
+  ? api().patch(`/api/core/payment-accounts/${code}/`, { name })
+  : api().post('/api/core/payment-accounts/', { name })))
+
+export const deletePaymentAccount = (code) => paymentAccountRequest(() => api().delete(`/api/core/payment-accounts/${code}/`))
+
 export const createTreasuryTransaction = async (payload) => {
   const data = withUserContext(payload)
   if (isElectron() && !(await useApiForData())) {
@@ -2447,14 +2481,18 @@ export const approvePendingTreasuryRequest = async (req, branchFilter = null) =>
   if (isElectron() && !(await useApiForData())) {
     const r = typeof req === 'object' ? req : null
     if (!r) return { success: false, error: 'الطلب غير موجود' }
+    let expenseRecorded = false
     if (r.type === 'withdrawal' && r.linked_module_key && r.linked_request_id && r.expense_item) {
       const expRes = await addFinanceExpense(r.linked_module_key, r.linked_request_id, {
         amount: r.amount,
         expense_item: r.expense_item,
         expense_date: r.expense_date || todayLocal(),
         notes: r.expense_notes || '',
+        payment_method: r.payment_method || 'cash',
       })
       if (expRes?.success === false) return { success: false, error: expRes.error || 'فشل في إضافة المصروف' }
+      // The expense above already took the money from the treasury; a second movement would take it twice.
+      expenseRecorded = true
     }
     if (r.type === 'deposit' && String(r.linked_module_key || '').trim() === 'inventory_sale' && String(r.linked_request_id || '').trim()) {
       const inv = await window.electronAPI.dbApproveInventorySale(String(r.linked_request_id).trim())
@@ -2533,7 +2571,7 @@ export const approvePendingTreasuryRequest = async (req, branchFilter = null) =>
           await promoteOfficePendingDailyWithholding(payMk, ridDep)
         }
       }
-    } else {
+    } else if (!expenseRecorded) {
       const txRes = await createTreasuryTransaction({
         transaction_type: r.type === 'deposit' ? 'deposit' : 'expense',
         amount: r.amount,

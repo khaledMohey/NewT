@@ -13,6 +13,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from . import accounts
 from .models import (
     FinanceRequestIndex,
     OfficeServiceType,
@@ -311,6 +312,10 @@ def _purchase_total(qty, unit_cost):
 
 def _payment_method(value):
     raw = (value or 'cash').strip().lower()
+    if accounts.is_account_code(raw):
+        if raw not in accounts.active_codes():
+            raise ValueError('الحساب غير موجود')
+        return raw
     if raw in ('bank', 'انستاباى', 'انستاباي', 'visa', 'فيزا'):
         return 'bank'
     return 'cash'

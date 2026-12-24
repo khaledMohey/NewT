@@ -1,3 +1,4 @@
+import { accountMethodLabel } from './paymentMethods'
 import { formatMoneyDisplay } from './numberFormat'
 import { localDate } from './localDate'
 
@@ -26,6 +27,8 @@ const movementDate = (item) => localDate(item?.payment_date || item?.expense_dat
 
 const methodLabel = (item) => {
   const raw = String(item?.payment_method || item?.method || '').trim().toLowerCase()
+  const account = accountMethodLabel(raw)
+  if (account) return account
   if (!raw) return '—'
   if (raw === 'bank' || raw.includes('بنك') || raw.includes('فيزا') || raw.includes('visa')) return 'بنك'
   if (raw === 'cash' || raw.includes('كاش') || raw.includes('نقد')) return 'كاش'
@@ -51,7 +54,7 @@ export function buildLicenseRequestStatementHtml({ details, request, transaction
       type: 'سداد',
       tone: 'pay',
       amount: Number(p.amount || 0),
-      reason: p.notes || (p.payment_method === 'bank' || p.method === 'bank' ? 'سداد بنكي' : 'سداد نقدي'),
+      reason: p.notes || (accountMethodLabel(p.payment_method || p.method) ? `سداد - ${accountMethodLabel(p.payment_method || p.method)}` : p.payment_method === 'bank' || p.method === 'bank' ? 'سداد بنكي' : 'سداد نقدي'),
       method: methodLabel(p),
     })),
     ...(transactions?.expenses || [])

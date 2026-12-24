@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import DataTable from './DataTable'
 import LoadingSpinner from './LoadingSpinner'
-import { getEmployeeClosingReport, getTreasurySummary, getTreasuryTransactions } from '../api/dataApi'
+import { getEmployeeClosingReport, getPaymentAccounts, getTreasurySummary, getTreasuryTransactions } from '../api/dataApi'
 import { branchLabelShortAr } from '../utils/branchLabels'
+import { accountMethodLabel } from '../utils/paymentMethods'
+import { excludeRequestExpenseRows } from '../utils/requestExpenseRows'
 import { formatMoneyDisplay } from '../utils/numberFormat'
 import { localDate, todayLocal } from '../utils/localDate'
 const todayStr = () => todayLocal()
@@ -25,7 +27,7 @@ const MODULE_AR = {
 }
 
 const moduleLabel = (k) => MODULE_AR[k] || k || '—'
-const paymentMethodLabel = (m) => (m === 'cash' ? 'كاش' : m === 'bank' ? 'بنك' : 'غير محدد')
+const paymentMethodLabel = (m) => accountMethodLabel(m) || (m === 'cash' ? 'كاش' : m === 'bank' ? 'بنك' : 'غير محدد')
 const branchLabelAr = (b) => {
   if (!b) return 'كل الفروع'
   return branchLabelShortAr(b) || b
@@ -40,15 +42,18 @@ const DailyClosingTab = ({ branchFilter, showToast }) => {
   const [requestPayments, setRequestPayments] = useState([])
   const [requestExpenses, setRequestExpenses] = useState([])
   const [closingReport, setClosingReport] = useState(null)
+  const [accounts, setAccounts] = useState([])
 
   const load = useCallback(async () => {
     setLoading(true)
     try {
-      const [trx, summary, reportBase] = await Promise.all([
+      const [trx, summary, reportBase, accountRows] = await Promise.all([
         getTreasuryTransactions('', branchFilter),
         getTreasurySummary(branchFilter),
         getEmployeeClosingReport({ dateFrom, dateTo, username: '', branchFilter }),
+        getPaymentAccounts(branchFilter),
       ])
+      setAccounts(accountRows.filter((a) => !a.builtin))
 
       const usersWithActivity = (reportBase?.by_employee || [])
         .filter((x) => Number(x?.payments_total || 0) > 0 || Number(x?.expenses_total || 0) > 0)
@@ -61,7 +66,6 @@ const DailyClosingTab = ({ branchFilter, showToast }) => {
       )
 
       const payMap = new Map()
-      const expMap = new Map()
       details.forEach((r) => {
         const selected = r?.selected
         if (!selected) return
@@ -69,17 +73,14 @@ const DailyClosingTab = ({ branchFilter, showToast }) => {
           const key = String(p.id || `${p.module_key}-${p.request_id}-${p.payment_date}-${p.amount}`)
           if (!payMap.has(key)) payMap.set(key, p)
         })
-        ;(selected.expenses || []).forEach((e) => {
-          const key = String(e.id || `${e.module_key}-${e.request_id}-${e.expense_date}-${e.amount}`)
-          if (!expMap.has(key)) expMap.set(key, e)
-        })
       })
 
       setTreasuryTransactions(Array.isArray(trx) ? trx : [])
       setTreasurySummary(summary || null)
       setClosingReport(reportBase || null)
       setRequestPayments(Array.from(payMap.values()))
-      setRequestExpenses(Array.from(expMap.values()))
+      // every expense in the period, including ones by users with no collections
+      setRequestExpenses(reportBase?.expenses || [])
     } catch (err) {
       showToast?.(err?.message || 'تعذر تحميل تقفيل اليوم', 'error')
     } finally {
@@ -106,16 +107,24 @@ const DailyClosingTab = ({ branchFilter, showToast }) => {
     [treasuryTransactions, inRange]
   )
 
+  // A request expense also has a treasury row; count that money once, under request expenses.
+  const otherTreasuryOut = useMemo(() => excludeRequestExpenseRows(treasuryOut, requestExpenses), [treasuryOut, requestExpenses])
+
   const totals = useMemo(() => {
     const reqIn = requestPayments.reduce((s, r) => s + Number(r.amount || 0), 0)
     const trIn = treasuryIn.reduce((s, r) => s + Number(r.amount || 0), 0)
     const reqOut = requestExpenses.reduce((s, r) => s + Number(r.amount || 0), 0)
-    const trOut = treasuryOut.reduce((s, r) => s + Number(r.amount || 0), 0)
+    const trOut = otherTreasuryOut.rows.reduce((s, r) => s + Number(r.amount || 0), 0)
     const cashTrIn = treasuryIn.filter((r) => r.payment_method === 'cash').reduce((s, r) => s + Number(r.amount || 0), 0)
     const bankTrIn = treasuryIn.filter((r) => r.payment_method === 'bank').reduce((s, r) => s + Number(r.amount || 0), 0)
     const cashTrOut = treasuryOut.filter((r) => r.payment_method === 'cash').reduce((s, r) => s + Number(r.amount || 0), 0)
     const bankTrOut = treasuryOut.filter((r) => r.payment_method === 'bank').reduce((s, r) => s + Number(r.amount || 0), 0)
-    const unknownReqOut = reqOut
+    // only expenses with no treasury row: the others are already in cashTrOut / bankTrOut
+    const unknownReqOut = otherTreasuryOut.unmatched.reduce((s, r) => s + Number(r.amount || 0), 0)
+    const sumFor = (rows, code) => rows.filter((r) => r.payment_method === code).reduce((s, r) => s + Number(r.amount || 0), 0)
+    const accountRows = accounts
+      .map((a) => ({ code: a.code, name: a.name, in: sumFor(treasuryIn, a.code), out: sumFor(treasuryOut, a.code), now: Number(a.balance || 0) }))
+      .filter((a) => a.in || a.out || a.now)
     const cashDelta = cashTrIn - cashTrOut - unknownReqOut
     const bankDelta = bankTrIn - bankTrOut
     return {
@@ -126,10 +135,12 @@ const DailyClosingTab = ({ branchFilter, showToast }) => {
       cashPeriodIn: cashTrIn,
       bankPeriodIn: bankTrIn,
       cashDelta, bankDelta,
+      accountRows,
+      accountPeriodIn: accountRows.reduce((s, a) => s + a.in, 0),
       expectedCashNow: Number(treasurySummary?.total_cash || 0),
       expectedBankNow: Number(treasurySummary?.total_bank || 0),
     }
-  }, [requestPayments, treasuryIn, requestExpenses, treasuryOut, treasurySummary])
+  }, [requestPayments, treasuryIn, requestExpenses, treasuryOut, otherTreasuryOut, treasurySummary, accounts])
 
   const printA4 = () => {
     const payload = document.getElementById('daily-closing-print-root')
@@ -194,9 +205,14 @@ const DailyClosingTab = ({ branchFilter, showToast }) => {
             </div>
             <div className="rounded-lg border border-violet-500/40 bg-violet-100/90 p-3">
               <p className="text-xs font-semibold text-violet-800">إجمالي تحصيل الفترة</p>
-              <p className="text-2xl font-bold text-violet-900">{money(Number(totals.cashPeriodIn || 0) + Number(totals.bankPeriodIn || 0))}</p>
+              <p className="text-2xl font-bold text-violet-900">{money(Number(totals.cashPeriodIn || 0) + Number(totals.bankPeriodIn || 0) + totals.accountPeriodIn)}</p>
             </div>
           </div>
+          {totals.accountRows.map((a) => (
+            <p key={a.code} className="mt-2 text-sm text-slate-700">
+              <strong>{a.name}</strong> — داخل: {money(a.in)} | خارج: {money(a.out)} | الرصيد الحالي: {money(a.now)}
+            </p>
+          ))}
         </div>
 
         <div className="daily-print-card daily-print-avoid rounded-xl border border-emerald-500/30 bg-slate-900/40 p-4">
@@ -232,7 +248,7 @@ const DailyClosingTab = ({ branchFilter, showToast }) => {
         </div>
 
         <div className="daily-print-card daily-print-avoid rounded-xl border border-rose-500/30 bg-slate-900/40 p-4">
-          <h3 className="text-base font-bold text-rose-200 mb-2">الخارج — حركات مصروف الخزنة</h3>
+          <h3 className="text-base font-bold text-rose-200 mb-2">الخارج — حركات مصروف الخزنة (بدون مصروفات الطلبات)</h3>
           <DataTable
             columns={[
               { key: 'transaction_date', label: 'التاريخ', render: (v) => normDate(v) },
@@ -241,7 +257,7 @@ const DailyClosingTab = ({ branchFilter, showToast }) => {
               { key: 'notes', label: 'ملاحظات', render: (v) => v || '—' },
               { key: 'amount', label: 'المبلغ', render: (v) => money(v) },
             ]}
-            data={treasuryOut}
+            data={otherTreasuryOut.rows}
             emptyMessage={loading ? 'جاري التحميل...' : 'لا توجد مصروفات خزنة في الفترة'}
           />
           <p className="text-sm text-rose-300 mt-2">إجمالي مصروفات الخزنة: <strong>{money(totals.trOut)}</strong></p>

@@ -1,3 +1,5 @@
+import { accountMethodLabel } from '../utils/paymentMethods'
+import useMoneyAccounts from '../components/useMoneyAccounts'
 import { Fragment, useState, useEffect, useMemo, useRef } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import * as dataApi from '../api/dataApi'
@@ -740,6 +742,7 @@ const PharmacyLicenses = () => {
   const [financePaymentForm, setFinancePaymentForm] = useState({ amount: '', payment_date: todayLocal(), payment_method: 'cash', notes: '' })
   const [financeExpenseForm, setFinanceExpenseForm] = useState({ amount: '', expense_item: '', expense_date: todayLocal(), payment_method: 'cash', notes: '' })
   const [generalWithdrawForm, setGeneralWithdrawForm] = useState({ amount: '', category: '', payment_method: 'cash', notes: '' })
+  const moneyAccounts = useMoneyAccounts()
   const selectedLicenseLocked = isLicenseOperationsLocked(selectedLicense)
   const selectedFinanceLocked = isLicenseOperationsLocked(selectedFinanceRequest?._sourceRecord)
 
@@ -4449,6 +4452,11 @@ const PharmacyLicenses = () => {
                           <label className="flex items-center gap-1 text-slate-300 cursor-pointer text-sm">
                             <input type="radio" name="gen_wd_pm_list" checked={(generalWithdrawForm.payment_method || 'cash') === 'bank'} onChange={() => setGeneralWithdrawForm((p) => ({ ...p, payment_method: 'bank' }))} /> بنك
                           </label>
+                                {moneyAccounts.map((a) => (
+                                  <label key={a.code} className="flex items-center gap-1 text-slate-300 cursor-pointer text-sm">
+                                    <input type="radio" name="gen_wd_pm_list" checked={generalWithdrawForm.payment_method === a.code} onChange={() => setGeneralWithdrawForm((p) => ({ ...p, payment_method: a.code }))} /> {a.name}
+                                  </label>
+                                ))}
                         </div>
                         <textarea value={generalWithdrawForm.notes} onChange={(e) => setGeneralWithdrawForm((p) => ({ ...p, notes: e.target.value }))} rows={1} placeholder="ملاحظات" className="w-32 px-3 py-2 rounded-lg bg-slate-700/50 border border-slate-600/50 text-white text-sm" />
                         <button type="submit" className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-sm">إرسال طلب السحب</button>
@@ -4532,6 +4540,11 @@ const PharmacyLicenses = () => {
                                 <label className="flex items-center gap-1 text-slate-400 text-sm cursor-pointer">
                                   <input type="radio" name="fin_payment_method" checked={(financePaymentForm.payment_method || 'cash') === 'bank'} onChange={() => setFinancePaymentForm((p) => ({ ...p, payment_method: 'bank' }))} /> بنك
                                 </label>
+                                {moneyAccounts.map((a) => (
+                                  <label key={a.code} className="flex items-center gap-1 text-slate-300 cursor-pointer text-sm">
+                                    <input type="radio" name="fin_payment_method" checked={financePaymentForm.payment_method === a.code} onChange={() => setFinancePaymentForm((p) => ({ ...p, payment_method: a.code }))} /> {a.name}
+                                  </label>
+                                ))}
                               </div>
                               <button type="submit" disabled={treasurySubmitLoading} className="w-full py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-sm disabled:opacity-50">إضافة سداد</button>
                             </form>
@@ -4550,6 +4563,11 @@ const PharmacyLicenses = () => {
                                 <label className="flex items-center gap-1 text-slate-300 cursor-pointer">
                                   <input type="radio" name="exp_pm" checked={(financeExpenseForm.payment_method || 'cash') === 'bank'} onChange={() => setFinanceExpenseForm((p) => ({ ...p, payment_method: 'bank' }))} /> حساب بنكي
                                 </label>
+                                {moneyAccounts.map((a) => (
+                                  <label key={a.code} className="flex items-center gap-1 text-slate-300 cursor-pointer text-sm">
+                                    <input type="radio" name="exp_pm" checked={financeExpenseForm.payment_method === a.code} onChange={() => setFinanceExpenseForm((p) => ({ ...p, payment_method: a.code }))} /> {a.name}
+                                  </label>
+                                ))}
                               </div>
                               <button type="submit" disabled={treasurySubmitLoading} className="w-full py-2 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-sm disabled:opacity-50">إضافة مصروف</button>
                             </form>
@@ -4565,11 +4583,11 @@ const PharmacyLicenses = () => {
                               .sort((a, b) => (b.payment_date || b.expense_date || b.created_at || '').localeCompare(a.payment_date || a.expense_date || a.created_at || ''))
                               .map((item) => item._type === 'payment' ? (
                                 <div key={`p-${item.id}`} className="py-1.5 flex justify-between text-emerald-400/90">
-                                  <span>سداد: {formatMoneyDisplay(Number(item.amount || 0))} — {item.payment_date || '-'} — {item.payment_method === 'bank' ? 'بنك' : 'كاش'}</span>
+                                  <span>سداد: {formatMoneyDisplay(Number(item.amount || 0))} — {item.payment_date || '-'} — {accountMethodLabel(item.payment_method) || (item.payment_method === 'bank' ? 'بنك' : 'كاش')}</span>
                                 </div>
                               ) : (
                                 <div key={`e-${item.id}`} className="py-1.5 flex justify-between text-amber-400/90">
-                                  <span>مصروف: {formatMoneyDisplay(Number(item.amount || 0))} — {item.expense_item || '-'} — {item.expense_date || '-'} — {item.payment_method === 'bank' || item.method === 'بنك' ? 'بنك' : (item.payment_method === 'cash' || item.method === 'كاش' ? 'كاش' : '—')}</span>
+                                  <span>مصروف: {formatMoneyDisplay(Number(item.amount || 0))} — {item.expense_item || '-'} — {item.expense_date || '-'} — {accountMethodLabel(item.payment_method) ? accountMethodLabel(item.payment_method) : item.payment_method === 'bank' || item.method === 'بنك' ? 'بنك' : (item.payment_method === 'cash' || item.method === 'كاش' ? 'كاش' : '—')}</span>
                                 </div>
                               ))}
                             {((financeRequestTransactions?.payments?.length || 0) + (financeRequestTransactions?.expenses?.length || 0)) === 0 && (

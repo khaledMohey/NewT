@@ -125,6 +125,8 @@ urlpatterns = [
     path('employee-accounts/punch-upload/', views.employee_punch_upload),
     # Treasury
     path('treasury/summary/', views.treasury_summary),
+    path('payment-accounts/', views.payment_accounts),
+    path('payment-accounts/<str:code>/', views.payment_account_detail),
     path('treasury/transactions/', views.treasury_transactions),
     path('treasury/transactions/clear/', views.treasury_clear_transactions),
     path('treasury/transactions/<str:pk>/', views.treasury_transaction_detail),

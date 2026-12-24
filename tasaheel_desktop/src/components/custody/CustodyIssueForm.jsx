@@ -1,8 +1,9 @@
+import useMoneyAccounts from '../useMoneyAccounts'
 import { useEffect, useMemo, useState } from 'react'
 import { getCustodyEmployeeOptions, issueEmployeeCustody } from '../../api/dataApi'
 import { useAuth } from '../../contexts/AuthContext'
 import { useToast } from '../../contexts/ToastContext'
-import { getPaymentMethodLabel, loadPaymentMethods } from '../../utils/paymentMethods'
+import { accountMethodLabel, getPaymentMethodLabel, loadPaymentMethods } from '../../utils/paymentMethods'
 import { normalizeReceiptNumber } from '../../utils/receiptNumber'
 import { loadTreasuryLineItems } from '../../utils/treasuryLineItems'
 import { CUSTODY_TREASURY_SECTION } from '../../utils/custodyConstants'
@@ -33,6 +34,7 @@ const CustodyIssueForm = ({
   const [paymentMethod, setPaymentMethod] = useState('cash')
   const [category, setCategory] = useState('عهدة موظف')
   const [paymentMethods, setPaymentMethods] = useState([])
+  const moneyAccounts = useMoneyAccounts()
 
   useEffect(() => {
     getCustodyEmployeeOptions().then((list) => setProfiles(Array.isArray(list) ? list : []))
@@ -63,7 +65,7 @@ const CustodyIssueForm = ({
     purpose: (purpose || '').trim(),
     movementDate: movementDate || todayIso(),
     receiptNumber: normalizeReceiptNumber(receiptNumber),
-    paymentMethodLabel: getPaymentMethodLabel(paymentMethod),
+    paymentMethodLabel: accountMethodLabel(paymentMethod) || getPaymentMethodLabel(paymentMethod),
     category: (category || '').trim() || `عهدة موظف — ${name}`,
     createdBy: user?.username || '',
   })
@@ -249,6 +251,7 @@ const CustodyIssueForm = ({
             {(paymentMethods.length ? paymentMethods : [{ value: 'cash', label: 'كاش' }, { value: 'bank', label: 'بنك' }]).map((m) => (
               <option key={m.value} value={m.value}>{m.label || m.value}</option>
             ))}
+            {moneyAccounts.map((a) => <option key={a.code} value={a.code}>{a.name}</option>)}
           </select>
         </div>
       </div>

@@ -1038,6 +1038,9 @@ ipcMain.handle('db:reopenEmployeePayrollCycle', async (event, cycleId) => {
 })
 
 // Treasury
+ipcMain.handle('db:getPaymentAccounts', async (event, branchFilter) => (db ? db.getPaymentAccounts(branchFilter) : []))
+ipcMain.handle('db:savePaymentAccounts', async (event, rows) => db?.savePaymentAccounts(rows))
+
 ipcMain.handle('db:getTreasurySummary', async (event, branchFilter) => {
   if (!db) return { current_balance: 0, total_deposits: 0, total_expenses: 0, transactions_count: 0 }
   try {

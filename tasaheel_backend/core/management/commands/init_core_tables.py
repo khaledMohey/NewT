@@ -26,6 +26,7 @@ class Command(BaseCommand):
             else:
                 self._create_postgres(cursor)
                 change_log.install(cursor)
+            run_sql(cursor, 'CREATE TABLE IF NOT EXISTS payment_accounts (code VARCHAR(10) PRIMARY KEY, name VARCHAR(100) NOT NULL, active BOOLEAN NOT NULL DEFAULT TRUE)')
         self.stdout.write(self.style.SUCCESS('Done. Tables created.'))
 
     def _create_sqlite(self, cursor):

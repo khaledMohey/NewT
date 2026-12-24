@@ -13,6 +13,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
+from . import accounts
 from .models import (
     InventoryProduct,
     InventoryLot,
@@ -483,7 +484,10 @@ def inventory_sale_pending_create(request):
         return Response({'success': False, 'error': 'أضف سطور للبيع'}, status=status.HTTP_400_BAD_REQUEST)
     sale_date = (data.get('sale_date') or timezone.now().date().isoformat())[:10]
     pm = (data.get('payment_method') or 'cash').lower()
-    if pm not in ('cash', 'bank'):
+    if accounts.is_account_code(pm):
+        if pm not in accounts.active_codes():
+            return Response({'success': False, 'error': 'الحساب غير موجود'}, status=status.HTTP_400_BAD_REQUEST)
+    elif pm not in ('cash', 'bank'):
         pm = 'cash'
     notes = (data.get('notes') or '').strip()
     uc = _user_ctx(request)

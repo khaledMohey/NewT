@@ -1,3 +1,4 @@
+import useMoneyAccounts from '../components/useMoneyAccounts'
 import { useState, useEffect, useCallback, useMemo, Fragment } from 'react'
 import { useNavigate } from 'react-router-dom'
 import LogoImg from '../components/LogoImg'
@@ -62,6 +63,7 @@ export default function ProductManagement() {
 
   const [saleLines, setSaleLines] = useState([{ product_id: '', qty: '', unit_sale_price: '' }])
   const [salePayment, setSalePayment] = useState('cash')
+  const moneyAccounts = useMoneyAccounts()
   const [saleNotes, setSaleNotes] = useState('')
   const [saleDate, setSaleDate] = useState(todayLocal())
   const [submittingSale, setSubmittingSale] = useState(false)
@@ -809,6 +811,7 @@ export default function ProductManagement() {
                   <select className={inputClass} value={salePayment} onChange={(e) => setSalePayment(e.target.value)}>
                     <option value="cash">كاش</option>
                     <option value="bank">بنك</option>
+                    {moneyAccounts.map((a) => <option key={a.code} value={a.code}>{a.name}</option>)}
                   </select>
                 </div>
                 <div>

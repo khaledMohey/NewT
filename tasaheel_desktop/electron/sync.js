@@ -501,6 +501,20 @@ class SyncEngine {
     }
   }
 
+  /** The account list is tiny and has no change tracking, so it is fetched every cycle. */
+  async pullPaymentAccounts() {
+    if (!this.authToken || !this.db) return { success: false, error: 'لم يتم تسجيل الدخول' }
+    try {
+      const res = await axios.get(`${this.apiUrl}/api/core/payment-accounts/`, {
+        headers: { Authorization: `Bearer ${this.authToken}` }, timeout: 15000,
+      })
+      this.db.savePaymentAccounts(res.data)
+      return { success: true }
+    } catch (error) {
+      return { success: false, error: error?.response?.data?.error || error?.message || 'فشل جلب الحسابات' }
+    }
+  }
+
   async pullTreasurySync() {
     if (!this.authToken || !this.db) return { success: false, error: 'لم يتم تسجيل الدخول' }
     const BATCH_SIZE = 5000
@@ -556,6 +570,7 @@ class SyncEngine {
       { id: 'push_queue', label: 'رفع الطابور', run: () => this.push() },
       { id: 'pull_queue', label: 'سحب التحديثات', run: () => this.pull() },
       { id: 'push_finance', label: 'رفع طلبات المالية', run: () => this.pushFinanceRequestSync() },
+      { id: 'pull_accounts', label: 'سحب الحسابات', run: () => this.pullPaymentAccounts() },
       { id: 'push_treasury', label: 'رفع الخزنة', run: () => this.pushTreasurySync() },
       { id: 'pull_treasury', label: 'سحب الخزنة', run: when(['treasury'], () => this.pullTreasurySync()), treasury: true },
       { id: 'push_core', label: 'رفع العملاء والمنشآت', run: () => this.pushCoreSync() },
@@ -600,6 +615,7 @@ class SyncEngine {
     const pushResult = await this.push()
     const pullResult = await this.pull()
     const financeRequestPush = await this.pushFinanceRequestSync()
+    await this.pullPaymentAccounts()
     const treasuryPush = await this.pushTreasurySync()
     const treasuryPull = await this.pullTreasurySync()
     const corePush = await this.pushCoreSync()

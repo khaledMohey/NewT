@@ -1,3 +1,4 @@
+import useMoneyAccounts from '../components/useMoneyAccounts'
 import { useState, useEffect, useRef, useMemo, memo, Fragment } from 'react'
 import * as dataApi from '../api/dataApi'
 import { useAuth } from '../contexts/AuthContext'
@@ -208,6 +209,7 @@ const CustomersList = ({ officeServicesMode = false }) => {
   const [servicePaidAmount, setServicePaidAmount] = useState('')
   const [serviceCount, setServiceCount] = useState('1')
   const [paymentMethod, setPaymentMethod] = useState('كاش')
+  const moneyAccounts = useMoneyAccounts()
   const [serviceDate, setServiceDate] = useState(todayIsoDate)
   const [officeDailyWithholding, setOfficeDailyWithholding] = useState('')
   const [officeWithholdingReason, setOfficeWithholdingReason] = useState('')
@@ -886,7 +888,7 @@ const CustomersList = ({ officeServicesMode = false }) => {
       const pendRes = await dataApi.createPendingTreasuryRequest({
         type: 'deposit',
         amount: treasuryDeposit,
-        payment_method: paymentMethod === 'انستاباى' ? 'bank' : 'cash',
+        payment_method: /^a\d+$/.test(paymentMethod) ? paymentMethod : paymentMethod === 'انستاباى' ? 'bank' : 'cash',
         from_page: 'خدمات مكتبية',
         linked_module_key: 'office_service',
         linked_request_id: orderId,
@@ -2001,6 +2003,7 @@ const CustomersList = ({ officeServicesMode = false }) => {
                       >
                         <option value="كاش">كاش</option>
                         <option value="انستاباى">انستاباى</option>
+                        {moneyAccounts.map((a) => <option key={a.code} value={a.code}>{a.name}</option>)}
                       </select>
                     </div>
                     {selectedService === OFFICE_SERVICE_DAILY_WITHHOLDING && (

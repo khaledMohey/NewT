@@ -53,6 +53,15 @@ function getConfig() {
   }
 }
 
+// Extra money accounts: payment_method holds 'a1', 'a2'...; a transfer is '<from>_to_<to>'.
+const isAccountCode = (v) => /^a\d+$/.test(String(v || '').trim().toLowerCase())
+const splitTransfer = (v) => {
+  const [from, to, extra] = String(v || '').trim().toLowerCase().split('_to_')
+  const known = (x) => x === 'cash' || x === 'bank' || isAccountCode(x)
+  return !extra && from !== to && known(from) && known(to) ? [from, to] : null
+}
+const round2 = (x) => Math.round(x * 100) / 100
+
 class Database {
   constructor(sqlitePath) {
     this.pool = null
@@ -227,6 +236,7 @@ class Database {
     db.run(`CREATE TABLE IF NOT EXISTS employee_custody_movements (id TEXT PRIMARY KEY, account_id TEXT, movement_type TEXT, amount REAL DEFAULT 0, purpose TEXT, settlement_notes TEXT, treasury_transaction_id TEXT, movement_date TEXT, branch TEXT, created_by_user_id TEXT, created_by_username TEXT, created_at TEXT, updated_at TEXT)`)
     db.run(`CREATE TABLE IF NOT EXISTS employee_payroll_cycles (id TEXT PRIMARY KEY, cycle_month TEXT, period_start TEXT, period_end TEXT, is_finalized INTEGER DEFAULT 0, total_net REAL DEFAULT 0, computed_at TEXT, created_at TEXT, updated_at TEXT)`)
     db.run(`CREATE TABLE IF NOT EXISTS employee_payroll_lines (id TEXT PRIMARY KEY, payroll_cycle_id TEXT, employee_profile_id TEXT, employee_id TEXT, employee_name TEXT, base_salary REAL DEFAULT 0, overtime_normal REAL DEFAULT 0, overtime_holiday REAL DEFAULT 0, late_deduction REAL DEFAULT 0, absence_deduction REAL DEFAULT 0, manual_additions REAL DEFAULT 0, manual_deductions REAL DEFAULT 0, advances REAL DEFAULT 0, net_salary REAL DEFAULT 0, summary_json TEXT, created_at TEXT, updated_at TEXT)`)
+    db.run(`CREATE TABLE IF NOT EXISTS payment_accounts (code TEXT PRIMARY KEY, name TEXT, builtin INTEGER DEFAULT 0, active INTEGER DEFAULT 1)`)
     db.run(`CREATE TABLE IF NOT EXISTS treasury_transactions (id TEXT PRIMARY KEY, transaction_type TEXT, amount REAL DEFAULT 0, section TEXT, category TEXT, notes TEXT, transaction_date TEXT, balance_after REAL DEFAULT 0, payment_method TEXT, created_at TEXT, updated_at TEXT)`)
     try { this._sqlRun('ALTER TABLE treasury_transactions ADD COLUMN payment_method TEXT') } catch {}
     try { this._sqlRun('ALTER TABLE treasury_transactions ADD COLUMN section TEXT') } catch {}
@@ -3791,25 +3801,27 @@ class Database {
       let totalExpenses = 0
       let totalCash = 0
       let totalBank = 0
+      const byAccount = {}
+      const move = (end, delta) => {
+        if (isAccountCode(end)) byAccount[end] = (byAccount[end] || 0) + delta
+        else if (end === 'bank') totalBank += delta
+        else totalCash += delta
+      }
       for (const tx of rows) {
         const amt = this._treasuryEffectiveAmount(tx)
         const pm = String(tx.payment_method || 'cash').toLowerCase()
         const type = String(tx.transaction_type || '')
         if (type === 'deposit') {
           totalDeposits += amt
-          if (pm === 'bank') totalBank += amt
-          else totalCash += amt
+          move(pm, amt)
         } else if (type === 'expense') {
           totalExpenses += amt
-          if (pm === 'bank') totalBank -= amt
-          else totalCash -= amt
+          move(pm, -amt)
         } else if (type === 'transfer') {
-          if (pm === 'cash_to_bank') {
-            totalCash -= amt
-            totalBank += amt
-          } else if (pm === 'bank_to_cash') {
-            totalBank -= amt
-            totalCash += amt
+          const ends = splitTransfer(pm)
+          if (ends) {
+            move(ends[0], -amt)
+            move(ends[1], amt)
           }
         }
       }
@@ -3818,8 +3830,11 @@ class Database {
       const expenses = Math.round(totalExpenses * 100) / 100
       const totalCashNet = Math.round((totalCash - (seDed.cash || 0)) * 100) / 100
       const totalBankNet = Math.round((totalBank - (seDed.bank || 0)) * 100) / 100
+      const accounts = {}
+      for (const [code, value] of Object.entries(byAccount)) accounts[code] = round2(value - (seDed.accounts?.[code] || 0))
       return {
-        current_balance: Math.round((totalCashNet + totalBankNet) * 100) / 100,
+        current_balance: round2(totalCashNet + totalBankNet + Object.values(accounts).reduce((s, x) => s + x, 0)),
+        ...(Object.keys(accounts).length ? { accounts } : {}),
         total_deposits: deposits,
         total_expenses: expenses,
         total_cash: totalCashNet,
@@ -3858,18 +3873,8 @@ class Database {
    */
   _normalizeTreasuryTransferPaymentMethod(raw) {
     const s = String(raw || '').trim().toLowerCase()
-    if (s === 'cash_to_bank' || s === 'bank_to_cash') return s
-    if (s.startsWith('transfer:')) {
-      const rest = s.slice('transfer:'.length)
-      const i = rest.indexOf('->')
-      if (i > 0) {
-        const fr = rest.slice(0, i).trim()
-        const to = rest.slice(i + 2).trim()
-        if (fr === 'cash' && to === 'bank') return 'cash_to_bank'
-        if (fr === 'bank' && to === 'cash') return 'bank_to_cash'
-      }
-    }
-    return null
+    const direct = s.startsWith('transfer:') ? s.slice('transfer:'.length).split('->').map((x) => x.trim()).join('_to_') : s
+    return splitTransfer(direct) ? direct : null
   }
 
   async createTreasuryTransaction(data) {
@@ -3887,15 +3892,27 @@ class Database {
     const totalCash = Math.round(parseFloat(treasurySummary.total_cash || 0) * 100) / 100
     const totalBank = Math.round(parseFloat(treasurySummary.total_bank || 0) * 100) / 100
     const clientMoney = Math.round(parseFloat(financeSummary.total_client_money_remaining_with_us || 0) * 100) / 100
-    const availableBalance = Math.round((treasuryBalance + clientMoney) * 100) / 100
-    if (txType === 'expense' && amount > availableBalance) return { success: false, error: 'الرصيد الحالي في الخزنة لا يكفي لتنفيذ المصروف' }
+    const accountBalances = treasurySummary.accounts || {}
+    const inAccounts = Object.values(accountBalances).reduce((s, x) => s + x, 0)
+    const availableBalance = round2(treasuryBalance - inAccounts + clientMoney)
     const pmRaw = ((data.payment_method || 'cash') + '').trim().toLowerCase()
+    if (txType === 'expense') {
+      if (isAccountCode(pmRaw)) {
+        if (amount > (accountBalances[pmRaw] || 0)) return { success: false, error: 'رصيد الحساب لا يكفي' }
+      } else if (amount > availableBalance) return { success: false, error: 'الرصيد الحالي في الخزنة لا يكفي لتنفيذ المصروف' }
+    }
     let transferPm = null
     if (txType === 'transfer') {
       transferPm = this._normalizeTreasuryTransferPaymentMethod(pmRaw)
       if (!transferPm) return { success: false, error: 'حدد اتجاه النقل: من كاش إلى بنك أو العكس' }
       if (transferPm === 'cash_to_bank' && amount > totalCash) return { success: false, error: 'رصيد الكاش لا يكفي للنقل' }
       if (transferPm === 'bank_to_cash' && amount > totalBank) return { success: false, error: 'رصيد الحساب البنكي لا يكفي للنقل' }
+      const [from, to] = splitTransfer(transferPm)
+      if (isAccountCode(from) && amount > (accountBalances[from] || 0)) return { success: false, error: 'رصيد الحساب لا يكفي للنقل' }
+      if (isAccountCode(to)) {
+        if (from === 'cash' && amount > totalCash) return { success: false, error: 'رصيد الكاش لا يكفي للنقل' }
+        if (from === 'bank' && amount > totalBank) return { success: false, error: 'رصيد الحساب البنكي لا يكفي للنقل' }
+      }
     }
 
     const current = treasuryBalance
@@ -3903,12 +3920,12 @@ class Database {
     const id = data.id || uuidv4()
     const now = new Date().toISOString()
     const txDate = data.transaction_date || todayLocal()
-    const category = data.category || (txType === 'transfer' ? (transferPm === 'cash_to_bank' ? 'نقل من كاش لحساب بنكي' : 'نقل من حساب بنكي لكاش') : '')
+    const category = data.category || (txType === 'transfer' ? (transferPm === 'cash_to_bank' ? 'نقل من كاش لحساب بنكي' : transferPm === 'bank_to_cash' ? 'نقل من حساب بنكي لكاش' : 'نقل بين الحسابات') : '')
     const section = (data.section || '').toString().trim()
     const notes = data.notes || ''
     const receiptNumber = (data.receipt_number || '').trim()
     const paymentMethod = pmRaw
-    const pmFinal = txType === 'transfer' ? transferPm : (['cash', 'bank'].includes(paymentMethod) ? paymentMethod : 'cash')
+    const pmFinal = txType === 'transfer' ? transferPm : (['cash', 'bank'].includes(paymentMethod) || isAccountCode(paymentMethod) ? paymentMethod : 'cash')
     const balanceAfter = txType === 'transfer' ? current : Math.round((txType === 'deposit' ? current + amount : current - amount) * 100) / 100
     const branch = data.branch ?? null
     const createdByUserId = data.created_by_user_id ?? null
@@ -3927,6 +3944,44 @@ class Database {
       })
     }
     return { success: true, id }
+  }
+
+  /** Copy of the server's account list; names and codes only, balances are computed locally. */
+  savePaymentAccounts(rows) {
+    if (!this.sqlite || !Array.isArray(rows) || !rows.length) return
+    for (const r of rows) {
+      this._sqlRun('INSERT OR REPLACE INTO payment_accounts (code,name,builtin,active) VALUES (?,?,?,?)',
+        [r.code, r.name, r.builtin ? 1 : 0, r.active ? 1 : 0])
+    }
+  }
+
+  async getPaymentAccounts(branchFilter) {
+    if (!this.sqlite) return []
+    const rows = this._sqlAll('SELECT * FROM payment_accounts') || []
+    if (!rows.length) return []
+    const balances = (await this.getTreasurySummary(branchFilter)).accounts || {}
+    const order = (code) => (isAccountCode(code) ? 2 + Number(code.slice(1)) : code === 'cash' ? 0 : 1)
+    return rows.sort((a, b) => order(a.code) - order(b.code)).map((r) => ({
+      code: r.code, name: r.name, builtin: !!r.builtin, active: !!r.active,
+      ...(r.builtin ? {} : { balance: balances[r.code] || 0 }),
+    }))
+  }
+
+  /** The closing screen keys account money by name, as the server does. */
+  _nameClosingAccounts(report) {
+    const names = {}
+    for (const r of this._sqlAll('SELECT code, name FROM payment_accounts') || []) names[r.code] = r.name
+    const used = {}
+    const rename = (row) => {
+      if (!row?.accounts) return
+      row.accounts = Object.fromEntries(Object.entries(row.accounts).map(([code, x]) => {
+        used[code] = names[code] || code
+        return [used[code], x]
+      }))
+    }
+    ;[...report.by_employee, report.totals, report.selected].forEach(rename)
+    if (Object.keys(used).length) report.money_accounts = used
+    return report
   }
 
   getTreasuryPendingSync() {
@@ -4005,7 +4060,7 @@ class Database {
       const txDate = r.transaction_date || ''
       const balanceAfter = parseFloat(r.balance_after || 0)
       const pm = (r.payment_method || 'cash').toString().toLowerCase()
-      const pmVal = ['cash_to_bank', 'bank_to_cash'].includes(pm) ? pm : (pm === 'bank' ? 'bank' : 'cash')
+      const pmVal = splitTransfer(pm) || isAccountCode(pm) ? pm : (pm === 'bank' ? 'bank' : 'cash')
       const branch = r.branch ?? null
       const createdByUserId = r.created_by_user_id ?? null
       const createdByUsername = r.created_by_username ?? null
@@ -4265,6 +4320,7 @@ class Database {
   _serviceExpenseDeductionsCashBank(branchFilter) {
     let cash = 0
     let bank = 0
+    const accounts = {}
     const seen = new Set()
     const conds = ["module_key != 'customers'"]
     const params = []
@@ -4295,17 +4351,21 @@ class Database {
       seen.add(pair)
       let cashPaid = 0
       let bankPaid = 0
+      const accountPaid = {}
       for (const p of pays) {
         const amt = parseFloat(p.amount || 0)
-        if (this._treasuryPaymentIsCash(p.method)) cashPaid += amt
+        const code = String(p.method || '').trim().toLowerCase()
+        if (isAccountCode(code)) accountPaid[code] = (accountPaid[code] || 0) + amt
+        else if (this._treasuryPaymentIsCash(p.method)) cashPaid += amt
         else bankPaid += amt
       }
-      const total = cashPaid + bankPaid
+      const total = cashPaid + bankPaid + Object.values(accountPaid).reduce((s, x) => s + x, 0)
       if (total <= 0.001) continue
       cash += remainder * (cashPaid / total)
       bank += remainder * (bankPaid / total)
+      for (const [code, paid] of Object.entries(accountPaid)) accounts[code] = (accounts[code] || 0) + remainder * (paid / total)
     }
-    return { cash: Math.round(cash * 100) / 100, bank: Math.round(bank * 100) / 100 }
+    return { cash: Math.round(cash * 100) / 100, bank: Math.round(bank * 100) / 100, accounts }
   }
 
   _serviceExpensesOnRequestRow(moduleKey, requestId) {
@@ -4570,8 +4630,8 @@ class Database {
     if (!(amount > 0)) return { success: false, error: 'المبلغ يجب أن يكون أكبر من صفر' }
     const skipTreasury = payload.skip_treasury === true
     const pmRaw = (payload.payment_method || payload.method || 'cash').toString().toLowerCase()
-    const pm = (pmRaw === 'bank' || pmRaw === 'فيزا' || pmRaw === 'visa') ? 'bank' : 'cash'
-    const methodDisplay = pm === 'bank' ? 'فيزا' : 'كاش'
+    const pm = isAccountCode(pmRaw) ? pmRaw : (pmRaw === 'bank' || pmRaw === 'فيزا' || pmRaw === 'visa') ? 'bank' : 'cash'
+    const methodDisplay = isAccountCode(pm) ? pm : pm === 'bank' ? 'فيزا' : 'كاش'
     const now = new Date().toISOString()
     const paymentDate = payload.payment_date || todayLocal()
     const notes = payload.notes || ''
@@ -4646,14 +4706,14 @@ class Database {
     if (!request) return { success: false, error: 'الطلب غير موجود' }
 
     const pmRaw = String(payload.payment_method || payload.method || 'cash').trim().toLowerCase()
-    const paymentMethod = ['bank', 'فيزا', 'visa', 'بنك', 'حساب بنكي'].includes(pmRaw) ? 'bank' : 'cash'
+    const paymentMethod = isAccountCode(pmRaw) ? pmRaw : ['bank', 'فيزا', 'visa', 'بنك', 'حساب بنكي'].includes(pmRaw) ? 'bank' : 'cash'
 
     const category = expenseItem.slice(0, 255)
     const linkNote = `مصروف طلب ${moduleKey}/${requestId}`
     const treasuryNotes = notes && String(notes).includes(`${moduleKey}/${requestId}`)
       ? String(notes).trim()
       : `${linkNote}${notes ? ` — ${String(notes).trim()}` : ''}`
-    await this.createTreasuryTransaction({
+    const expenseTx = await this.createTreasuryTransaction({
       transaction_type: 'expense',
       amount: Math.round(amount * 100) / 100,
       payment_method: paymentMethod,
@@ -4664,6 +4724,7 @@ class Database {
       created_by_user_id: createdByUserId,
       created_by_username: createdByUsername,
     })
+    if (!expenseTx?.success) return expenseTx
 
     await this._incrementRequestServiceExpenses(moduleKey, requestId, amount)
 
@@ -5015,8 +5076,15 @@ class Database {
     const byTreasuryExp = {}
     const byExp = {}
     const byReq = {}
+    const byAccount = {} // user -> account code -> collected
+    const addAccount = (u, code, amt) => {
+      if (!byAccount[u]) byAccount[u] = {}
+      byAccount[u][code] = round2((byAccount[u][code] || 0) + amt)
+    }
+    const accountFields = (sums) => (sums && Object.keys(sums).length ? { accounts: sums } : {})
     const methodBucket = (method) => {
       const m = String(method || '').trim().toLowerCase()
+      if (isAccountCode(m)) return m
       if (!m || m.includes('cash') || m.includes('كاش') || m.includes('نقد')) return 'cash'
       return 'bank'
     }
@@ -5027,7 +5095,8 @@ class Database {
     for (const p of payments_e) {
       const u = norm(p.created_by_username)
       byPay[u] = (byPay[u] || 0) + p.amount
-      if (methodBucket(p.method) === 'bank') byPayBank[u] = (byPayBank[u] || 0) + p.amount
+      if (isAccountCode(methodBucket(p.method))) addAccount(u, methodBucket(p.method), p.amount)
+      else if (methodBucket(p.method) === 'bank') byPayBank[u] = (byPayBank[u] || 0) + p.amount
       else byPayCash[u] = (byPayCash[u] || 0) + p.amount
       addReq(u, p.module_key, p.request_id)
     }
@@ -5037,7 +5106,8 @@ class Database {
       const bucket = this._treasuryPaymentBucket(t.payment_method)
       if (t.transaction_type === 'deposit') {
         byTreasuryDep[u] = (byTreasuryDep[u] || 0) + amt
-        if (bucket === 'bank') byTreasuryDepBank[u] = (byTreasuryDepBank[u] || 0) + amt
+        if (isAccountCode(bucket)) addAccount(u, bucket, amt)
+        else if (bucket === 'bank') byTreasuryDepBank[u] = (byTreasuryDepBank[u] || 0) + amt
         else byTreasuryDepCash[u] = (byTreasuryDepCash[u] || 0) + amt
       } else if (t.transaction_type === 'expense') {
         byTreasuryExp[u] = (byTreasuryExp[u] || 0) + amt
@@ -5073,6 +5143,7 @@ class Database {
         const texp = Math.round((byTreasuryExp[u] || 0) * 100) / 100
         return {
           username: u,
+          ...accountFields(byAccount[u]),
           distinct_requests_count: (byReq[u] || new Set()).size,
           payments_total: pt,
           payments_finance_total: ptFin,
@@ -5155,12 +5226,17 @@ class Database {
         treasury_expenses_total: texp,
         finance_expenses_logged_total: financeExpLogged,
         net_handover: Math.round((pt - et - texp) * 100) / 100,
+        ...accountFields(byAccount[uf]),
       }
+    }
+    const accountTotals = {}
+    for (const sums of Object.values(byAccount)) {
+      for (const [code, x] of Object.entries(sums)) accountTotals[code] = round2((accountTotals[code] || 0) + x)
     }
 
     const account_names = Array.from(allUsers).sort((a, b) => a.localeCompare(b, 'ar'))
 
-    return {
+    return this._nameClosingAccounts({
       date_from: dateFrom,
       date_to: dateTo,
       branch: branchFilter || '',
@@ -5176,9 +5252,10 @@ class Database {
         expenses_total: totalExp,
         treasury_expenses_total: totalTreasuryExp,
         net_profit: Math.round((totalPay - totalExp - totalTreasuryExp) * 100) / 100,
+        ...accountFields(accountTotals),
       },
       selected,
-    }
+    })
   }
 
   _getEmployeeClosingReportSqlite(dateFrom, dateTo, usernameFilter, branchFilter) {
@@ -5362,6 +5439,7 @@ class Database {
 
   _treasuryPaymentBucket(pm) {
     const m = String(pm || '').trim().toLowerCase()
+    if (isAccountCode(m)) return m
     return m === 'bank' ? 'bank' : 'cash'
   }
 
@@ -5639,11 +5717,11 @@ class Database {
     newAmount = Math.round(newAmount * 100) / 100
     const paymentDate = localDate(payload.payment_date || pay.payment_date) || todayLocal()
     const pmRaw = (payload.payment_method || payload.method || pay.method || 'cash').toString().toLowerCase()
-    const methodDisplay = (pmRaw === 'bank' || pmRaw === 'فيزا' || pmRaw === 'visa') ? 'فيزا' : 'كاش'
+    const methodDisplay = isAccountCode(pmRaw) ? pmRaw : (pmRaw === 'bank' || pmRaw === 'فيزا' || pmRaw === 'visa') ? 'فيزا' : 'كاش'
     const notes = payload.notes ?? pay.notes ?? ''
     this._sqlRun('UPDATE finance_payment_transactions SET amount=?, payment_date=?, method=?, notes=? WHERE id=?',
       [newAmount, paymentDate, methodDisplay, notes, paymentId])
-    const pmStorage = methodDisplay === 'فيزا' ? 'bank' : 'cash'
+    const pmStorage = isAccountCode(methodDisplay) ? methodDisplay : methodDisplay === 'فيزا' ? 'bank' : 'cash'
     for (const tx of this._treasuryRowsLinkedToPayment(pay, 'deposit')) {
       if (this._isOfficeWithholdingSettlementTreasuryTx(tx)) continue
       this._sqlRun('UPDATE treasury_transactions SET payment_method=?, updated_at=? WHERE id=?',
@@ -5668,7 +5746,7 @@ class Database {
     }
     if (Math.abs(diff) > 0.001) {
       const branch = pay.branch ?? request?.branch ?? null
-      const pm = (methodDisplay === 'فيزا' ? 'bank' : 'cash')
+      const pm = pmStorage
       await this.createTreasuryTransaction({
         transaction_type: diff > 0 ? 'deposit' : 'expense',
         amount: Math.abs(diff),
@@ -6192,10 +6270,8 @@ class Database {
       const nt = this._normalizeTreasuryTransferPaymentMethod(pm)
       if (!nt) return { success: false, error: 'اتجاه النقل غير صالح' }
       pm = nt
-    } else if (pm === 'bank') {
-      pm = 'bank'
-    } else if (pm === 'cash_to_bank' || pm === 'bank_to_cash') {
-      pm = 'cash'
+    } else if (pm === 'bank' || isAccountCode(pm)) {
+      // kept as is
     } else {
       pm = 'cash'
     }
@@ -6205,7 +6281,7 @@ class Database {
     if (payload.payment_method != null && finalType === 'deposit') {
       const linkedPay = this._findFinancePaymentForTreasuryDeposit({ ...tx, payment_method: pm, transaction_type: finalType, amount, transaction_date: transactionDate, notes })
       if (linkedPay) {
-        const methodDisplay = pm === 'bank' ? 'فيزا' : 'كاش'
+        const methodDisplay = isAccountCode(pm) ? pm : pm === 'bank' ? 'فيزا' : 'كاش'
         this._sqlRun('UPDATE finance_payment_transactions SET method=? WHERE id=?', [methodDisplay, linkedPay.id])
       }
     }
@@ -6585,7 +6661,7 @@ class Database {
     const branchFilter = data.branch || null
     const saleDate = localDate(data.sale_date) || todayLocal()
     const paymentMethod = ((data.payment_method || 'cash') + '').toLowerCase()
-    const pm = paymentMethod === 'bank' ? 'bank' : 'cash'
+    const pm = paymentMethod === 'bank' || isAccountCode(paymentMethod) ? paymentMethod : 'cash'
     const notes = (data.notes || '').trim() || ''
     const uc = this._userContext(data)
 

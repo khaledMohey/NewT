@@ -13,6 +13,20 @@ const LEGACY_LABELS = {
   bank_to_cash: 'حساب بنكي -> كاش',
 }
 
+// Names of the server-side extra accounts, filled by whoever loads them; used to label report rows.
+const accountNames = {}
+
+const rememberAccountNames = (rows) => {
+  rows.forEach((r) => { accountNames[r.code] = r.name })
+}
+
+/** "a1" / "a1_to_cash" -> names; null when no extra account is involved. */
+const accountMethodLabel = (method) => {
+  const parts = String(method || '').trim().toLowerCase().split('_to_')
+  if (!parts.some((p) => /^a\d+$/.test(p))) return null
+  return parts.map((p) => accountNames[p] || LEGACY_LABELS[p] || p).join(' -> ')
+}
+
 const sanitizeValue = (value) => String(value || '')
   .trim()
   .toLowerCase()
@@ -26,7 +40,7 @@ const normalizeMethods = (methods) => {
     const value = sanitizeValue(m?.value)
     const label = String(m?.label || '').trim()
     if (!value || !label) return
-    if (!map.has(value)) map.set(value, label)
+    map.set(value, label) // a renamed cash/bank label wins over the default
   })
   return Array.from(map.entries()).map(([value, label]) => ({ value, label }))
 }
@@ -79,6 +93,8 @@ const getPaymentMethodLabel = (methodValue, methods = loadPaymentMethods()) => {
   const list = normalizeMethods(methods)
   const found = list.find((m) => m.value === value)
   if (found) return found.label
+  const [source, target] = value.split('_to_')
+  if (source && target) return `${getPaymentMethodLabel(source, list)} -> ${getPaymentMethodLabel(target, list)}`
   if (value.startsWith('transfer:')) {
     const pair = value.replace('transfer:', '')
     const [from, to] = pair.split('->')
@@ -115,4 +131,6 @@ export {
   removePaymentMethod,
   getPaymentMethodLabel,
   getTransferDirections,
+  rememberAccountNames,
+  accountMethodLabel,
 }

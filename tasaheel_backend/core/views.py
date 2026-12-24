@@ -21,6 +21,8 @@ from django.db.models import BooleanField, Case, CharField, Count, F, Q, Sum, Va
 from django.db.utils import OperationalError, ProgrammingError
 from users.models import SystemSetting, User
 
+from . import accounts
+
 logger = logging.getLogger(__name__)
 
 
@@ -3102,6 +3104,20 @@ def _is_office_withholding_settlement_treasury_tx(tx):
     return False
 
 
+def _expense_tx_request(notes):
+    """(module_key, request_id) of a request expense row, for reports only.
+
+    The shared parser is left alone: deleting treasury rows cascades on what it matches.
+    """
+    mk, rid = _parse_finance_link_from_treasury_notes(notes)
+    if rid:
+        return mk, rid
+    m = re.search(r'مصروف طلب\s+(\S+?)/([a-f0-9-]{36})', notes or '', re.IGNORECASE)
+    if not m:
+        return None, None
+    return MODULE_KEY_ALIASES.get(m.group(1), m.group(1)), m.group(2)
+
+
 def _is_request_service_expense_treasury_tx(tx):
     """مصروف طلب من متابعة الماليات — يخصم من مصاريف الخدمة فقط وليس من مصروفات الخزنة العامة."""
     if _is_record_cancelled(tx):
@@ -3137,6 +3153,11 @@ def _treasury_aggregate_totals(qs):
     total_bank_t_in = 0.0
     total_bank_t_out = 0.0
     count = 0
+    account_balances = {}
+
+    def move(code, value):
+        account_balances[code] = account_balances.get(code, 0.0) + value
+
     # The database sums rows that the rules below cannot tell apart; the rules stay here, in one place.
     withheld_note = Q(notes__contains='office_service/')
     flag = lambda q: Case(When(q, then=Value(True)), default=Value(False), output_field=BooleanField())
@@ -3161,6 +3182,23 @@ def _treasury_aggregate_totals(qs):
         pm = (getattr(tx, 'payment_method', None) or 'cash').strip().lower()
         is_cash = pm in ('', 'cash')
         tx_type = (getattr(tx, 'transaction_type', None) or '').strip()
+        ends = accounts.split_transfer(pm) if tx_type == 'transfer' else None
+        if accounts.is_account_code(pm) and tx_type in ('deposit', 'expense'):
+            move(pm, amt if tx_type == 'deposit' else -amt)
+        elif ends and any(map(accounts.is_account_code, ends)):
+            source, target = ends
+            if accounts.is_account_code(source):
+                move(source, -amt)
+            elif source == 'cash':
+                total_cash_t_out += amt
+            else:
+                total_bank_t_out += amt
+            if accounts.is_account_code(target):
+                move(target, amt)
+            elif target == 'cash':
+                total_cash_t_in += amt
+            else:
+                total_bank_t_in += amt
         if tx_type == 'deposit':
             total_deposits += amt
             if is_cash:
@@ -3192,6 +3230,7 @@ def _treasury_aggregate_totals(qs):
         'total_bank_t_in': round(total_bank_t_in, 2),
         'total_bank_t_out': round(total_bank_t_out, 2),
         'transactions_count': count,
+        **({'accounts': {k: round(x, 2) for k, x in account_balances.items()}} if account_balances else {}),
     }
 
 
@@ -3206,8 +3245,8 @@ def _record_office_service_withholding_only_approval(idx_os, req, pk, uid, uname
         return
     rid = str(idx_os.request_id)
     pm_os = (req.payment_method or 'cash').strip().lower()
-    pm = 'bank' if pm_os in ('bank', 'فيزا', 'visa') else 'cash'
-    method_os = 'فيزا' if pm == 'bank' else 'كاش'
+    pm = accounts.code_of(pm_os) or ('bank' if pm_os in ('bank', 'فيزا', 'visa') else 'cash')
+    method_os = accounts.code_of(pm) or ('فيزا' if pm == 'bank' else 'كاش')
     pay_date = req.transaction_date or timezone.now().date().isoformat()
     if hasattr(pay_date, 'isoformat'):
         pay_date = pay_date.isoformat()
@@ -3988,12 +4027,17 @@ def _find_open_custody_account(employee_name, profile_id, branch):
 def _create_custody_treasury_expense(data, ctx, amount, employee_name, purpose, movement_date):
     branch_filter = (data.get('branchFilter') or data.get('branch') or ctx.get('branch') or '').strip() or None
     treasury_balance = _treasury_current_balance(branch_filter)
-    client_money = _finance_client_money_remaining(branch_filter)
-    available_balance = round(treasury_balance + client_money, 2)
-    if amount > available_balance:
-        return None, 'الرصيد الحالي في الخزنة لا يكفي لتنفيذ المصروف'
     pm_raw = (data.get('payment_method') or 'cash').strip().lower()
-    pm = 'bank' if pm_raw == 'bank' else 'cash'
+    if accounts.is_account_code(pm_raw):
+        error = _account_spend_error(pm_raw, amount, branch_filter)
+        if error:
+            return None, error
+        pm = pm_raw
+    else:
+        client_money = _finance_client_money_remaining(branch_filter)
+        if amount > round(treasury_balance + client_money, 2):
+            return None, 'الرصيد الحالي في الخزنة لا يكفي لتنفيذ المصروف'
+        pm = 'bank' if pm_raw == 'bank' else 'cash'
     category = (data.get('category') or '').strip() or f'عهدة موظف — {employee_name}'
     section = (data.get('section') or '').strip() or 'قسم العهدة'
     receipt_number = (data.get('receipt_number') or '').strip() or None
@@ -5099,6 +5143,10 @@ def _normalize_treasury_transfer_payment_method(pm_raw):
     الواجهة ترسل أحياناً transfer:cash->bank / transfer:bank->cash بينما النموذج يخزن cash_to_bank / bank_to_cash.
     """
     s = (pm_raw or '').strip().lower()
+    ends = accounts.split_transfer(s.replace('transfer:', '').replace('->', '_to_'))
+    if ends and any(map(accounts.is_account_code, ends)):
+        usable = accounts.active_codes() | set(accounts.BUILTIN)
+        return '_to_'.join(ends) if all(e in usable for e in ends) else None
     if s in ('cash_to_bank', 'bank_to_cash'):
         return s
     if s.startswith('transfer:'):
@@ -5319,6 +5367,55 @@ def _treasury_qs_by_branch(branch):
     return qs
 
 
+def _account_transfer_net(qs, side):
+    """Effect on cash or bank of transfers to and from extra accounts."""
+    total = lambda **f: _safe_float(qs.filter(transaction_type='transfer', **f).aggregate(v=Sum('amount'))['v'] or 0)
+    return (total(payment_method__startswith='a', payment_method__endswith=f'_to_{side}')
+            - total(payment_method__startswith=f'{side}_to_a'))
+
+
+def _account_spend_error(code, amount, branch):
+    """Why `amount` cannot leave this account, or None."""
+    if code not in accounts.active_codes():
+        return 'الحساب غير موجود'
+    balances = _treasury_aggregate_totals(_treasury_qs_by_branch(branch or None)).get('accounts', {})
+    if amount > balances.get(code, 0.0):
+        return 'رصيد الحساب لا يكفي'
+    return None
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated])
+def payment_accounts(request):
+    if request.method == 'POST':
+        if not _is_admin_user(request.user):
+            return Response({'success': False, 'error': 'للمدير فقط'}, status=status.HTTP_403_FORBIDDEN)
+        code, error = accounts.save_name(None, request.data.get('name'))
+        if error:
+            return Response({'success': False, 'error': error}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({'success': True, 'code': code}, status=status.HTTP_201_CREATED)
+    branch = request.query_params.get('branch', '').strip() or None
+    balances = _treasury_aggregate_totals(_treasury_qs_by_branch(branch)).get('accounts', {})
+    if balances:
+        held = _service_expense_deductions_cash_bank(branch)[2]
+        balances = {c: round(x - held.get(c, 0.0), 2) for c, x in balances.items()}
+    return Response(accounts.list_accounts(balances))
+
+
+@api_view(['PATCH', 'DELETE'])
+@permission_classes([IsAuthenticated])
+def payment_account_detail(request, code):
+    if not _is_admin_user(request.user):
+        return Response({'success': False, 'error': 'للمدير فقط'}, status=status.HTTP_403_FORBIDDEN)
+    if request.method == 'DELETE':
+        error = accounts.hide(code)
+    else:
+        _, error = accounts.save_name(code, request.data.get('name'))
+    if error:
+        return Response({'success': False, 'error': error}, status=status.HTTP_400_BAD_REQUEST)
+    return Response({'success': True})
+
+
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def treasury_summary(request):
@@ -5335,11 +5432,13 @@ def treasury_summary(request):
         totals['total_bank_d'] - totals['total_bank_e'] + totals['total_bank_t_in'] - totals['total_bank_t_out'],
         2,
     )
-    se_cash, se_bank = _service_expense_deductions_cash_bank(branch)
+    se_cash, se_bank, se_accounts = _service_expense_deductions_cash_bank(branch)
+    account_net = {c: round(x - se_accounts.get(c, 0.0), 2) for c, x in totals.get('accounts', {}).items()}
     net_cash = round(total_cash - se_cash, 2)
     net_bank = round(total_bank - se_bank, 2)
     return Response({
-        'current_balance': round(net_cash + net_bank, 2),
+        'current_balance': round(net_cash + net_bank + sum(account_net.values()), 2),
+        'accounts': account_net,
         'total_deposits': total_deposits,
         'total_expenses': total_expenses,
         'total_cash': net_cash,
@@ -5358,6 +5457,8 @@ def treasury_transactions(request):
         limit_param = request.query_params.get('limit', '').strip()
         offset_param = request.query_params.get('offset', '').strip()
         qs = _treasury_qs_by_branch(branch).order_by('-transaction_date', '-updated_at')
+        if accounts.is_account_code(payment_method):
+            qs = qs.filter(payment_method=payment_method)
         if payment_method in ('cash', 'bank'):
             if payment_method == 'cash':
                 qs = qs.filter(Q(payment_method='cash') | Q(payment_method__isnull=True) | Q(payment_method=''))
@@ -5400,7 +5501,9 @@ def treasury_transactions(request):
     branch_filter = (data.get('branchFilter') or data.get('branch') or '').strip() or branch
     treasury_balance = _treasury_current_balance(branch_filter)
     client_money = _finance_client_money_remaining(branch_filter)
-    available_balance = treasury_balance + client_money
+    account_balances = _treasury_aggregate_totals(_treasury_qs_by_branch(branch_filter)).get('accounts', {})
+    # Money held in an extra account must not fund a cash or bank expense.
+    available_balance = treasury_balance - sum(account_balances.values()) + client_money
     qs = _treasury_qs_by_branch(branch_filter)
     qs_cash = qs.filter(Q(payment_method='cash') | Q(payment_method__isnull=True) | Q(payment_method=''))
     total_cash_d = _safe_float(qs_cash.filter(transaction_type='deposit').aggregate(v=Sum('amount'))['v'] or 0)
@@ -5413,9 +5516,16 @@ def treasury_transactions(request):
     total_bank_t_in = _safe_float(qs.filter(transaction_type='transfer', payment_method='cash_to_bank').aggregate(v=Sum('amount'))['v'] or 0)
     total_bank_t_out = _safe_float(qs.filter(transaction_type='transfer', payment_method='bank_to_cash').aggregate(v=Sum('amount'))['v'] or 0)
     total_bank = round(total_bank_d - total_bank_e + total_bank_t_in - total_bank_t_out, 2)
-    if tx_type == 'expense' and amount > available_balance:
-        return Response({'success': False, 'error': 'الرصيد الحالي في الخزنة لا يكفي لتنفيذ المصروف'}, status=status.HTTP_400_BAD_REQUEST)
+    total_cash = round(total_cash + _account_transfer_net(qs, 'cash'), 2)
+    total_bank = round(total_bank + _account_transfer_net(qs, 'bank'), 2)
     pm_raw = (data.get('payment_method') or 'cash').strip().lower()
+    if accounts.is_account_code(pm_raw) and tx_type != 'transfer':
+        if pm_raw not in accounts.active_codes():
+            return Response({'success': False, 'error': 'الحساب غير موجود'}, status=status.HTTP_400_BAD_REQUEST)
+        if tx_type == 'expense' and amount > account_balances.get(pm_raw, 0.0):
+            return Response({'success': False, 'error': 'رصيد الحساب لا يكفي'}, status=status.HTTP_400_BAD_REQUEST)
+    elif tx_type == 'expense' and amount > available_balance:
+        return Response({'success': False, 'error': 'الرصيد الحالي في الخزنة لا يكفي لتنفيذ المصروف'}, status=status.HTTP_400_BAD_REQUEST)
     category = (data.get('category') or '').strip()
     if tx_type == 'transfer':
         pm = _normalize_treasury_transfer_payment_method(pm_raw)
@@ -5425,7 +5535,18 @@ def treasury_transactions(request):
             return Response({'success': False, 'error': 'رصيد الكاش لا يكفي للنقل'}, status=status.HTTP_400_BAD_REQUEST)
         if pm == 'bank_to_cash' and amount > total_bank:
             return Response({'success': False, 'error': 'رصيد الحساب البنكي لا يكفي للنقل'}, status=status.HTTP_400_BAD_REQUEST)
-        category = category or ('نقل من كاش لحساب بنكي' if pm == 'cash_to_bank' else 'نقل من حساب بنكي لكاش')
+        source, target = accounts.split_transfer(pm)
+        if accounts.is_account_code(source) and amount > account_balances.get(source, 0.0):
+            return Response({'success': False, 'error': 'رصيد الحساب لا يكفي للنقل'}, status=status.HTTP_400_BAD_REQUEST)
+        if accounts.is_account_code(target):
+            if source == 'cash' and amount > total_cash:
+                return Response({'success': False, 'error': 'رصيد الكاش لا يكفي للنقل'}, status=status.HTTP_400_BAD_REQUEST)
+            if source == 'bank' and amount > total_bank:
+                return Response({'success': False, 'error': 'رصيد الحساب البنكي لا يكفي للنقل'}, status=status.HTTP_400_BAD_REQUEST)
+        names = {a['code']: a['name'] for a in accounts.list_accounts({})}
+        category = category or f'نقل من {names.get(source, source)} إلى {names.get(target, target)}'
+    elif accounts.is_account_code(pm_raw):
+        pm = pm_raw
     else:
         pm = 'bank' if pm_raw == 'bank' else 'cash'
     balance_after = treasury_balance if tx_type == 'transfer' else (treasury_balance + amount if tx_type == 'deposit' else treasury_balance - amount)
@@ -5536,7 +5657,11 @@ def pending_treasury_create(request):
         return Response({'success': False, 'error': 'المبلغ يجب أن يكون أكبر من صفر'}, status=status.HTTP_400_BAD_REQUEST)
     category = (data.get('category') or '').strip() or ('إيداع معتمد' if req_type == 'deposit' else 'سحب معتمد')
     pm = (data.get('payment_method') or 'cash').strip().lower()
-    pm = 'bank' if pm == 'bank' else 'cash'
+    if accounts.is_account_code(pm):
+        if pm not in accounts.active_codes():
+            return Response({'success': False, 'error': 'الحساب غير موجود'}, status=status.HTTP_400_BAD_REQUEST)
+    else:
+        pm = 'bank' if pm == 'bank' else 'cash'
     ctx = _user_context_from_data(data)
     branch = ctx['branch'] or _branch_from_data(data)
     row = {
@@ -5643,7 +5768,7 @@ def pending_treasury_approve(request, pk):
             mo.save()
             _upsert_finance_index_for_record('marketing_order', mo)
             pm_req = (req.payment_method or 'cash').strip().lower()
-            method_display = 'فيزا' if pm_req in ('bank', 'فيزا', 'visa') else 'كاش'
+            method_display = accounts.code_of(pm_req) or ('فيزا' if pm_req in ('bank', 'فيزا', 'visa') else 'كاش')
             pay_date = req.transaction_date or timezone.now().date().isoformat()
             if hasattr(pay_date, 'isoformat'):
                 pay_date = pay_date.isoformat()
@@ -5686,7 +5811,7 @@ def pending_treasury_approve(request, pk):
                 idx.updated_at = timezone.now()
                 idx.save()
                 pm_req = (req.payment_method or 'cash').strip().lower()
-                method_display = 'فيزا' if pm_req in ('bank', 'فيزا', 'visa') else 'كاش'
+                method_display = accounts.code_of(pm_req) or ('فيزا' if pm_req in ('bank', 'فيزا', 'visa') else 'كاش')
                 pay_date = req.transaction_date or timezone.now().date().isoformat()
                 if hasattr(pay_date, 'isoformat'):
                     pay_date = pay_date.isoformat()
@@ -5729,7 +5854,7 @@ def pending_treasury_approve(request, pk):
                     idx_os.updated_at = timezone.now()
                     idx_os.save()
                     pm_os = (req.payment_method or 'cash').strip().lower()
-                    method_os = 'فيزا' if pm_os in ('bank', 'فيزا', 'visa') else 'كاش'
+                    method_os = accounts.code_of(pm_os) or ('فيزا' if pm_os in ('bank', 'فيزا', 'visa') else 'كاش')
                     pay_date_os = req.transaction_date or timezone.now().date().isoformat()
                     if hasattr(pay_date_os, 'isoformat'):
                         pay_date_os = pay_date_os.isoformat()
@@ -5786,7 +5911,11 @@ def pending_treasury_approve(request, pk):
                 total_bank_t_out = _safe_float(qs.filter(transaction_type='transfer', payment_method='bank_to_cash').aggregate(v=Sum('amount'))['v'] or 0)
                 total_bank = round(total_bank_d - total_bank_e + total_bank_t_in - total_bank_t_out, 2)
                 available = total_cash if (data['payment_method'] == 'cash') else total_bank
-                if amt > available:
+                if accounts.is_account_code(data['payment_method']):
+                    error = _account_spend_error(data['payment_method'], amt, branch_filter)
+                    if error:
+                        return Response({'success': False, 'error': error}, status=status.HTTP_400_BAD_REQUEST)
+                elif amt > available:
                     return Response({'success': False, 'error': 'الرصيد لا يكفي لتنفيذ السحب'}, status=status.HTTP_400_BAD_REQUEST)
             tb = _treasury_current_balance(branch_filter or None)
             balance_after = round(tb + amt, 2) if tx_type == 'deposit' else round(tb - amt, 2)
@@ -6464,7 +6593,7 @@ def _finance_request_total_expenses(module_key, request_id):
 
 def _finance_payment_to_dict(rec):
     m = (rec.method or '').strip().lower()
-    pm = 'bank' if m in ('bank', 'فيزا', 'visa') or 'بنك' in m or 'حساب' in m else 'cash'
+    pm = accounts.code_of(m) or ('bank' if m in ('bank', 'فيزا', 'visa') or 'بنك' in m or 'حساب' in m else 'cash')
     return {
         'id': rec.id,
         'module_key': rec.module_key,
@@ -6487,7 +6616,7 @@ def _finance_expense_to_dict(rec, payment_method=None):
         pm = 'bank'
     elif pm in ('cash', 'كاش', 'نقدي', 'نقدا', 'نقداً'):
         pm = 'cash'
-    elif pm:
+    elif pm and not accounts.is_account_code(pm):
         pm = 'bank' if not _treasury_payment_is_cash(pm) else 'cash'
     return {
         'id': rec.id,
@@ -6500,12 +6629,17 @@ def _finance_expense_to_dict(rec, payment_method=None):
         'status': getattr(rec, 'status', None) or 'active',
         'created_at': rec.created_at,
         'payment_method': pm or '',
-        'method': 'بنك' if pm == 'bank' else ('كاش' if pm == 'cash' else ''),
+        'method': 'بنك' if pm == 'bank' else ('كاش' if pm == 'cash' else (pm if accounts.is_account_code(pm) else '')),
     }
 
 
 def _expense_notes_with_method(notes, payment_method):
-    method_label = 'بنك' if str(payment_method or '').strip().lower() == 'bank' else 'كاش'
+    code = accounts.code_of(str(payment_method or ''))
+    if code:
+        # the code in brackets survives a rename
+        method_label = f'{accounts.names([code])[code]} ({code})'
+    else:
+        method_label = 'بنك' if str(payment_method or '').strip().lower() == 'bank' else 'كاش'
     base = str(notes or '').strip()
     marker = f'الطريقة: {method_label}'
     if marker in base:
@@ -6515,6 +6649,9 @@ def _expense_notes_with_method(notes, payment_method):
 
 def _payment_method_from_expense_notes(notes):
     text = str(notes or '')
+    account = re.search(r'الطريقة: [^—]*\((a\d+)\)', text)
+    if account:
+        return account.group(1)
     if 'الطريقة: بنك' in text or 'الطريقة: فيزا' in text or 'طريقة السحب: بنك' in text:
         return 'bank'
     if 'الطريقة: كاش' in text or 'طريقة السحب: كاش' in text:
@@ -6562,10 +6699,10 @@ def _attach_expense_payment_methods(module_key, request_id, expenses):
                     break
         if match is not None:
             used.add(match.id)
-            method = 'cash' if _treasury_payment_is_cash(match.payment_method) else 'bank'
+            method = accounts.code_of(match.payment_method) or ('cash' if _treasury_payment_is_cash(match.payment_method) else 'bank')
         if method:
             row['payment_method'] = method
-            row['method'] = 'بنك' if method == 'bank' else 'كاش'
+            row['method'] = accounts.code_of(method) or ('بنك' if method == 'bank' else 'كاش')
         attached.append(row)
     return attached
 
@@ -6727,6 +6864,8 @@ def _is_standalone_treasury_closing_tx(tx):
 
 def _treasury_payment_bucket(pm):
     m = str(pm or '').strip().lower()
+    if accounts.is_account_code(m):
+        return m
     if m == 'bank':
         return 'bank'
     return 'cash'
@@ -6939,6 +7078,8 @@ def _find_finance_payment_for_treasury_deposit(tx):
 
 def _payment_method_storage_key(method_display_or_raw):
     m = (method_display_or_raw or '').strip().lower()
+    if accounts.is_account_code(m):
+        return m
     if m in ('bank', 'فيزا', 'visa') or 'بنك' in m or 'حساب' in m:
         return 'bank'
     return 'cash'
@@ -6965,7 +7106,7 @@ def _sync_finance_payment_method_for_treasury_deposit(tx, payment_method=None):
     if not pay:
         return
     pm = payment_method if payment_method is not None else (tx.payment_method or 'cash')
-    method_display = 'فيزا' if _payment_method_storage_key(pm) == 'bank' else 'كاش'
+    method_display = accounts.code_of(pm) or ('فيزا' if _payment_method_storage_key(pm) == 'bank' else 'كاش')
     if (pay.method or '') != method_display:
         pay.method = method_display
         pay.save(update_fields=['method'])
@@ -7880,11 +8021,15 @@ def finance_add_payment(request, module_key, request_id):
     pm = 'bank' if pm_raw in ('bank', 'فيزا', 'visa') else 'cash'
     if pm_raw and pm_raw not in ('cash', 'كاش', 'bank', 'فيزا', 'visa'):
         pm = 'cash'
+    if accounts.is_account_code(pm_raw):
+        if pm_raw not in accounts.active_codes():
+            return Response({'success': False, 'error': 'الحساب غير موجود'}, status=status.HTTP_400_BAD_REQUEST)
+        pm = pm_raw
 
     now = timezone.now()
     payment_date = data.get('payment_date') or now.date().isoformat()
     branch = _branch_from_data(data)
-    method_display = 'فيزا' if pm == 'bank' else 'كاش'
+    method_display = accounts.code_of(pm) or ('فيزا' if pm == 'bank' else 'كاش')
 
     FinancePaymentTransaction.objects.create(
         id=str(uuid.uuid4()),
@@ -7961,6 +8106,12 @@ def finance_add_expense(request, module_key, request_id):
     pm = 'bank' if pm_raw in ('bank', 'فيزا', 'visa', 'بنك', 'حساب بنكي') else 'cash'
     if pm_raw and pm_raw not in ('cash', 'كاش', 'bank', 'فيزا', 'visa', 'بنك', 'حساب بنكي'):
         pm = 'cash'
+    if accounts.is_account_code(pm_raw):
+        branch_of_row = _branch_from_data(data) or (data.get('branchFilter') or data.get('branch') or '').strip()
+        error = _account_spend_error(pm_raw, amount, branch_of_row)
+        if error:
+            return Response({'success': False, 'error': error}, status=status.HTTP_400_BAD_REQUEST)
+        pm = pm_raw
 
     remaining_with_us = _client_money_remaining_on_request_row(idx)
     if amount - remaining_with_us > 0.001:
@@ -8246,8 +8397,11 @@ def finance_sections_accounts(request):
     paid_map = {s: 0.0 for s in all_sections}
     paid_cash_map = {s: 0.0 for s in all_sections}
     paid_bank_map = {s: 0.0 for s in all_sections}
+    dep_account_map = {}  # section -> account -> payments and deposits
     def _finance_method_bucket(method):
         m = (method or '').strip().lower()
+        if accounts.is_account_code(m):
+            return m
         if (not m) or 'cash' in m or 'كاش' in m or 'نقد' in m:
             return 'cash'
         return 'bank'
@@ -8258,7 +8412,11 @@ def finance_sections_accounts(request):
         sec = _section_for_request(getattr(p, 'module_key', ''), '')
         amt = _safe_float(p.amount)
         paid_map[sec] = paid_map.get(sec, 0.0) + amt
-        if _finance_method_bucket(getattr(p, 'method', '')) == 'bank':
+        bucket = _finance_method_bucket(getattr(p, 'method', ''))
+        if accounts.is_account_code(bucket):
+            by_code = dep_account_map.setdefault(sec, {})
+            by_code[bucket] = by_code.get(bucket, 0.0) + amt
+        elif bucket == 'bank':
             paid_bank_map[sec] = paid_bank_map.get(sec, 0.0) + amt
         else:
             paid_cash_map[sec] = paid_cash_map.get(sec, 0.0) + amt
@@ -8325,7 +8483,10 @@ def finance_sections_accounts(request):
             amt = _safe_float(d.amount)
             dep_map[sec] = dep_map.get(sec, 0.0) + amt
             pm = (getattr(d, 'payment_method', None) or 'cash').strip().lower()
-            if pm == 'bank':
+            if accounts.is_account_code(pm):
+                by_code = dep_account_map.setdefault(sec, {})
+                by_code[pm] = by_code.get(pm, 0.0) + amt
+            elif pm == 'bank':
                 dep_bank_map[sec] = dep_bank_map.get(sec, 0.0) + amt
             else:
                 dep_cash_map[sec] = dep_cash_map.get(sec, 0.0) + amt
@@ -8358,6 +8519,7 @@ def finance_sections_accounts(request):
             'expenses_total': expenses_total,
             'request_types_summary': types_summary,
             'profit': round(paid_plus_deposits - expenses_total, 2),
+            **({'accounts': {c: round(x, 2) for c, x in dep_account_map[s].items()}} if s in dep_account_map else {}),
         })
 
     totals = {
@@ -8370,8 +8532,16 @@ def finance_sections_accounts(request):
         'expenses_total': round(sum(r['expenses_total'] for r in rows), 2),
     }
     totals['profit'] = round(totals['paid_plus_deposits'] - totals['expenses_total'], 2)
+    account_totals = {}
+    for r in rows:
+        for c, x in r.get('accounts', {}).items():
+            account_totals[c] = round(account_totals.get(c, 0.0) + x, 2)
+    if account_totals:
+        totals['accounts'] = account_totals
+    account_names = accounts.names(account_totals)
 
     return Response({
+        **({'account_names': account_names} if account_names else {}),
         'date_from': date_from,
         'date_to': date_to,
         'sections': all_sections,
@@ -8513,7 +8683,7 @@ def _linked_request_withdrawals_by_pair(branch_filter=None):
     for tx in _treasury_qs_by_branch(branch_filter).filter(transaction_type='expense'):
         if not _is_request_service_expense_treasury_tx(tx):
             continue
-        mk, rid = _parse_finance_link_from_treasury_notes(getattr(tx, 'notes', None) or '')
+        mk, rid = _expense_tx_request(getattr(tx, 'notes', None) or '')
         if not rid:
             continue
         canon = MODULE_KEY_ALIASES.get((mk or '').strip(), (mk or '').strip())
@@ -8557,6 +8727,7 @@ def _service_expense_deductions_cash_bank(branch_filter):
     """
     cash = 0.0
     bank = 0.0
+    by_account = {}
     seen = set()
     cache = _build_finance_agg_cache(branch_filter)
     withdrawals = _linked_request_withdrawals_by_pair(branch_filter)
@@ -8579,13 +8750,21 @@ def _service_expense_deductions_cash_bank(branch_filter):
             continue
         seen.add(pair)
         cash_paid = sum(_safe_float(p.get('amount')) for p in pays if _treasury_payment_is_cash(p.get('method')))
+        account_paid = {}
+        for p in pays:
+            code = accounts.code_of(p.get('method'))
+            if code:
+                account_paid[code] = account_paid.get(code, 0.0) + _safe_float(p.get('amount'))
         bank_paid = sum(_safe_float(p.get('amount')) for p in pays if not _treasury_payment_is_cash(p.get('method')))
-        total_paid = cash_paid + bank_paid
+        bank_paid -= sum(account_paid.values())
+        total_paid = cash_paid + bank_paid + sum(account_paid.values())
         if total_paid <= 0.001:
             continue
         cash += remainder * (cash_paid / total_paid)
         bank += remainder * (bank_paid / total_paid)
-    return round(cash, 2), round(bank, 2)
+        for code, paid in account_paid.items():
+            by_account[code] = by_account.get(code, 0.0) + remainder * (paid / total_paid)
+    return round(cash, 2), round(bank, 2), {c: round(x, 2) for c, x in by_account.items()}
 
 
 def _increment_request_service_expenses(module_key, request_id, amount):
@@ -8688,7 +8867,7 @@ def _request_service_expense_spending_from_treasury(treasury_rows, idx_map):
         amt = _safe_float(getattr(tx, 'amount', 0))
         if amt <= 0.001:
             continue
-        mk, rid = _parse_finance_link_from_treasury_notes(getattr(tx, 'notes', None) or '')
+        mk, rid = _expense_tx_request(getattr(tx, 'notes', None) or '')
         if not rid:
             continue
         canon = MODULE_KEY_ALIASES.get((mk or '').strip(), (mk or '').strip())
@@ -8756,6 +8935,11 @@ def _compute_finance_profit_report(date_from, date_to, branch=None):
     for pay in payments:
         pays_by_key.setdefault((pay.module_key, str(pay.request_id)), []).append(pay)
 
+    account_names = accounts.names(
+        {t.payment_method for t in treasury_rows if accounts.is_account_code(t.payment_method)}
+        | {p.method for p in payments if accounts.is_account_code(p.method)}
+    )
+    account_pay, account_svc = {}, {}
     linked_treasury_ids = set()
     pay_cash = pay_bank = 0.0
     pay_lines = []
@@ -8764,7 +8948,10 @@ def _compute_finance_profit_report(date_from, date_to, branch=None):
     for pay in payments:
         amt = _safe_float(pay.amount)
         is_cash = _treasury_payment_is_cash(pay.method)
-        if is_cash:
+        code = accounts.code_of(pay.method)
+        if code:
+            account_pay[code] = account_pay.get(code, 0.0) + amt
+        elif is_cash:
             pay_cash += amt
         else:
             pay_bank += amt
@@ -8779,7 +8966,7 @@ def _compute_finance_profit_report(date_from, date_to, branch=None):
             'title': (meta.get('title') or '') or mk,
             'customer': (meta.get('customer_name') or '') or '',
             'amount': round(amt, 2),
-            'method': 'كاش' if is_cash else 'فيزا',
+            'method': account_names.get(code) or ('كاش' if is_cash else 'فيزا'),
             'employee': (pay.created_by_username or '') or '',
             'notes': (pay.notes or '')[:100],
         })
@@ -8789,13 +8976,29 @@ def _compute_finance_profit_report(date_from, date_to, branch=None):
     treas_exp_cash = treas_exp_bank = 0.0
     treasury_deposit_lines = []
     treasury_expense_lines = []
+    account_dep, account_exp = {}, {}
 
     for tx in treasury_rows:
         eff = _treasury_effective_amount(tx)
         amt = _safe_float(tx.amount)
         is_cash = _treasury_payment_is_cash(tx.payment_method)
         tx_type = (tx.transaction_type or '').strip()
-        if tx_type == 'deposit':
+        code = tx.payment_method if tx.payment_method in account_names else None
+        if code and tx_type in ('deposit', 'expense'):
+            sums = account_dep if tx_type == 'deposit' else account_exp
+            sums[code] = sums.get(code, 0.0) + eff
+            if eff > 0.001:
+                (treasury_deposit_lines if tx_type == 'deposit' else treasury_expense_lines).append({
+                    'date': (tx.transaction_date or '')[:10],
+                    'type': 'إيداع خزنة إضافي' if tx_type == 'deposit' else 'مصروف خزنة',
+                    'title': (tx.category or '') or ('إيداع' if tx_type == 'deposit' else 'مصروف'),
+                    'customer': '—',
+                    'amount': round(eff, 2),
+                    'method': account_names[code],
+                    'employee': (tx.created_by_username or '') or '',
+                    'notes': (tx.notes or '')[:100],
+                })
+        elif tx_type == 'deposit':
             if is_cash:
                 treas_dep_cash += eff
             else:
@@ -8847,7 +9050,7 @@ def _compute_finance_profit_report(date_from, date_to, branch=None):
         for tx in linked_expense_rows:
             if tx.id in used_linked_ids:
                 continue
-            tx_mk, tx_rid = _parse_finance_link_from_treasury_notes(tx.notes or '')
+            tx_mk, tx_rid = _expense_tx_request(tx.notes or '')
             if str(tx_rid or '') != rid:
                 continue
             if tx_mk and MODULE_KEY_ALIASES.get(tx_mk, tx_mk) not in keys and tx_mk not in keys:
@@ -8858,11 +9061,12 @@ def _compute_finance_profit_report(date_from, date_to, branch=None):
         method_label = '—'
         if match is not None:
             used_linked_ids.add(match.id)
-            method_label = 'كاش' if _treasury_payment_is_cash(match.payment_method) else 'فيزا'
+            code = accounts.code_of(match.payment_method)
+            method_label = account_names.get(code, code) if code else ('كاش' if _treasury_payment_is_cash(match.payment_method) else 'فيزا')
         else:
             noted = _payment_method_from_expense_notes(exp.notes)
             if noted:
-                method_label = 'كاش' if noted == 'cash' else 'فيزا'
+                method_label = account_names.get(noted, noted) if accounts.code_of(noted) else ('كاش' if noted == 'cash' else 'فيزا')
             order_exp_total += amt
         meta = idx_map.get((mk, rid)) or {}
         order_exp_lines.append({
@@ -8903,8 +9107,13 @@ def _compute_finance_profit_report(date_from, date_to, branch=None):
         if meta.get('extra_payload'):
             wh = _daily_withholding_from_extra_payload(meta.get('extra_payload'))
         cash_p = sum(_safe_float(p.amount) for p in pays if _treasury_payment_is_cash(p.method))
-        bank_p = sum(_safe_float(p.amount) for p in pays if not _treasury_payment_is_cash(p.method))
-        total_p = cash_p + bank_p
+        acc_p = {}
+        for p in pays:
+            code = accounts.code_of(p.method)
+            if code:
+                acc_p[code] = acc_p.get(code, 0.0) + _safe_float(p.amount)
+        bank_p = sum(_safe_float(p.amount) for p in pays if not _treasury_payment_is_cash(p.method)) - sum(acc_p.values())
+        total_p = cash_p + bank_p + sum(acc_p.values())
         if wh > 0.001:
             withholding_total += wh
             if total_p > 0.001:
@@ -8925,6 +9134,23 @@ def _compute_finance_profit_report(date_from, date_to, branch=None):
         spent_bucket = svc_spent.get(pair) or {}
         spent_total = _safe_float(spent_bucket.get('cash', 0)) + _safe_float(spent_bucket.get('bank', 0))
         remainder = max(0.0, round(se - spent_total, 2))
+        if remainder > 0.001 and acc_p and total_p > 0.001:
+            # take the accounts' share out first; cash and bank split what is left
+            for code, paid in acc_p.items():
+                share = round(remainder * (paid / total_p), 2)
+                account_svc[code] = account_svc.get(code, 0.0) + share
+                service_lines.append({
+                    'date': (pays[0].payment_date or '')[:10],
+                    'type': 'مصاريف خدمة',
+                    'title': (meta.get('title') or '') or mk,
+                    'customer': (meta.get('customer_name') or '') or '',
+                    'amount': share,
+                    'method': account_names.get(code, code),
+                    'employee': (pays[0].created_by_username or '') or '',
+                    'notes': 'مصاريف خدمة (من تسجيل الطلب — غير مُصروفة بعد)',
+                })
+            remainder = round(remainder * ((cash_p + bank_p) / total_p), 2)
+            total_p = cash_p + bank_p
         if remainder > 0.001:
             svc_total = round(svc_total + remainder, 2)
             if total_p > 0.001:
@@ -8968,22 +9194,25 @@ def _compute_finance_profit_report(date_from, date_to, branch=None):
                 })
         seen_svc.add(pair)
 
-    svc_total = round(svc_cash + svc_bank, 2)
+    account_svc_total = round(sum(account_svc.values()), 2)
+    svc_total = round(svc_cash + svc_bank + account_svc_total, 2)
 
     # الإيرادات = إيداعات الخزنة الفعلية (المستقطعات مُستبعدة مسبقاً من _treasury_effective_amount)
     gross_in_cash = round(treas_dep_cash, 2)
     gross_in_bank = round(treas_dep_bank, 2)
-    gross_in_total = round(gross_in_cash + gross_in_bank, 2)
+    account_dep_total = round(sum(account_dep.values()), 2)
+    account_exp_total = round(sum(account_exp.values()), 2)
+    gross_in_total = round(gross_in_cash + gross_in_bank + account_dep_total, 2)
 
     out_cash = round(treas_exp_cash + svc_cash, 2)
     out_bank = round(treas_exp_bank + svc_bank, 2)
-    out_total = round(out_cash + out_bank + order_exp_total, 2)
+    out_total = round(out_cash + out_bank + account_exp_total + order_exp_total, 2)
 
     net_cash = round(gross_in_cash - out_cash, 2)
     net_bank = round(gross_in_bank - out_bank, 2)
-    net_total = round(net_cash + net_bank - order_exp_total, 2)
+    net_total = round(net_cash + net_bank + account_dep_total - account_exp_total - account_svc_total - order_exp_total, 2)
 
-    treas_exp_total = round(treas_exp_cash + treas_exp_bank, 2)
+    treas_exp_total = round(treas_exp_cash + treas_exp_bank + account_exp_total, 2)
 
     calc_steps = [
         {'label': '(+) إيداعات الخزنة — كاش', 'cash': gross_in_cash, 'bank': 0.0, 'total': gross_in_cash},
@@ -9001,6 +9230,13 @@ def _compute_finance_profit_report(date_from, date_to, branch=None):
             'bank': 0.0,
             'total': round(-order_exp_total, 2),
         })
+
+    for sums, sign, label in ((account_dep, 1, '(+) إيداعات الخزنة'), (account_exp, -1, '(−) مصروفات الخزنة')):
+        at = 2 if sign > 0 else next(i for i, s in enumerate(calc_steps) if s['label'] == '(−) مصاريف الخدمات')
+        calc_steps[at:at] = [
+            {'label': f'{label} — {account_names[c]}', 'cash': 0.0, 'bank': 0.0, 'total': round(sign * x, 2)}
+            for c, x in sorted(sums.items())
+        ]
 
     profit_formula = (
         f'صافي الربح = إيداعات الخزنة ({gross_in_total}) '
@@ -9023,7 +9259,7 @@ def _compute_finance_profit_report(date_from, date_to, branch=None):
         'totals': {
             'payments_cash': round(pay_cash, 2),
             'payments_bank': round(pay_bank, 2),
-            'payments_total': round(pay_cash + pay_bank, 2),
+            'payments_total': round(pay_cash + pay_bank + sum(account_pay.values()), 2),
             'extra_treasury_cash': round(extra_treas_cash, 2),
             'extra_treasury_bank': round(extra_treas_bank, 2),
             'treasury_deposits_cash': round(treas_dep_cash, 2),
@@ -9045,6 +9281,10 @@ def _compute_finance_profit_report(date_from, date_to, branch=None):
             'net_profit_cash': net_cash,
             'net_profit_bank': net_bank,
             'net_profit_total': net_total,
+            **({'accounts': {c: {'name': n, 'deposits': round(account_dep.get(c, 0.0), 2),
+                                 'expenses': round(account_exp.get(c, 0.0), 2),
+                                 'service': round(account_svc.get(c, 0.0), 2)}
+                             for c, n in account_names.items()}} if account_names else {}),
         },
         'calculation_steps': calc_steps,
         'profit_formula': profit_formula,
@@ -9186,8 +9426,20 @@ def finance_employee_closing_report(request):
     by_treasury_exp_bank = defaultdict(float)
     by_exp = defaultdict(float)
     by_req = defaultdict(set)
+    by_account = defaultdict(lambda: defaultdict(float))  # user -> account -> deposits
+    account_labels = accounts.names({
+        t.get('payment_method') for t in treasury_standalone if accounts.is_account_code(t.get('payment_method'))
+    } | {p.get('method') for p in payments_e if accounts.is_account_code(p.get('method'))})
+
+    def account_fields(sums):
+        # keyed by name for the screen; absent when there is nothing, so old payloads are unchanged
+        found = {account_labels[c]: round(x, 2) for c, x in sums.items() if c in account_labels}
+        return {'accounts': found} if found else {}
+
     def payment_bucket(method):
         m = (method or '').strip().lower()
+        if accounts.is_account_code(m):
+            return m
         if (not m) or 'cash' in m or 'كاش' in m or 'نقد' in m:
             return 'cash'
         return 'bank'
@@ -9195,7 +9447,9 @@ def finance_employee_closing_report(request):
         u = norm_user(p.get('created_by_username'))
         amt = float(p['amount'] or 0)
         by_pay[u] += amt
-        if payment_bucket(p.get('method')) == 'bank':
+        if payment_bucket(p.get('method')) in account_labels:
+            by_account[u][p.get('method')] += amt
+        elif payment_bucket(p.get('method')) == 'bank':
             by_pay_bank[u] += amt
         else:
             by_pay_cash[u] += amt
@@ -9206,13 +9460,17 @@ def finance_employee_closing_report(request):
         bucket = _treasury_payment_bucket(t.get('payment_method'))
         if t.get('transaction_type') == 'deposit':
             by_treasury_dep[u] += amt
-            if bucket == 'bank':
+            if bucket in account_labels:
+                by_account[u][bucket] += amt
+            elif bucket == 'bank':
                 by_treasury_dep_bank[u] += amt
             else:
                 by_treasury_dep_cash[u] += amt
         elif t.get('transaction_type') == 'expense':
             by_treasury_exp[u] += amt
-            if bucket == 'bank':
+            if bucket in account_labels:
+                pass  # inside treasury_expenses_total, outside cash and bank
+            elif bucket == 'bank':
                 by_treasury_exp_bank[u] += amt
             else:
                 by_treasury_exp_cash[u] += amt
@@ -9256,6 +9514,7 @@ def finance_employee_closing_report(request):
             'expenses_total': et,
             'treasury_expenses_total': texp,
             'net_handover': round(pt - et - texp, 2),
+            **account_fields(by_account.get(u, {})),
         })
 
     total_pay_fin = round(sum(by_pay.values()), 2)
@@ -9320,13 +9579,20 @@ def finance_employee_closing_report(request):
             'treasury_expenses_total': texp,
             'finance_expenses_logged_total': finance_logged,
             'net_handover': round(pt - et - texp, 2),
+            **account_fields(by_account.get(uf, {})),
         }
+
+    account_totals = defaultdict(float)
+    for sums in by_account.values():
+        for c, x in sums.items():
+            account_totals[c] += x
 
     return Response({
         'date_from': date_from,
         'date_to': date_to,
         'branch': branch or '',
         'account_names': account_names,
+        **({'money_accounts': account_labels} if account_labels else {}),
         'by_employee': by_employee,
         'payments': payments_e,
         'expenses': expenses_e,
@@ -9340,6 +9606,7 @@ def finance_employee_closing_report(request):
             'expenses_total': total_exp,
             'treasury_expenses_total': total_treasury_exp,
             'net_profit': round(total_pay - total_exp - total_treasury_exp, 2),
+            **account_fields(account_totals),
         },
         'selected': selected,
     })
@@ -9486,9 +9753,13 @@ def finance_payment_detail(request, pk):
         return Response({'success': False, 'error': 'المبلغ يجب أن يكون أكبر من صفر'}, status=status.HTTP_400_BAD_REQUEST)
     pm_raw = (data.get('payment_method') or data.get('method') or pay.method or 'cash').strip().lower()
     pm = 'bank' if pm_raw in ('bank', 'فيزا', 'visa') else 'cash'
+    if accounts.is_account_code(pm_raw):
+        if pm_raw != (pay.method or '') and pm_raw not in accounts.active_codes():
+            return Response({'success': False, 'error': 'الحساب غير موجود'}, status=status.HTTP_400_BAD_REQUEST)
+        pm = pm_raw
     pay.amount = new_amount
     pay.payment_date = (data.get('payment_date') or pay.payment_date or '')[:10]
-    pay.method = 'فيزا' if pm == 'bank' else 'كاش'
+    pay.method = accounts.code_of(pm) or ('فيزا' if pm == 'bank' else 'كاش')
     pay.notes = data.get('notes', pay.notes) or ''
     pay.save()
     _sync_linked_treasury_deposits_for_payment(pay, pm)
@@ -9586,6 +9857,10 @@ def treasury_transaction_detail(request, pk):
             if not pm_norm:
                 return Response({'success': False, 'error': 'اتجاه النقل غير صالح'}, status=status.HTTP_400_BAD_REQUEST)
             tx.payment_method = pm_norm
+        elif accounts.is_account_code(pm_in):
+            if pm_in != tx.payment_method and pm_in not in accounts.active_codes():
+                return Response({'success': False, 'error': 'الحساب غير موجود'}, status=status.HTTP_400_BAD_REQUEST)
+            tx.payment_method = pm_in
         else:
             tx.payment_method = 'bank' if pm_in == 'bank' else 'cash'
     tx.updated_at = timezone.now()

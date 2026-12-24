@@ -33,8 +33,9 @@ const MODULE_AR = {
 
 const moduleLabel = (k) => MODULE_AR[k] || k || '—'
 
-const treasuryMethodLabel = (pm) => {
+const treasuryMethodLabel = (pm, accountNames = {}) => {
   const m = String(pm || '').trim().toLowerCase()
+  if (accountNames[m]) return accountNames[m]
   if (m === 'bank') return 'بنك / فيزا'
   if (m === 'cash_to_bank' || m === 'bank_to_cash') return 'نقل'
   return 'كاش'
@@ -117,6 +118,11 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
   const accountOptions = useMemo(() => report?.account_names || [], [report])
 
   const selected = report?.selected
+  const moneyAccounts = report?.money_accounts || {} // {code: name}, only accounts used in the period
+  const accountNames = Object.values(moneyAccounts)
+  const accountLines = (row) => accountNames
+    .map((name) => `<div class="tot">تحصيل ${name.replace(/</g, '&lt;')}: ${formatMoneyDisplay(Number(row?.accounts?.[name] || 0))} ج.م</div>`)
+    .join('')
   const periodCash = Number(report?.totals?.payments_cash_total || 0)
   const periodBank = Number(report?.totals?.payments_bank_total || 0)
   const periodTotal = Number(report?.totals?.payments_total || 0)
@@ -164,6 +170,7 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
       <div class="tot">منها سدادات طلبات: ${formatMoneyDisplay(Number(selected.payments_finance_total || 0))} ج.م — إيداعات خزنة: ${formatMoneyDisplay(Number(selected.treasury_deposits_total || 0))} ج.م</div>
       <div class="tot">تحصيل كاش الفترة: ${formatMoneyDisplay(Number(selected.payments_cash_total || 0))} ج.م</div>
       <div class="tot">تحصيل بنك / فيزا الفترة: ${formatMoneyDisplay(Number(selected.payments_bank_total || 0))} ج.م</div>
+      ${accountLines(selected)}
       <div class="tot">إجمالي مصاريف الخدمة (من بيانات الطلب): ${formatMoneyDisplay(Number(selected.expenses_total || 0))} ج.م</div>
       <div class="tot">مصروفات من الخزنة: ${formatMoneyDisplay(Number(selected.treasury_expenses_total || 0))} ج.م</div>
       ${Number(selected.finance_expenses_logged_total || 0) > 0 ? `<div class="tot">مصروفات إضافية مسجّلة من الماليات: ${formatMoneyDisplay(Number(selected.finance_expenses_logged_total || 0))} ج.م (لا تُخصم من الصافي هنا)</div>` : ''}
@@ -176,7 +183,7 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
         <td>${esc(t.section || '')}</td>
         <td>${esc((t.category || '').slice(0, 80))}</td>
         <td>${formatMoneyDisplay(Number(t.amount || 0))}</td>
-        <td>${esc(treasuryMethodLabel(t.payment_method))}</td>
+        <td>${esc(treasuryMethodLabel(t.payment_method, moneyAccounts))}</td>
       </tr>`).join('') || '<tr><td colspan="5">لا توجد</td></tr>'}</tbody></table>
       <h2 style="font-size:${thermal ? 11 : 15}px;margin:12px 0 4px">مصاريف الخدمة (من الطلب)</h2>
       <table><thead><tr><th>نوع</th><th>الطلب</th><th>العميل</th><th>مصاريف الخدمة</th></tr></thead><tbody>${(selected.service_expense_breakdown || []).map((r) => `<tr>
@@ -191,7 +198,7 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
         <td>${esc(t.section || '')}</td>
         <td>${esc((t.category || '').slice(0, 80))}</td>
         <td>${formatMoneyDisplay(Number(t.amount || 0))}</td>
-        <td>${esc(treasuryMethodLabel(t.payment_method))}</td>
+        <td>${esc(treasuryMethodLabel(t.payment_method, moneyAccounts))}</td>
       </tr>`).join('') || '<tr><td colspan="5">لا توجد</td></tr>'}</tbody></table>
       <h2 style="font-size:${thermal ? 11 : 15}px;margin:12px 0 4px">مصروفات مسجّلة من الماليات (طلبات)</h2>
       <table><thead><tr><th>تاريخ</th><th>نوع</th><th>الطلب</th><th>البند</th><th>مبلغ</th></tr></thead><tbody>${expRows || '<tr><td colspan="5">لا توجد</td></tr>'}</tbody></table>
@@ -223,6 +230,7 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
       <p class="tot">إجمالي التحصيلات (سدادات + إيداعات خزنة): ${formatMoneyDisplay(Number(t.payments_total || 0))} ج.م</p>
       <p class="tot">تحصيل كاش الفترة: ${formatMoneyDisplay(Number(t.payments_cash_total || 0))} ج.م</p>
       <p class="tot">تحصيل بنك / فيزا الفترة: ${formatMoneyDisplay(Number(t.payments_bank_total || 0))} ج.م</p>
+      ${accountLines(t)}
       <p class="tot">إجمالي مصاريف الخدمة (من الطلبات التي حصل عليها سداد): ${formatMoneyDisplay(Number(t.expenses_total || 0))} ج.م</p>
       <p class="tot">مصروفات من الخزنة: ${formatMoneyDisplay(Number(t.treasury_expenses_total || 0))} ج.م</p>
       <p class="tot">صافي الربح (تحصيل − مصاريف الخدمة − مصروفات الخزنة): ${formatMoneyDisplay(Number(t.net_profit || 0))} ج.م</p>
@@ -300,6 +308,11 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
       </div>
 
       <PeriodPaymentCards cash={periodCash} bank={periodBank} total={periodTotal} titlePrefix="تحصيل الفترة" />
+      {accountNames.length > 0 && (
+        <p className="text-sm text-emerald-300">
+          {accountNames.map((name) => `${name}: ${formatMoneyDisplay(Number(report?.totals?.accounts?.[name] || 0))}`).join(' — ')}
+        </p>
+      )}
 
       <div className="rounded-xl border border-rose-500/40 bg-rose-100/90 p-4 max-w-md">
         <p className="text-xs font-semibold text-rose-800">مصروفات من الخزنة (الفترة)</p>
@@ -343,6 +356,7 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
             { key: 'payments_total', label: 'التحصيل', render: (v) => formatMoneyDisplay(Number(v || 0)) },
             { key: 'payments_cash_total', label: 'كاش الفترة', render: (v) => formatMoneyDisplay(Number(v || 0)) },
             { key: 'payments_bank_total', label: 'بنك / فيزا الفترة', render: (v) => formatMoneyDisplay(Number(v || 0)) },
+            ...accountNames.map((name) => ({ key: `account:${name}`, label: name, render: (_v, row) => formatMoneyDisplay(Number(row?.accounts?.[name] || 0)) })),
             { key: 'expenses_total', label: 'مصاريف الخدمة', render: (v) => formatMoneyDisplay(Number(v || 0)) },
             { key: 'treasury_expenses_total', label: 'مصروفات الخزنة', render: (v) => formatMoneyDisplay(Number(v || 0)) },
             { key: 'net_handover', label: 'صافي التسليم', render: (v) => <span className="font-semibold text-cyan-200">{formatMoneyDisplay(Number(v || 0))}</span> },
@@ -411,6 +425,11 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
               titlePrefix="تحصيل الموظف في الفترة"
               compact
             />
+            {accountNames.length > 0 && (
+              <p className="mb-3 text-sm text-emerald-300">
+                {accountNames.map((name) => `${name}: ${formatMoneyDisplay(Number(selected.accounts?.[name] || 0))}`).join(' — ')}
+              </p>
+            )}
             <h3 className="text-slate-300 font-medium mb-2">سدادات طلبات</h3>
             <DataTable
               columns={[
@@ -442,7 +461,7 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
                 { key: 'section', label: 'القسم', render: (v) => v || '—' },
                 { key: 'category', label: 'البند', render: (v) => v || '—' },
                 { key: 'amount', label: 'المبلغ', render: (v) => formatMoneyDisplay(Number(v || 0)) },
-                { key: 'payment_method', label: 'طريقة', render: (v) => treasuryMethodLabel(v) },
+                { key: 'payment_method', label: 'طريقة', render: (v) => treasuryMethodLabel(v, moneyAccounts) },
               ]}
               data={selected.treasury_deposits || []}
               emptyMessage="لا إيداعات خزنة في الفترة"
@@ -454,7 +473,7 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
                 { key: 'section', label: 'القسم', render: (v) => v || '—' },
                 { key: 'category', label: 'البند', render: (v) => v || '—' },
                 { key: 'amount', label: 'المبلغ', render: (v) => formatMoneyDisplay(Number(v || 0)) },
-                { key: 'payment_method', label: 'طريقة', render: (v) => treasuryMethodLabel(v) },
+                { key: 'payment_method', label: 'طريقة', render: (v) => treasuryMethodLabel(v, moneyAccounts) },
               ]}
               data={selected.treasury_expenses || []}
               emptyMessage="لا مصروفات خزنة في الفترة"

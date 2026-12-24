@@ -1,3 +1,4 @@
+import { accountMethodLabel } from './paymentMethods'
 import {
   getEmployeeAccountProfiles,
   getEmployeeAttendanceLogs,
@@ -86,6 +87,8 @@ const STATUS_COL = {
 const formatPaymentMethod = (method) => {
   const m = String(method || '').trim().toLowerCase()
   if (!m) return '—'
+  const account = accountMethodLabel(m)
+  if (account) return account
   if (m === 'bank' || m === 'فيزا' || m === 'visa' || m.includes('بنك') || m.includes('حساب') || m.includes('insta') || m === 'انستاباى') {
     return 'بنك'
   }
@@ -1187,6 +1190,10 @@ export const loadDetailedReport = async ({
           value: fmt(t.net_profit_bank),
           compute: { kind: 'profitByMethod', method: 'بنك' },
         },
+        ...Object.values(t.accounts || {}).map((a) => ({
+          label: `صافي — ${a.name}`,
+          value: fmt(a.deposits - a.expenses),
+        })),
         {
           label: 'صافي الربح الفعلي',
           value: fmt(t.net_profit_total),

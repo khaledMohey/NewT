@@ -39,6 +39,7 @@ import {
   getTreasurySummary,
   getTreasuryTransactions,
   isElectron,
+  getPaymentAccounts,
   getPreferApiForData,
   issueEmployeeCustody,
   rejectPendingTreasuryRequest,
@@ -56,6 +57,7 @@ import {
   PAYMENT_METHODS_UPDATED_EVENT,
   removePaymentMethod,
 } from '../utils/paymentMethods'
+import PaymentAccounts from '../components/PaymentAccounts'
 import {
   addTreasuryLineItem,
   loadTreasuryLineItems,
@@ -124,13 +126,15 @@ const formatMoney = (v) => formatMoneyDisplay(v)
 
 const paymentMethodValueFromRow = (p) => {
   const raw = String(p?.payment_method || p?.method || 'cash').trim().toLowerCase()
+  if (/^a\d+$/.test(raw)) return raw
   if (raw === 'bank' || raw === 'فيزا' || raw === 'visa' || raw.includes('بنك') || raw.includes('حساب')) return 'bank'
   return 'cash'
 }
 
 const treasuryPaymentMethodValue = (row) => {
   const pm = String(row?.payment_method || 'cash').trim().toLowerCase()
-  if (pm === 'cash_to_bank' || pm === 'bank_to_cash') return pm
+  // extra accounts ("a1") and every transfer direction stay as stored
+  if (/^a\d+$/.test(pm) || pm.includes('_to_')) return pm
   if (pm === 'bank' || pm === 'فيزا' || pm === 'visa' || pm.includes('بنك') || pm.includes('حساب')) return 'bank'
   return 'cash'
 }
@@ -553,6 +557,7 @@ thead th{background:#f1f5f9}tfoot td{font-weight:700;background:#f8fafc}
   <div class="cashbank">
     <div><span>تحصيل كاش الفترة</span>${formatMoney(cash)}</div>
     <div><span>تحصيل بنك / فيزا الفترة</span>${formatMoney(bank)}</div>
+    ${Object.entries(data?.account_names || {}).map(([code, name]) => `<div><span>تحصيل ${escReceipt(name)}</span>${formatMoney(t.accounts?.[code] || 0)}</div>`).join('')}
     <div><span>إجمالي تحصيل الفترة</span>${formatMoney(totalPeriod)}</div>
   </div>
   <table>
@@ -1193,8 +1198,18 @@ const Finances = () => {
     return undefined
   }, [])
 
-  const selectablePaymentMethods = useMemo(() => (Array.isArray(paymentMethods) && paymentMethods.length ? paymentMethods : [{ value: 'cash', label: 'كاش' }]), [paymentMethods])
-  const transferDirections = useMemo(() => getTransferDirections(selectablePaymentMethods), [selectablePaymentMethods])
+  const [accounts, setAccounts] = useState([])
+  // Cash and bank (with their saved names): everything that can take a request payment.
+  const selectablePaymentMethods = useMemo(() => {
+    const base = Array.isArray(paymentMethods) && paymentMethods.length ? paymentMethods : [{ value: 'cash', label: 'كاش' }]
+    return base.map((m) => ({ ...m, label: accounts.find((a) => a.code === m.value)?.name || m.label }))
+  }, [paymentMethods, accounts])
+  const extraMethods = useMemo(() => accounts.filter((a) => !a.builtin).map((a) => ({ value: a.code, label: a.name, active: a.active })), [accounts])
+  // Treasury deposits, expenses and transfers can also use the extra accounts.
+  const treasuryMethods = useMemo(() => [...selectablePaymentMethods, ...extraMethods.filter((m) => m.active)], [selectablePaymentMethods, extraMethods])
+  const labelMethods = useMemo(() => [...selectablePaymentMethods, ...extraMethods], [selectablePaymentMethods, extraMethods])
+  const transferDirections = useMemo(() => getTransferDirections(treasuryMethods), [treasuryMethods])
+  const loadAccounts = async () => setAccounts(await getPaymentAccounts(branchFilter))
 
   useEffect(() => {
     const firstMethod = selectablePaymentMethods[0]?.value || 'cash'
@@ -1203,14 +1218,15 @@ const Finances = () => {
         const validTransfer = transferDirections.some((d) => d.value === prev.payment_method)
         return validTransfer ? prev : { ...prev, payment_method: transferDirections[0]?.value || `transfer:${firstMethod}->${firstMethod}` }
       }
-      const valid = selectablePaymentMethods.some((m) => m.value === prev.payment_method)
+      const allowed = ['deposit', 'expense'].includes(prev.transaction_type) ? treasuryMethods : selectablePaymentMethods
+      const valid = allowed.some((m) => m.value === prev.payment_method)
       return valid ? prev : { ...prev, payment_method: firstMethod }
     })
     setPaymentForm((prev) => {
       const valid = selectablePaymentMethods.some((m) => m.value === prev.payment_method)
       return valid ? prev : { ...prev, payment_method: firstMethod }
     })
-  }, [selectablePaymentMethods, transferDirections])
+  }, [selectablePaymentMethods, treasuryMethods, transferDirections])
 
   const handleApproveWithdrawal = async (req) => {
     const res = await approvePendingTreasuryRequest(req, branchFilter)
@@ -1277,6 +1293,7 @@ const Finances = () => {
       const s = await fetchWithRetry(() => getTreasurySummary(branchFilter, { strict: true }))
       setSummary(s || { current_balance: 0, total_deposits: 0, total_expenses: 0, total_cash: 0, total_bank: 0, transactions_count: 0 })
       if (!silent) setLoading(false)
+      await loadAccounts()
       const [t, reqs] = await Promise.all([
         fetchWithRetry(() => getTreasuryTransactions(search, branchFilter, { strict: true })),
         fetchWithRetry(() => getFinanceRequests('', '', '', branchFilter, false, { strict: true })),
@@ -1336,6 +1353,7 @@ const Finances = () => {
         rows: Array.isArray(res?.rows) ? res.rows : [],
         totals: res?.totals || { requests_count: 0, paid_total: 0, deposits_total: 0, paid_plus_deposits: 0, expenses_total: 0, profit: 0 },
         sections: Array.isArray(res?.sections) && res.sections.length ? res.sections : loadFinanceSections(),
+        account_names: res?.account_names,
       })
     } finally {
       setSectionsAccountsLoading(false)
@@ -1722,7 +1740,7 @@ const Finances = () => {
         return {
           ...row,
           type_label: treasuryTypeLabelAr(row.transaction_type),
-          payment_method_label: getPaymentMethodLabel(row.payment_method || 'cash', selectablePaymentMethods),
+          payment_method_label: getPaymentMethodLabel(row.payment_method || 'cash', labelMethods),
           amount_value: cancelled ? 0 : Number(row.amount || 0),
           payment_status_label: status || '—',
           section_label: (row.section || '').trim() || '—',
@@ -1732,7 +1750,7 @@ const Finances = () => {
           notes_label: (row.notes || '').trim() || '—',
         }
       }),
-    [transactionsWithBalance, financeRequestLookup, selectablePaymentMethods],
+    [transactionsWithBalance, financeRequestLookup, labelMethods],
   )
 
   const treasuryTableColumns = useMemo(
@@ -2398,7 +2416,7 @@ const Finances = () => {
           purpose: (formData.custody_purpose || '').trim(),
           movementDate: txDate,
           receiptNumber: normalizeReceiptNumber(formData.custody_receipt_number),
-          paymentMethodLabel: getPaymentMethodLabel(formData.payment_method, selectablePaymentMethods),
+          paymentMethodLabel: getPaymentMethodLabel(formData.payment_method, labelMethods),
           category: `عهدة موظف — ${custodyEmployee.employee_name}`,
           createdBy: user?.username || '',
         }, false)
@@ -2555,8 +2573,8 @@ const Finances = () => {
       showToast('يرجى إدخال مبلغ سداد صحيح', 'error')
       return
     }
-    const pm = (paymentForm.payment_method || selectablePaymentMethods[0]?.value || 'cash').toString().toLowerCase()
-    if (!selectablePaymentMethods.some((m) => m.value === pm)) {
+    const pm = (paymentForm.payment_method || treasuryMethods[0]?.value || 'cash').toString().toLowerCase()
+    if (!treasuryMethods.some((m) => m.value === pm)) {
       showToast('يرجى اختيار طريقة دفع صحيحة', 'error')
       return
     }
@@ -2564,7 +2582,7 @@ const Finances = () => {
       amount,
       payment_date: paymentForm.payment_date,
       payment_method: pm,
-      method: getPaymentMethodLabel(pm, selectablePaymentMethods),
+      method: getPaymentMethodLabel(pm, labelMethods),
       notes: paymentForm.notes,
     })
     if (!res?.success) {
@@ -2589,8 +2607,8 @@ const Finances = () => {
       showToast('يرجى إدخال بند المصروف', 'error')
       return
     }
-    const pm = (expenseForm.payment_method || selectablePaymentMethods[0]?.value || 'cash').toString().toLowerCase()
-    if (!selectablePaymentMethods.some((m) => m.value === pm)) {
+    const pm = (expenseForm.payment_method || treasuryMethods[0]?.value || 'cash').toString().toLowerCase()
+    if (!treasuryMethods.some((m) => m.value === pm)) {
       showToast('يرجى اختيار طريقة المصروف', 'error')
       return
     }
@@ -2808,7 +2826,7 @@ const Finances = () => {
     const row = treasuryPrintModal.row
     if (!row) return
     const thermal = treasuryPrintModal.paper === 'thermal'
-    const pmLabel = getPaymentMethodLabel(row.payment_method || 'cash', selectablePaymentMethods)
+    const pmLabel = getPaymentMethodLabel(row.payment_method || 'cash', labelMethods)
     const html = buildTreasuryMovementHtmlDocument(thermal, row, pmLabel)
     if (!printHtmlDocument(html, { title: 'حركة خزنة', delayPrintMs: 120 })) {
       showToast('تعذر فتح معاينة الطباعة', 'error')
@@ -2844,13 +2862,13 @@ const Finances = () => {
       return { innerHtml: '', scopedCss: '', thermal: false }
     }
     const thermal = treasuryPrintModal.paper === 'thermal'
-    const pmLabel = getPaymentMethodLabel(row.payment_method || 'cash', selectablePaymentMethods)
+    const pmLabel = getPaymentMethodLabel(row.payment_method || 'cash', labelMethods)
     return {
       innerHtml: buildTreasuryMovementInnerHtml(thermal, row, pmLabel),
       scopedCss: buildTreasuryMovementPreviewScopedCss(thermal),
       thermal,
     }
-  }, [treasuryPrintModal.row, treasuryPrintModal.paper, selectablePaymentMethods])
+  }, [treasuryPrintModal.row, treasuryPrintModal.paper, labelMethods])
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 p-6">
@@ -3077,6 +3095,7 @@ const Finances = () => {
               </div>
             </div>
           )}
+          <PaymentAccounts accounts={accounts} canManage={isAdminUser} onChanged={loadAccounts} showToast={showToast} />
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 mb-6">
             <div className="rounded-lg border border-amber-500/30 p-4 bg-amber-500/10">
               <p className="text-sm text-amber-300">إجمالي الكاش</p>
@@ -3110,7 +3129,7 @@ const Finances = () => {
                         <div>
                           <span className="text-emerald-400 font-semibold">+{formatMoney(req.amount)}</span>
                           <span className="text-slate-400 text-sm mr-2">— {req.category || '-'}</span>
-                          <span className="text-slate-500 text-xs">({req.payment_method === 'bank' ? 'حساب بنكي' : 'كاش'})</span>
+                          <span className="text-slate-500 text-xs">({getPaymentMethodLabel(req.payment_method || 'cash', labelMethods)})</span>
                           {req.notes && <span className="text-slate-500 text-xs mr-1">— {renderNotesWithServiceCountHighlight(req.notes)}</span>}
                           {req.from_page && <span className="text-amber-400/80 text-xs mr-1">من {req.from_page}</span>}
                         </div>
@@ -3133,7 +3152,7 @@ const Finances = () => {
                     <div>
                       <span className="font-semibold text-white">{formatMoney(req.amount)}</span>
                       <span className="text-slate-400 text-sm mr-2">— {req.category || '-'}</span>
-                      <span className="text-slate-500 text-xs">({req.payment_method === 'bank' ? 'حساب بنكي' : 'كاش'})</span>
+                      <span className="text-slate-500 text-xs">({getPaymentMethodLabel(req.payment_method || 'cash', labelMethods)})</span>
                       {req.notes && <span className="text-slate-500 text-xs mr-1">— {renderNotesWithServiceCountHighlight(req.notes)}</span>}
                       {req.from_page && <span className="text-amber-400/80 text-xs mr-1">من {req.from_page}</span>}
                     </div>
@@ -3419,7 +3438,7 @@ const Finances = () => {
                     category: v === prev.transaction_type ? prev.category : '',
                     payment_method: v === 'transfer'
                       ? (transferDirections[0]?.value || prev.payment_method)
-                      : (selectablePaymentMethods.some((m) => m.value === prev.payment_method) ? prev.payment_method : (selectablePaymentMethods[0]?.value || 'cash')),
+                      : ((['deposit', 'expense'].includes(v) ? treasuryMethods : selectablePaymentMethods).some((m) => m.value === prev.payment_method) ? prev.payment_method : (selectablePaymentMethods[0]?.value || 'cash')),
                   }))
                 }}
                   className="w-full border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2"
@@ -3502,7 +3521,7 @@ const Finances = () => {
                 ) : formData.transaction_type !== 'custody_return' ? (
                 <div className="flex gap-3">
                   <span className="text-slate-300 text-sm">طريقة الدفع:</span>
-                  {selectablePaymentMethods.map((method) => (
+                  {(['deposit', 'expense'].includes(formData.transaction_type) ? treasuryMethods : selectablePaymentMethods).map((method) => (
                     <label key={method.value} className="flex items-center gap-2 cursor-pointer text-slate-200 text-sm">
                       <input
                         type="radio"
@@ -3768,7 +3787,7 @@ const Finances = () => {
                 getRowTitle={(row) => {
                   const txType = row.transaction_type === 'deposit' ? 'إيداع' : row.transaction_type === 'expense' ? 'مصروف' : 'نقل'
                   const pm = row.payment_method || 'cash'
-                  const pmLabel = getPaymentMethodLabel(pm, selectablePaymentMethods)
+                  const pmLabel = getPaymentMethodLabel(pm, labelMethods)
                   return [
                     `التاريخ: ${row.transaction_date || '-'}`,
                     `النوع: ${txType}`,
@@ -4191,9 +4210,9 @@ const Finances = () => {
                         </div>
                         <div className="flex items-center gap-4">
                           <span className="text-slate-300 text-sm">طريقة الدفع <span className="text-rose-400">*</span></span>
-                          {selectablePaymentMethods.map((method) => (
+                          {treasuryMethods.map((method) => (
                             <label key={method.value} className="flex items-center gap-2 cursor-pointer">
-                              <input type="radio" name="payment_method" checked={(paymentForm.payment_method || selectablePaymentMethods[0]?.value) === method.value} onChange={() => setPaymentForm((p) => ({ ...p, payment_method: method.value }))} className="w-4 h-4 accent-emerald-500" />
+                              <input type="radio" name="payment_method" checked={(paymentForm.payment_method || treasuryMethods[0]?.value) === method.value} onChange={() => setPaymentForm((p) => ({ ...p, payment_method: method.value }))} className="w-4 h-4 accent-emerald-500" />
                               <span className="text-white">{method.label}</span>
                             </label>
                           ))}
@@ -4211,9 +4230,9 @@ const Finances = () => {
                         <input value={expenseForm.expense_item} onChange={(e) => setExpenseForm((p) => ({ ...p, expense_item: e.target.value }))} placeholder="البند" className="w-full border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2" />
                         <div className="flex items-center gap-4">
                           <span className="text-slate-300 text-sm">طريقة المصروف <span className="text-rose-400">*</span></span>
-                          {selectablePaymentMethods.map((method) => (
+                          {treasuryMethods.map((method) => (
                             <label key={`exp-${method.value}`} className="flex items-center gap-2 cursor-pointer">
-                              <input type="radio" name="expense_payment_method" checked={(expenseForm.payment_method || selectablePaymentMethods[0]?.value) === method.value} onChange={() => setExpenseForm((p) => ({ ...p, payment_method: method.value }))} className="w-4 h-4 accent-rose-500" />
+                              <input type="radio" name="expense_payment_method" checked={(expenseForm.payment_method || treasuryMethods[0]?.value) === method.value} onChange={() => setExpenseForm((p) => ({ ...p, payment_method: method.value }))} className="w-4 h-4 accent-rose-500" />
                               <span className="text-white">{method.label}</span>
                             </label>
                           ))}
@@ -4233,7 +4252,7 @@ const Finances = () => {
                             <div key={`p-${p.id}`} className={`text-sm rounded p-2 ${payCancelled ? 'bg-slate-700/40 border border-slate-600 text-slate-400' : 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-200'}`}>
                               <div className="flex items-center justify-between gap-2">
                                 <span>
-                                  سداد: {formatMoney(payCancelled ? 0 : p.amount)} — {p.payment_date || '-'} — {getPaymentMethodLabel(p.payment_method || p.method, selectablePaymentMethods)}
+                                  سداد: {formatMoney(payCancelled ? 0 : p.amount)} — {p.payment_date || '-'} — {getPaymentMethodLabel(p.payment_method || p.method, labelMethods)}
                                   {payCancelled ? ' — ملغي' : ''}
                                 </span>
                                 <div className="flex gap-1 shrink-0">
@@ -4246,7 +4265,7 @@ const Finances = () => {
                                   <input type="number" step="0.01" min="0" defaultValue={p.amount} id={`edit-p-amt-${p.id}`} placeholder="المبلغ" className="w-24 border border-slate-600 rounded px-2 py-1 text-sm" />
                                   <input type="date" defaultValue={localDate(p.payment_date)} id={`edit-p-date-${p.id}`} className="border border-slate-600 rounded px-2 py-1 text-sm" />
                                   <select defaultValue={paymentMethodValueFromRow(p)} id={`edit-p-method-${p.id}`} className="border border-slate-600 rounded px-2 py-1 text-sm">
-                                    {selectablePaymentMethods.map((method) => (
+                                    {labelMethods.filter((m) => m.active !== false || m.value === paymentMethodValueFromRow(p)).map((method) => (
                                       <option key={method.value} value={method.value}>{method.label}</option>
                                     ))}
                                   </select>
@@ -4619,13 +4638,14 @@ const Finances = () => {
                 >
                   {editingTreasury.transaction_type === 'transfer' ? (
                     <>
-                      <option value="cash_to_bank">كاش → حساب بنكي</option>
-                      <option value="bank_to_cash">حساب بنكي → كاش</option>
+                      {transferDirections.map((d) => {
+                        const value = d.value.replace('transfer:', '').replace('->', '_to_')
+                        return <option key={value} value={value}>{d.label}</option>
+                      })}
                     </>
                   ) : (
                     <>
-                      <option value="cash">كاش</option>
-                      <option value="bank">فيزا / حساب بنكي</option>
+                      {treasuryMethods.map((m) => <option key={m.value} value={m.value}>{m.label}</option>)}
                     </>
                   )}
                 </select>
@@ -4671,7 +4691,7 @@ const Finances = () => {
                   }
                   let pm = payment_method
                   if (editingTreasury.transaction_type === 'transfer') {
-                    if (!['cash_to_bank', 'bank_to_cash'].includes(pm)) pm = 'cash_to_bank'
+                    if (!String(pm).includes('_to_')) pm = 'cash_to_bank'
                   }
                   await handleEditTreasury(editingTreasury, {
                     amount,
@@ -5204,6 +5224,7 @@ const Finances = () => {
                         <th className="text-right px-3 py-2">الإيداعات للقسم</th>
                         <th className="text-right px-3 py-2">كاش الفترة</th>
                         <th className="text-right px-3 py-2">بنك / فيزا الفترة</th>
+                        {Object.entries(sectionsAccountsData.account_names || {}).map(([code, name]) => <th key={code} className="text-right px-3 py-2">{name}</th>)}
                         <th className="text-right px-3 py-2">المدفوع + الإيداعات</th>
                         <th className="text-right px-3 py-2">المصاريف</th>
                         <th className="text-right px-3 py-2">الربح</th>
@@ -5219,6 +5240,7 @@ const Finances = () => {
                           <td className="px-3 py-2">{formatMoney(r.deposits_total || 0)}</td>
                           <td className="px-3 py-2">{formatMoney(r.cash_total || 0)}</td>
                           <td className="px-3 py-2">{formatMoney(r.bank_total || 0)}</td>
+                          {Object.keys(sectionsAccountsData.account_names || {}).map((code) => <td key={code} className="px-3 py-2">{formatMoney(r.accounts?.[code] || 0)}</td>)}
                           <td className="px-3 py-2">{formatMoney(r.paid_plus_deposits || 0)}</td>
                           <td className="px-3 py-2">{formatMoney(r.expenses_total || 0)}</td>
                           <td className="px-3 py-2 font-semibold">{formatMoney(r.profit || 0)}</td>
@@ -5234,6 +5256,7 @@ const Finances = () => {
                         <td className="px-3 py-2 font-bold">{formatMoney(sectionsAccountsData.totals?.deposits_total || 0)}</td>
                         <td className="px-3 py-2 font-bold">{formatMoney(sectionsAccountsData.totals?.cash_total || 0)}</td>
                         <td className="px-3 py-2 font-bold">{formatMoney(sectionsAccountsData.totals?.bank_total || 0)}</td>
+                        {Object.keys(sectionsAccountsData.account_names || {}).map((code) => <td key={code} className="px-3 py-2 font-bold">{formatMoney(sectionsAccountsData.totals?.accounts?.[code] || 0)}</td>)}
                         <td className="px-3 py-2 font-bold">{formatMoney(sectionsAccountsData.totals?.paid_plus_deposits || 0)}</td>
                         <td className="px-3 py-2 font-bold">{formatMoney(sectionsAccountsData.totals?.expenses_total || 0)}</td>
                         <td className="px-3 py-2 font-bold">{formatMoney(sectionsAccountsData.totals?.profit || 0)}</td>

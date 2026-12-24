@@ -554,6 +554,16 @@ class TreasuryRejectionLog(models.Model):
         ordering = ['-rejected_at']
 
 
+class PaymentAccount(models.Model):
+    code = models.CharField(primary_key=True, max_length=10)
+    name = models.CharField(max_length=100)
+    active = models.BooleanField(default=True)
+
+    class Meta:
+        managed = False
+        db_table = 'payment_accounts'
+
+
 class TreasuryTransaction(models.Model):
     id = models.CharField(primary_key=True, max_length=36)
     transaction_type = models.CharField(max_length=20, blank=True, null=True)  # deposit, expense

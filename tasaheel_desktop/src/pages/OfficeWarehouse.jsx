@@ -1,3 +1,4 @@
+import useMoneyAccounts from '../components/useMoneyAccounts'
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import LogoImg from '../components/LogoImg'
@@ -37,6 +38,7 @@ const OfficeWarehouse = () => {
   const [openingQty, setOpeningQty] = useState('')
   const [openingCost, setOpeningCost] = useState('')
   const [paymentMethod, setPaymentMethod] = useState('cash')
+  const moneyAccounts = useMoneyAccounts()
   const [itemId, setItemId] = useState('')
   const [qty, setQty] = useState('')
   const [unitCost, setUnitCost] = useState('')
@@ -277,6 +279,7 @@ const OfficeWarehouse = () => {
                 <select className={inputClass} value={paymentMethod} onChange={(e) => setPaymentMethod(e.target.value)}>
                   <option value="cash">كاش</option>
                   <option value="bank">انستاباي</option>
+                  {moneyAccounts.map((a) => <option key={a.code} value={a.code}>{a.name}</option>)}
                 </select>
               </div>
             </div>

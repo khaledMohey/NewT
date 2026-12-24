@@ -137,6 +137,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   dbFinalizeEmployeePayrollCycle: (cycleId) => ipcRenderer.invoke('db:finalizeEmployeePayrollCycle', cycleId),
   dbReopenEmployeePayrollCycle: (cycleId) => ipcRenderer.invoke('db:reopenEmployeePayrollCycle', cycleId),
   // Treasury
+  dbGetPaymentAccounts: (branch) => ipcRenderer.invoke('db:getPaymentAccounts', branch),
+  dbSavePaymentAccounts: (rows) => ipcRenderer.invoke('db:savePaymentAccounts', rows),
   dbGetTreasurySummary: (branch) => ipcRenderer.invoke('db:getTreasurySummary', branch),
   dbGetTreasuryTransactions: (search, branch) => ipcRenderer.invoke('db:getTreasuryTransactions', search, branch),
   dbCreateTreasuryTransaction: (data) => ipcRenderer.invoke('db:createTreasuryTransaction', data),
