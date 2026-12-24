@@ -6683,7 +6683,7 @@ class Database {
           break
         case 'legal_consultations':
           this._sqlRun(
-            'INSERT OR REPLACE INTO legal_consultations (id,consultation_type,client_data,establishment_data,form_data,price,service_expenses,net_amount,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            'INSERT OR REPLACE INTO legal_consultations (id,consultation_type,client_data,establishment_data,form_data,price,service_expenses,net_amount,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
             [id, r.consultation_type || '', this._jsonStr(r.client_data), this._jsonStr(r.establishment_data), this._jsonStr(r.form_data),
               parseFloat(r.price || 0), parseFloat(r.service_expenses || 0), parseFloat(r.net_amount || 0), parseFloat(r.paid_amount || 0),
               r.created_by_user_id || null, r.created_by_username || null, r.branch || null, str(r.created_at || now), str(r.updated_at || now)],
@@ -6691,56 +6691,56 @@ class Database {
           break
         case 'pharmacy_marketing_sale':
           this._sqlRun(
-            'INSERT OR REPLACE INTO pharmacy_marketing_sale (id,customer_id,establishment_id,client_data,establishment_data,marketing_data,media_json,price,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            'INSERT OR REPLACE INTO pharmacy_marketing_sale (id,customer_id,establishment_id,client_data,establishment_data,marketing_data,media_json,price,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
             [id, r.customer_id || null, r.establishment_id || null, this._jsonStr(r.client_data), this._jsonStr(r.establishment_data), this._jsonStr(r.marketing_data), this._jsonStr(r.media_json),
               parseFloat(r.price || 0), parseFloat(r.paid_amount || 0), r.created_by_user_id || null, r.created_by_username || null, r.branch || null, str(r.created_at || now), str(r.updated_at || now)],
           )
           break
         case 'preliminary_inspection_sale':
           this._sqlRun(
-            'INSERT OR REPLACE INTO preliminary_inspection_sale (id,client_data,pharmacist_data,marketing_data,media_json,price,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            'INSERT OR REPLACE INTO preliminary_inspection_sale (id,client_data,pharmacist_data,marketing_data,media_json,price,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
             [id, this._jsonStr(r.client_data), this._jsonStr(r.pharmacist_data), this._jsonStr(r.marketing_data), this._jsonStr(r.media_json),
               parseFloat(r.price || 0), parseFloat(r.paid_amount || 0), r.created_by_user_id || null, r.created_by_username || null, r.branch || null, str(r.created_at || now), str(r.updated_at || now)],
           )
           break
         case 'licensed_warehouse_marketing':
           this._sqlRun(
-            'INSERT OR REPLACE INTO licensed_warehouse_marketing (id,customer_id,establishment_id,client_data,establishment_data,marketing_data,media_json,price,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',
+            'INSERT OR REPLACE INTO licensed_warehouse_marketing (id,customer_id,establishment_id,client_data,establishment_data,marketing_data,media_json,price,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',
             [id, r.customer_id || null, r.establishment_id || null, this._jsonStr(r.client_data), this._jsonStr(r.establishment_data), this._jsonStr(r.marketing_data), this._jsonStr(r.media_json),
               parseFloat(r.price || 0), parseFloat(r.paid_amount || 0), r.created_by_user_id || null, r.created_by_username || null, r.branch || null, str(r.created_at || now), str(r.updated_at || now)],
           )
           break
         case 'place_warehouse_marketing':
           this._sqlRun(
-            'INSERT OR REPLACE INTO place_warehouse_marketing (id,client_data,marketing_data,media_json,price,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+            'INSERT OR REPLACE INTO place_warehouse_marketing (id,client_data,marketing_data,media_json,price,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
             [id, this._jsonStr(r.client_data), this._jsonStr(r.marketing_data), this._jsonStr(r.media_json),
               parseFloat(r.price || 0), parseFloat(r.paid_amount || 0), r.created_by_user_id || null, r.created_by_username || null, r.branch || null, str(r.created_at || now), str(r.updated_at || now)],
           )
           break
         case 'clinic_medical_center_marketing':
           this._sqlRun(
-            'INSERT OR REPLACE INTO clinic_medical_center_marketing (id,client_data,marketing_data,media_json,price,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)',
+            'INSERT OR REPLACE INTO clinic_medical_center_marketing (id,client_data,marketing_data,media_json,price,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
             [id, this._jsonStr(r.client_data), this._jsonStr(r.marketing_data), this._jsonStr(r.media_json),
               parseFloat(r.price || 0), parseFloat(r.paid_amount || 0), r.created_by_user_id || null, r.created_by_username || null, r.branch || null, str(r.created_at || now), str(r.updated_at || now)],
           )
           break
         case 'pharmacist_registration':
           this._sqlRun(
-            'INSERT OR REPLACE INTO pharmacist_registration (id,registration_type,pharmacist_data,request_data,ownership_data,price,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            'INSERT OR REPLACE INTO pharmacist_registration (id,registration_type,pharmacist_data,request_data,ownership_data,price,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
             [id, r.registration_type || '', this._jsonStr(r.pharmacist_data), this._jsonStr(r.request_data), this._jsonStr(r.ownership_data),
               parseFloat(r.price || 0), parseFloat(r.paid_amount || 0), r.created_by_user_id || null, r.created_by_username || null, r.branch || null, str(r.created_at || now), str(r.updated_at || now)],
           )
           break
         case 'engineering_drawing_request':
           this._sqlRun(
-            'INSERT OR REPLACE INTO engineering_drawing_request (id,client_data,store_data,owner_data,media_json,price,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            'INSERT OR REPLACE INTO engineering_drawing_request (id,client_data,store_data,owner_data,media_json,price,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
             [id, this._jsonStr(r.client_data), this._jsonStr(r.store_data), this._jsonStr(r.owner_data), this._jsonStr(r.media_json),
               parseFloat(r.price || 0), parseFloat(r.paid_amount || 0), r.created_by_user_id || null, r.created_by_username || null, r.branch || null, str(r.created_at || now), str(r.updated_at || now)],
           )
           break
         case 'facility_search_request':
           this._sqlRun(
-            'INSERT OR REPLACE INTO facility_search_request (id,search_type,client_data,store_data,holder_data,price,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+            'INSERT OR REPLACE INTO facility_search_request (id,search_type,client_data,store_data,holder_data,price,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)',
             [id, r.search_type || '', this._jsonStr(r.client_data), this._jsonStr(r.store_data), this._jsonStr(r.holder_data),
               parseFloat(r.price || 0), parseFloat(r.paid_amount || 0), r.created_by_user_id || null, r.created_by_username || null, r.branch || null, str(r.created_at || now), str(r.updated_at || now)],
           )
@@ -6928,7 +6928,7 @@ class Database {
     }
     for (const r of sales) {
       this._sqlRun(
-        `INSERT OR REPLACE INTO inventory_sales (id,status,total_sale,total_fifo_cost,profit,payment_method,notes,sale_date,branch,rejection_reason,created_at,updated_at,created_by_user_id,created_by_username) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        `INSERT OR REPLACE INTO inventory_sales (id,status,total_sale,total_fifo_cost,profit,payment_method,notes,sale_date,branch,rejection_reason,created_at,updated_at,created_by_user_id,created_by_username) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
         [r.id, r.status || 'pending', this._roundMoney(r.total_sale), this._roundMoney(r.total_fifo_cost), this._roundMoney(r.profit), r.payment_method || 'cash', r.notes ?? '', r.sale_date || '', r.branch ?? null, r.rejection_reason ?? null, ts(r.created_at), ts(r.updated_at), r.created_by_user_id ?? null, r.created_by_username ?? null],
         false
       )
