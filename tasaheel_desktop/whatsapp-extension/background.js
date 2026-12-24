@@ -1,5 +1,6 @@
 const VERSION = chrome.runtime.getManifest().version
-const ATTACH_TIMEOUT_MS = 60000
+const ATTACH_TIMEOUT_MS = 110000
+let busy = false
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message || (message.type !== 'WA_PING' && message.type !== 'WA_ATTACH')) return false
@@ -7,7 +8,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     sendResponse({ ok: true, version: VERSION, via: 'ping' })
     return false
   }
+  if (busy) {
+    sendResponse({ ok: false, version: VERSION, error: 'يوجد ملف آخر قيد التجهيز، انتظر ثم أعد المحاولة', via: 'busy' })
+    return false
+  }
+  busy = true
   attachPdf(message.payload || {})
+    .finally(() => { busy = false })
     .then((result) => sendResponse({ version: VERSION, ...result }))
     .catch((error) => sendResponse({
       ok: false,
@@ -23,13 +30,17 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function normalizeEgyptPhone(raw) {
-  let value = String(raw || '').replace(/\D/g, '')
-  if (value.startsWith('0020')) value = value.slice(4)
-  if (value.startsWith('20') && value.length === 12 && value[2] === '1') return { ok: true, phone: value }
-  if (value.startsWith('0') && value.length === 11 && value[1] === '1') return { ok: true, phone: `20${value.slice(1)}` }
-  if (value.length === 10 && value.startsWith('1')) return { ok: true, phone: `20${value}` }
-  return { ok: false, error: 'رقم الموبايل ناقص أو غير صالح. اكتب رقم مصري مثل 01xxxxxxxxx' }
+function normalizePhone(raw) {
+  const text = String(raw || '').replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[^\d+]/g, '')
+  const international = text.startsWith('+') || text.startsWith('00')
+  let value = text.replace(/\D/g, '').replace(/^00/, '')
+  if (/^2001\d{9}$/.test(value)) value = `20${value.slice(3)}`
+  if (/^201\d{9}$/.test(value)) return { ok: true, phone: value }
+  if (!international && /^01\d{9}$/.test(value)) return { ok: true, phone: `20${value.slice(1)}` }
+  if (!international && /^1\d{9}$/.test(value)) return { ok: true, phone: `20${value}` }
+  // other countries must carry + or 00, so a mistyped local number is never read as foreign
+  if (international && !value.startsWith('20') && /^[1-9]\d{7,14}$/.test(value)) return { ok: true, phone: value }
+  return { ok: false, error: 'رقم الموبايل ناقص أو غير صالح. اكتب 01xxxxxxxxx للأرقام المصرية، أو + وكود الدولة' }
 }
 
 async function findWhatsAppTab() {
@@ -153,6 +164,14 @@ async function savePdfToDisk(base64) {
   }
 }
 
+// Same tab, same session: the page switches chats itself, the tab is never navigated or reloaded.
+async function openChatInTab(tabId, phone) {
+  await chrome.tabs.update(tabId, { active: true })
+  const ready = await ensureWhatsAppScripts(tabId)
+  if (!ready.ok) return ready
+  return sendToTab(tabId, { type: 'WA_PAGE_OPEN', requestId: `open-${Date.now()}`, payload: { phone } })
+}
+
 function debuggerSend(tabId, method, params = {}) {
   return chrome.debugger.sendCommand({ tabId }, method, params)
 }
@@ -224,6 +243,8 @@ async function attachWithDebugger(tabId, filePath, phone) {
     }
 
     if (!nodeId && !backendNodeId) return { ok: false, error: 'تعذر تحديد خانة المستند', debug: 'no-node' }
+    const confirmed = await sendToTab(tabId, { type: 'WA_PAGE_CONFIRM', requestId: `confirm-${Date.now()}`, payload: { phone } })
+    if (!confirmed?.ok) return confirmed
     try {
       const payload = backendNodeId
         ? { backendNodeId, files: [filePath] }
@@ -234,7 +255,7 @@ async function attachWithDebugger(tabId, filePath, phone) {
       if (denied) return denied
       throw error
     }
-    return await sendToTab(tabId, { type: 'WA_PAGE_VERIFY', requestId: `verify-${Date.now()}`, payload: {} })
+    return await sendToTab(tabId, { type: 'WA_PAGE_VERIFY', requestId: `verify-${Date.now()}`, payload: { phone } })
   } finally {
     try { await chrome.debugger.detach(target) } catch { /* ignore */ }
   }
@@ -242,17 +263,18 @@ async function attachWithDebugger(tabId, filePath, phone) {
 
 async function attachPdf(payload) {
   const started = Date.now()
-  const phone = normalizeEgyptPhone(payload.phone)
+  const phone = normalizePhone(payload.phone)
   if (!phone.ok) return { ok: false, error: phone.error, via: 'phone' }
   if (!payload.base64) return { ok: false, error: 'ملف PDF غير موجود', via: 'payload' }
   const tab = await findWhatsAppTab()
   if (!tab?.id) return { ok: false, error: 'افتح واتساب ويب وسجّل الدخول أولاً', via: 'no-tab' }
 
-  await chrome.tabs.update(tab.id, { active: true })
-  const ready = await ensureWhatsAppScripts(tab.id)
-  if (!ready.ok) return { ...ready, via: 'inject' }
+  const opened = await openChatInTab(tab.id, phone.phone)
+  if (!opened?.ok) {
+    console.warn('[tasahel-wa] chat not opened', opened?.debug)
+    return { ok: false, error: opened?.error || 'لم يتم فتح شات العميل', debug: opened?.debug || '', via: 'open' }
+  }
   await closeStrayPdfTabs(tab.id)
-  await sendToTab(tab.id, { type: 'WA_PAGE_CLEANUP', requestId: `clean-${Date.now()}`, payload: {} })
 
   const first = await sendToTab(tab.id, {
     type: 'WA_PAGE_ATTACH',
@@ -265,6 +287,8 @@ async function attachPdf(payload) {
     },
   })
   if (first?.ok) return { ok: true, via: first.via || 'page', debug: '' }
+  // a failed chat check is final: never fall back to another attach route
+  if (first?.abort) return { ok: false, error: first.error, debug: first.debug || '', via: 'verify' }
 
   if (Date.now() - started > ATTACH_TIMEOUT_MS - 8000) {
     return { ok: false, error: first?.error || 'فشل إرفاق الملف', debug: first?.debug || '', via: 'page' }

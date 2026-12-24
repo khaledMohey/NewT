@@ -1,6 +1,7 @@
 (() => {
   if (window.__tasahelWaBridge) return
   window.__tasahelWaBridge = true
+  const VERSION = chrome.runtime.getManifest().version
 
   let pageReady = document.documentElement.dataset.tasahelWaReady === '1'
 
@@ -14,8 +15,8 @@
   })
 
   const injectPage = () => {
-    if (document.documentElement.dataset.tasahelWaPage === '1') return
-    document.documentElement.dataset.tasahelWaPage = '1'
+    if (document.documentElement.dataset.tasahelWaPage) return
+    document.documentElement.dataset.tasahelWaPage = VERSION
     const script = document.createElement('script')
     script.src = chrome.runtime.getURL('page.js')
     script.async = false
@@ -25,6 +26,7 @@
 
   const waitForPage = async () => {
     injectPage()
+    if (document.documentElement.dataset.tasahelWaPage !== VERSION) return false
     const started = Date.now()
     while (!pageReady && Date.now() - started < 4000) {
       window.postMessage({ source: 'tasahel-wa-bridge', type: 'WA_PAGE_READY' }, '*')
@@ -35,7 +37,7 @@
 
   const callPage = (message) => new Promise((resolve) => {
     const requestId = message.requestId || `wa-${Date.now()}`
-    const timeoutMs = message.type === 'WA_PAGE_ATTACH' ? 24000 : message.type === 'WA_PAGE_PREPARE' ? 18000 : 12000
+    const timeoutMs = message.type === 'WA_PAGE_OPEN' ? 40000 : message.type === 'WA_PAGE_ATTACH' ? 32000 : message.type === 'WA_PAGE_PREPARE' ? 18000 : 12000
     const timer = setTimeout(() => {
       window.removeEventListener('message', onMessage)
       resolve({ ok: false, error: 'انتهت مهلة تجهيز الملف داخل واتساب', debug: 'page-timeout', via: 'whatsapp' })
@@ -54,7 +56,7 @@
     window.postMessage({ source: 'tasahel-wa-bridge', requestId, type: message.type, payload: message.payload || {} }, '*')
   })
 
-  const PAGE_TYPES = new Set(['WA_PAGE_PING', 'WA_PAGE_ATTACH', 'WA_PAGE_PREPARE', 'WA_PAGE_CLEANUP', 'WA_PAGE_VERIFY'])
+  const PAGE_TYPES = new Set(['WA_PAGE_PING', 'WA_PAGE_OPEN', 'WA_PAGE_CONFIRM', 'WA_PAGE_ATTACH', 'WA_PAGE_PREPARE', 'WA_PAGE_CLEANUP', 'WA_PAGE_VERIFY'])
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || !PAGE_TYPES.has(message.type)) return false

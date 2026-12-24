@@ -1,9 +1,9 @@
-export const WA_EXTENSION_VERSION = '1.0.33'
+export const WA_EXTENSION_VERSION = '1.0.38'
 export const WA_EXTENSION_ZIP = 'tasahel-whatsapp.zip'
 
 const PAGE_SOURCE = 'app-source'
 const EXT_SOURCE = 'app-source-wa'
-const ATTACH_TIMEOUT_MS = 60000
+const ATTACH_TIMEOUT_MS = 120000
 
 type WaReply = {
   ok: boolean
@@ -13,13 +13,17 @@ type WaReply = {
   via?: string
 }
 
-export function normalizeEgyptPhone(raw: unknown): { ok: true; phone: string } | { ok: false; error: string } {
-  let digits = String(raw || '').replace(/\D/g, '')
-  if (digits.startsWith('0020')) digits = digits.slice(4)
-  if (digits.startsWith('20') && digits.length === 12 && digits[2] === '1') return { ok: true, phone: digits }
-  if (digits.startsWith('0') && digits.length === 11 && digits[1] === '1') return { ok: true, phone: `20${digits.slice(1)}` }
-  if (digits.length === 10 && digits.startsWith('1')) return { ok: true, phone: `20${digits}` }
-  return { ok: false, error: 'رقم الموبايل ناقص أو غير صالح. اكتب رقم مصري مثل 01xxxxxxxxx' }
+export function normalizePhone(raw: unknown): { ok: true; phone: string } | { ok: false; error: string } {
+  const text = String(raw || '').replace(/[٠-٩]/g, (d) => String('٠١٢٣٤٥٦٧٨٩'.indexOf(d))).replace(/[^\d+]/g, '')
+  const international = text.startsWith('+') || text.startsWith('00')
+  let value = text.replace(/\D/g, '').replace(/^00/, '')
+  if (/^2001\d{9}$/.test(value)) value = `20${value.slice(3)}`
+  if (/^201\d{9}$/.test(value)) return { ok: true, phone: value }
+  if (!international && /^01\d{9}$/.test(value)) return { ok: true, phone: `20${value.slice(1)}` }
+  if (!international && /^1\d{9}$/.test(value)) return { ok: true, phone: `20${value}` }
+  // other countries must carry + or 00, so a mistyped local number is never read as foreign
+  if (international && !value.startsWith('20') && /^[1-9]\d{7,14}$/.test(value)) return { ok: true, phone: value }
+  return { ok: false, error: 'رقم الموبايل ناقص أو غير صالح. اكتب 01xxxxxxxxx للأرقام المصرية، أو + وكود الدولة' }
 }
 
 export function whatsappExtensionZipUrl() {
@@ -47,7 +51,7 @@ function requestExtension(type: 'WA_PING' | 'WA_ATTACH', payload: Record<string,
     const requestId = `wa-${Date.now()}-${Math.random().toString(16).slice(2)}`
     const timer = window.setTimeout(() => {
       window.removeEventListener('message', onMessage)
-      resolve({ ok: false, error: type === 'WA_PING' ? 'إضافة واتساب غير مثبتة' : 'انتهت مهلة إرفاق الملف، 60 ثانية', via: 'timeout' })
+      resolve({ ok: false, error: type === 'WA_PING' ? 'إضافة واتساب غير مثبتة' : 'انتهت مهلة إرفاق الملف', via: 'timeout' })
     }, timeoutMs)
 
     function onMessage(event: MessageEvent) {
@@ -92,7 +96,7 @@ export async function attachPdfOnWhatsApp({
   base64: string
   caption?: string
 }) {
-  const normalized = normalizeEgyptPhone(phone)
+  const normalized = normalizePhone(phone)
   if (!normalized.ok) return { ok: false, error: normalized.error }
   const ping = await pingWhatsAppExtension()
   if (!ping.ok) {

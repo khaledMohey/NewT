@@ -5,7 +5,6 @@
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
   const textOf = (el) => String(el?.innerText || el?.textContent || '').replace(/\s+/g, ' ').trim()
   const digits = (value) => String(value || '').replace(/\D/g, '')
-  const last10 = (value) => digits(value).slice(-10)
 
   const visible = (el) => {
     if (!el) return false
@@ -22,12 +21,6 @@
     target.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true, view: window }))
     target.click()
     return true
-  }
-
-  const SELF_LABELS = new Set(['مراسلة نفسك', 'message yourself', 'you', '(you)', 'أنت'])
-
-  function isSelfChatText(text) {
-    return SELF_LABELS.has(String(text || '').trim().toLowerCase())
   }
 
   function findWebpackRequire() {
@@ -106,227 +99,133 @@
     }
   }
 
-  function chatIdPhone(chat) {
-    const id = chat?.id?._serialized || chat?.id?.user || chat?.id || ''
-    return digits(id)
-  }
+  const plain = (value) => String(value || '').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim()
+  const wid = (value) => value?._serialized || (typeof value === 'string' ? value : '')
 
-  function currentChatPhone() {
-    const main = document.querySelector('#main')
-    if (!main) return ''
-    const nodes = [main, ...main.querySelectorAll('[data-id]')]
-    for (const node of nodes) {
-      const id = digits(node.getAttribute?.('data-id') || '')
-      if (id.length >= 10) return id
-    }
-    return digits(textOf(main.querySelector('header')))
-  }
-
-  function chatMatchesPhone(phone) {
-    const want = last10(phone)
-    if (!want || !document.querySelector('#main')) return false
-    const current = currentChatPhone()
-    if (current && current.endsWith(want)) return true
-    const header = textOf(document.querySelector('#main header'))
-    return last10(header) === want
-  }
-
-  function headerIsSelf() {
-    const header = document.querySelector('#main header')
-    if (!header) return false
-    const title = textOf(header.querySelector('span[title], span[dir="auto"]') || header)
-    return isSelfChatText(title)
-  }
-
-  async function waitForChat(phone, timeoutMs) {
-    const started = Date.now()
-    while (Date.now() - started < timeoutMs) {
-      if (chatMatchesPhone(phone)) return true
-      if (document.querySelector('#main') && !headerIsSelf()) {
-        const header = textOf(document.querySelector('#main header'))
-        if (header && last10(header) === last10(phone)) return true
+  // The chat model React is rendering in the open conversation header.
+  function openChatModel() {
+    for (let el = document.querySelector('#main header'); el && el !== document.body; el = el.parentElement) {
+      const key = Object.keys(el).find((name) => name.startsWith('__reactFiber$'))
+      let fiber = key ? el[key] : null
+      for (let depth = 0; fiber && depth < 15; depth += 1, fiber = fiber.return) {
+        if (fiber.memoizedProps?.chat?.id) return fiber.memoizedProps.chat
       }
-      await sleep(200)
-    }
-    return chatMatchesPhone(phone)
-  }
-
-  function queryVisible(selectors) {
-    for (const selector of selectors) {
-      const nodes = Array.from(document.querySelectorAll(selector))
-      const hit = nodes.find((node) => visible(node) || node.matches('input, [contenteditable="true"]'))
-      if (hit && (visible(hit) || hit.getClientRects().length)) return hit
     }
     return null
   }
 
-  function searchBox() {
-    return queryVisible([
-      'div[contenteditable="true"][aria-label="Search name or number"]',
-      'div[contenteditable="true"][aria-label="البحث عن اسم أو رقم"]',
-      'div[contenteditable="true"][aria-label*="اسم أو رقم"]',
-      'div[contenteditable="true"][aria-label*="Search name"]',
-      'input[aria-label*="Search or start"]',
-      'input[placeholder*="Search or start"]',
-      'input[placeholder*="بحث"]',
-      'input[aria-label*="بحث"]',
-      '[data-testid="chat-list-search"]',
-      'div[contenteditable="true"][data-tab="3"]',
-      '#side div[contenteditable="true"]',
-      '#pane-side div[contenteditable="true"]',
-      'div[title="Search input textbox"]',
-      'div[role="textbox"][contenteditable="true"]',
-    ])
-  }
-
-  function newChatButton() {
-    return queryVisible([
-      '[data-icon="new-chat-outline"]',
-      'button[aria-label="New chat"]',
-      'div[aria-label="New chat"]',
-      'button[aria-label="دردشة جديدة"]',
-      'div[aria-label="دردشة جديدة"]',
-      'button[aria-label="محادثة جديدة"]',
-      '[title="New chat"]',
-      '[title="دردشة جديدة"]',
-      '[data-icon="chat"]',
-    ])
-  }
-
-  async function typeInto(el, text) {
-    if (!el) return false
-    clickEl(el)
-    el.focus()
-    if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
-      setter?.call(el, '')
-      el.dispatchEvent(new Event('input', { bubbles: true }))
-      setter?.call(el, text)
-      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }))
-      el.dispatchEvent(new Event('change', { bubbles: true }))
-      return true
+  // Phone digits of the open chat, '' when it is not a person (group, channel), null when unreadable.
+  function openChatNumber() {
+    const chat = openChatModel()
+    const id = wid(chat?.id)
+    if (!id) return null
+    if (/@(c\.us|s\.whatsapp\.net)$/.test(id)) return digits(id.split('@')[0])
+    if (id.endsWith('@lid')) {
+      let pn = wid(chat.contact?.phoneNumber)
+      try { pn = pn || wid(window.require('WAWebApiContact').getPhoneNumber(chat.id)) } catch { /* stays unreadable */ }
+      return digits(pn.split('@')[0]) || null
     }
-    document.execCommand('selectAll', false, null)
-    document.execCommand('delete', false, null)
-    for (const ch of text) {
-      el.dispatchEvent(new KeyboardEvent('keydown', { key: ch, bubbles: true }))
-      document.execCommand('insertText', false, ch)
-      el.dispatchEvent(new InputEvent('input', { bubbles: true, data: ch, inputType: 'insertText' }))
-      el.dispatchEvent(new KeyboardEvent('keyup', { key: ch, bubbles: true }))
-      await sleep(25)
+    return ''
+  }
+
+  const chatTitle = () => plain(textOf(document.querySelector('#main header span[title], #main header span[dir="auto"]')))
+
+  function waitFor(read, timeoutMs) {
+    return new Promise((resolve) => {
+      let observer = null
+      let timer = 0
+      const finish = (value) => {
+        observer.disconnect()
+        clearTimeout(timer)
+        resolve(value)
+      }
+      const check = () => {
+        const value = read()
+        if (value) finish(value)
+      }
+      observer = new MutationObserver(check)
+      observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true })
+      timer = setTimeout(() => finish(read()), timeoutMs)
+      check()
+    })
+  }
+
+  // Fallback proof: the number printed in the Contact info panel (never a group panel).
+  function contactPanel() {
+    return Array.from(document.querySelectorAll('[data-testid="contact-info-drawer"], [data-testid="drawer-right"]')).find((node) => (
+      visible(node) && /contact info|business info|معلومات جهة الاتصال|بيانات جهة الاتصال|معلومات النشاط/i.test(textOf(node))
+    )) || null
+  }
+
+  async function readPanelNumber() {
+    const title = document.querySelector('#main header span[title], #main header span[dir="auto"]')
+    if (!title) return ''
+    clickEl(title)
+    const found = await waitFor(() => Array.from(contactPanel()?.querySelectorAll('span, div') || [])
+      .filter((node) => !node.children.length)
+      .map((node) => plain(node.textContent))
+      .find((text) => /^\+[\d\s().-]{8,24}$/.test(text)), 5000)
+    contactPanel()?.querySelector('[data-icon="x"], [data-icon="close-refreshed"], [aria-label="Close"], [aria-label="إغلاق"]')?.closest('button, [role="button"], span, div')?.click()
+    return digits(found)
+  }
+
+  let verified = null
+  const refuse = (error, debug) => ({ ok: false, abort: true, error, debug, via: 'verify' })
+
+  async function verifyChat(phone) {
+    verified = null
+    if (!phone || !document.querySelector('#main header')) return refuse('لم يتم فتح شات العميل في واتساب', 'main-missing')
+    const title = chatTitle()
+    let number = openChatNumber()
+    const source = number === null ? 'contact-panel' : 'chat-model'
+    if (number === null) number = await readPanelNumber()
+    console.info('[tasahel-wa] verify', { want: phone.slice(-4), got: String(number).slice(-4), source })
+    if (!number && source === 'contact-panel') return refuse('تعذر التأكد من رقم الشات المفتوح، لم يتم إرفاق أي ملف', 'number-unreadable')
+    if (number !== phone || chatTitle() !== title) return refuse('الشات المفتوح لا يخص رقم العميل، لم يتم إرفاق أي ملف', `number-mismatch:${source}`)
+    verified = { phone, title }
+    return { ok: true, via: source }
+  }
+
+  // Synchronous re-check for the instant before and after a file is handed to WhatsApp.
+  function stillVerified(phone) {
+    const number = openChatNumber()
+    return !!verified && verified.phone === phone && chatTitle() === verified.title && (number === null || number === phone)
+  }
+
+  const changed = () => refuse('تغير الشات أثناء التجهيز. لا تضغط إرسال، وأغلق المعاينة', 'chat-changed')
+
+  // Switches chats inside the running app with WhatsApp's own modules (undocumented): no reload, no URL change.
+  // Whatever happens here, only verifyChat() decides whether a file may be attached.
+  async function openTargetChat(phone) {
+    await closeViewersAndDrafts()
+    if (openChatNumber() === phone) return verifyChat(phone)
+
+    // if WhatsApp changed its modules, accept only a chat the user opened that still passes verification
+    const manual = async (debug) => {
+      console.warn('[tasahel-wa] cannot switch chat', debug)
+      const current = await verifyChat(phone)
+      return current.ok ? current : refuse('تعذر فتح الشات تلقائياً ولم يتم إرفاق أي ملف. افتح شات العميل يدوياً ثم أعد المحاولة', debug)
     }
-    el.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType: 'insertText' }))
-    return true
-  }
 
-  function resultRows() {
-    return Array.from(document.querySelectorAll([
-      '#pane-side [role="listitem"]',
-      '#pane-side [role="row"]',
-      '#pane-side [data-testid="cell-frame-container"]',
-      '#side [role="listitem"]',
-      '#side [role="button"]',
-      '[data-testid="chat-list"] [role="listitem"]',
-      'div[role="listitem"]',
-      'div[role="gridcell"]',
-      'span[title]',
-    ].join(','))).filter((node) => visible(node))
-  }
-
-  function rowMatchesPhone(row, phone) {
-    const want = last10(phone)
-    if (!want) return false
-    const label = `${textOf(row)} ${row.getAttribute?.('title') || ''} ${row.getAttribute?.('data-id') || ''}`
-    if (isSelfChatText(textOf(row)) && !digits(label).endsWith(want)) return false
-    return digits(label).endsWith(want) || digits(label).includes(want)
-  }
-
-  async function clickMatchingResult(phone) {
     const started = Date.now()
-    while (Date.now() - started < 3500) {
-      const rows = resultRows()
-      const match = rows.find((row) => rowMatchesPhone(row, phone))
-      if (match) {
-        const before = `${currentChatPhone()}|${textOf(document.querySelector('#main header'))}`
-        clickEl(match)
-        if (await waitForChat(phone, 4000)) return true
-        const after = `${currentChatPhone()}|${textOf(document.querySelector('#main header'))}`
-        if (document.querySelector('#main') && !headerIsSelf() && after !== before) return true
-      }
-      await sleep(250)
+    try {
+      const target = window.require('WAWebWidFactory').createWid(`${phone}@c.us`)
+      const registered = await window.require('WAWebQueryExistsJob').queryWidExists(target)
+      if (!registered) return refuse('الرقم غير مسجل على واتساب، لم يتم إرفاق أي ملف', 'invalid-number')
+      const chat = (await window.require('WAWebFindChatAction').findOrCreateLatestChat(registered.wid || target))?.chat
+      if (!chat) return manual('chat-not-found')
+      await window.require('WAWebCmd').Cmd.openChatBottom({ chat })
+    } catch (error) {
+      return manual(`navigation-failed:${String(error?.message || error).slice(0, 100)}`)
     }
-    return false
-  }
 
-  async function openViaSearch(phone) {
-    const local = `0${last10(phone)}`
-    const intl = digits(phone)
-    let box = searchBox()
-    if (!box) {
-      const neu = newChatButton()
-      if (neu) {
-        clickEl(neu)
-        await sleep(700)
-        box = searchBox()
-      }
-    }
-    if (!box) return false
-    await typeInto(box, local)
-    if (await clickMatchingResult(phone)) return true
-    await typeInto(box, intl)
-    if (await clickMatchingResult(phone)) return true
-
-    const neu = newChatButton()
-    if (neu) {
-      clickEl(neu)
-      await sleep(800)
-      const fresh = searchBox()
-      if (fresh) {
-        await typeInto(fresh, local)
-        if (await clickMatchingResult(phone)) return true
-        await typeInto(fresh, intl)
-        if (await clickMatchingResult(phone)) return true
-      }
-    }
-    return false
-  }
-
-  async function openViaInternal(phone) {
-    const target = digits(phone)
-    const chats = chatCollection()
-    if (!chats || typeof chats.find !== 'function') return false
-    const ids = [`${target}@c.us`, `${target}@s.whatsapp.net`]
-    for (const id of ids) {
-      try {
-        const chat = await Promise.race([
-          chats.find(id),
-          sleep(2500).then(() => null),
-        ])
-        if (!chat) continue
-        const chatPhone = chatIdPhone(chat)
-        if (chatPhone && !chatPhone.endsWith(last10(target))) continue
-        const cmd = window.Store?.Cmd || findModule(['openChatBottom'], (mod) => typeof mod?.openChatBottom === 'function' || typeof mod?.openChatAt === 'function')
-        if (cmd?.openChatBottom) await cmd.openChatBottom(chat)
-        else if (cmd?.openChatAt) await cmd.openChatAt(chat)
-        else continue
-        if (await waitForChat(phone, 3000)) return true
-      } catch {
-        // try the next id, then the visible chat list
-      }
-    }
-    return false
-  }
-
-  async function openChatByPhone(phone) {
-    if (chatMatchesPhone(phone)) return { ok: true, via: 'already-open' }
-    if (await openViaInternal(phone)) return { ok: true, via: 'internal' }
-    if (await openViaSearch(phone)) return { ok: true, via: 'search' }
-    const debug = [
-      searchBox() ? 'search-found' : 'no-search',
-      newChatButton() ? 'new-chat-found' : 'no-new-chat',
-      document.querySelector('#main') ? 'main-open' : 'main-missing',
-    ].join(',')
-    return { ok: false, error: 'لم يتم فتح شات العميل في واتساب', debug }
+    // an unreadable chat model gets a moment to render, then verifyChat reads the contact panel
+    await waitFor(() => {
+      if (!document.querySelector('#main header')) return false
+      const number = openChatNumber()
+      return number === phone || (number === null && Date.now() - started > 1500)
+    }, 10000)
+    return verifyChat(phone)
   }
 
   async function closeViewersAndDrafts() {
@@ -368,12 +267,12 @@
     return Array.from(document.querySelectorAll('input[type="file"]'))
   }
 
+  // WhatsApp's photo/video and sticker inputs ("image/*,...") reject a PDF as "not supported".
   function isDocumentInput(input) {
     const accept = String(input.getAttribute('accept') || '').trim().toLowerCase()
     if (!accept || accept === '*' || accept === '*/*') return true
-    if (accept.includes('image/') && !accept.includes('pdf') && !accept.includes('.pdf') && !accept.includes('*') && !accept.includes('application')) return false
-    if (accept.includes('audio/') && !accept.includes('pdf') && !accept.includes('*')) return false
-    return accept.includes('pdf') || accept.includes('.pdf') || accept.includes('*') || accept.includes('application')
+    if (/image\/|video\/|audio\//.test(accept)) return accept.includes('pdf') || accept.includes('application/')
+    return accept.includes('pdf') || accept.includes('application') || accept.includes('*')
   }
 
   function documentInput() {
@@ -456,29 +355,51 @@
     }
   }
 
+  // Pasting into the chat box needs no menu, file dialog or pointer, so moving the mouse can't break it.
+  function pasteFile(file) {
+    const box = document.querySelector('#main footer [contenteditable="true"]')
+    if (!box) return false
+    const transfer = new DataTransfer()
+    transfer.items.add(file)
+    box.focus()
+    box.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }))
+    return true
+  }
+
   async function attachInPage(payload) {
     await closeViewersAndDrafts()
-    const opened = await openChatByPhone(payload.phone)
+    const opened = await verifyChat(payload.phone)
     if (!opened.ok) return opened
-    await closeViewersAndDrafts()
     resetMediaCollection()
     const file = new File([bytesFromBase64(payload.base64)], payload.filename || 'document.pdf', { type: 'application/pdf' })
-    const menuOpened = await openAttachMenu()
-    if (!menuOpened) return { ok: false, error: 'تعذر فتح قائمة الإرفاق', debug: 'no-plus' }
-
-    const processed = await tryProcessAttachments(file)
-    if (processed) {
+    const done = async (via) => {
       const waited = await waitForCompose(7000)
-      if (waited.ok) return { ok: true, via: 'processAttachments' }
+      if (!stillVerified(payload.phone)) {
+        await closeViewersAndDrafts()
+        return changed()
+      }
+      return waited.ok ? { ok: true, via } : waited
     }
 
-    if (!documentInput()) await openAttachMenu()
+    if (!stillVerified(payload.phone)) return changed()
+    if (await tryProcessAttachments(file)) {
+      const result = await done('processAttachments')
+      if (result.ok || result.abort) return result
+    }
+
+    if (!stillVerified(payload.phone)) return changed()
+    if (!previewRoot() && pasteFile(file)) {
+      const result = await done('paste')
+      // a preview on screen means WhatsApp took the file: another route would add it twice
+      if (result.ok || result.abort || previewRoot()) return result
+    }
+
+    if (!documentInput() && !(await openAttachMenu())) return { ok: false, error: 'تعذر فتح قائمة الإرفاق', debug: 'no-plus' }
     const input = documentInput()
     if (!input) return { ok: false, error: 'لم يظهر اختيار المستند', debug: 'no-document-input' }
+    if (!stillVerified(payload.phone)) return changed()
     assignFile(input, file)
-    const waited = await waitForCompose(7000)
-    if (waited.ok) return { ok: true, via: 'document-input' }
-    return waited
+    return done('document-input')
   }
 
   function markDocumentInput() {
@@ -523,13 +444,17 @@
       if (data.type === 'WA_PAGE_PREPARE') {
         if (!data.payload?.markOnly) {
           await closeViewersAndDrafts()
-          const opened = await openChatByPhone(data.payload?.phone)
+          const opened = await verifyChat(data.payload?.phone)
           if (!opened.ok) {
             respond(opened)
             return
           }
           const menuOpen = !!documentInput() || !!documentMenuPoint()
           if (!menuOpen) await openAttachMenu()
+        }
+        if (!stillVerified(data.payload?.phone)) {
+          respond(changed())
+          return
         }
         const marked = markDocumentInput()
         const point = marked ? null : documentMenuPoint()
@@ -540,12 +465,26 @@
         respond({ ok: true, via: 'prepare', marked, point })
         return
       }
+      if (data.type === 'WA_PAGE_OPEN') {
+        respond(await openTargetChat(data.payload?.phone))
+        return
+      }
+      if (data.type === 'WA_PAGE_CONFIRM') {
+        respond(stillVerified(data.payload?.phone) ? { ok: true } : changed())
+        return
+      }
       if (data.type === 'WA_PAGE_ATTACH') {
         respond(await attachInPage(data.payload || {}))
         return
       }
       if (data.type === 'WA_PAGE_VERIFY') {
-        respond(await waitForCompose(8000))
+        const waited = await waitForCompose(8000)
+        if (!stillVerified(data.payload?.phone)) {
+          await closeViewersAndDrafts()
+          respond(changed())
+          return
+        }
+        respond(waited)
       }
     } catch (error) {
       respond({ ok: false, error: error?.message || 'فشل تجهيز واتساب', debug: 'page-exception' })

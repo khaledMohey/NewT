@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "تساهيل واتساب",
-  "version": "1.0.33",
+  "version": "1.0.38",
   "description": "تجهيز فاتورة أو كشف حساب PDF داخل شات واتساب ويب. الإرسال يدوي.",
   "minimum_chrome_version": "109",
   "permissions": ["tabs", "scripting", "downloads", "debugger", "offscreen"],
