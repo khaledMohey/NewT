@@ -6257,7 +6257,11 @@ def _finance_index_row_matches(idx, values, branch_val):
         return False
     if (idx.status or '') != (values['status'] or ''):
         return False
-    if _finance_index_stamp(idx.updated_at) != _finance_index_stamp(values['updated_at']):
+    # Rows synced before UTCDateTimeField sit exactly 3h behind their source; leave those as they are.
+    source_at, index_at = values['updated_at'], idx.updated_at
+    legacy_shift = bool(connection.vendor == 'postgresql' and source_at and index_at
+                        and source_at - index_at == timedelta(hours=3))
+    if not legacy_shift and _finance_index_stamp(index_at) != _finance_index_stamp(source_at):
         return False
     if branch_val is not None and (idx.branch or None) != branch_val:
         return False
@@ -7210,10 +7214,18 @@ def _parse_custody_employee_from_treasury(tx):
     return ''
 
 
+def _custody_query_time(value):
+    # The purge below has always received naive values on PostgreSQL (so it removes the issue only).
+    # Keep it that way: aware values would widen what gets deleted.
+    if value is not None and connection.vendor == 'postgresql':
+        return value.replace(tzinfo=None)
+    return value
+
+
 def _custody_cycle_movements_for_issue(issue_mov):
     """صرف العهدة + التسويات/الردود التابعة له حتى الصرف التالي."""
     account_id = issue_mov.account_id
-    issue_created = issue_mov.created_at
+    issue_created = _custody_query_time(issue_mov.created_at)
     next_issue = EmployeeCustodyMovement.objects.filter(
         account_id=account_id,
         movement_type='issue',
@@ -7221,7 +7233,7 @@ def _custody_cycle_movements_for_issue(issue_mov):
     ).order_by('created_at').first()
     qs = EmployeeCustodyMovement.objects.filter(account_id=account_id, created_at__gte=issue_created)
     if next_issue:
-        qs = qs.filter(created_at__lt=next_issue.created_at)
+        qs = qs.filter(created_at__lt=_custody_query_time(next_issue.created_at))
     result = list(qs)
     if issue_mov.id not in {m.id for m in result}:
         result.insert(0, issue_mov)

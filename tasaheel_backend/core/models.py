@@ -4,7 +4,17 @@ Uses managed=False so Django does not create or alter these tables.
 Both Desktop and Web must use the SAME PostgreSQL database.
 """
 import uuid
+from datetime import timezone
 from django.db import models
+
+
+class UTCDateTimeField(models.DateTimeField):
+    """These columns are "timestamp without time zone" holding UTC; unmarked, Django saves them shifted by -3h."""
+
+    def from_db_value(self, value, expression, connection):
+        if value is not None and value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value
 
 
 class Customer(models.Model):
@@ -35,8 +45,8 @@ class Customer(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -48,9 +58,9 @@ class CustomerPayment(models.Model):
     id = models.AutoField(primary_key=True)
     customer_id = models.CharField(max_length=36, db_column='customer_id')
     amount = models.DecimalField(max_digits=15, decimal_places=2)
-    payment_date = models.DateTimeField()
+    payment_date = UTCDateTimeField()
     details = models.TextField(blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -89,8 +99,8 @@ class Establishment(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -139,8 +149,8 @@ class PharmacyLicense(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -160,8 +170,8 @@ class PharmacyMarketingSale(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -180,8 +190,8 @@ class PreliminaryInspectionSale(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -202,8 +212,8 @@ class LicensedWarehouseMarketing(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -221,8 +231,8 @@ class PlaceWarehouseMarketing(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -240,8 +250,8 @@ class ClinicMedicalCenterMarketing(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -260,8 +270,8 @@ class PharmacistRegistration(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -280,8 +290,8 @@ class EngineeringDrawingRequest(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -300,8 +310,8 @@ class FacilitySearchRequest(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -321,8 +331,8 @@ class EmployeeAccountsProfile(models.Model):
     work_start_hour = models.CharField(max_length=10, blank=True, null=True)
     work_hours_per_day = models.DecimalField(max_digits=5, decimal_places=2, default=8)
     is_active = models.BooleanField(default=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -344,8 +354,8 @@ class EmployeeAttendanceLog(models.Model):
     overtime_minutes_holiday = models.IntegerField(default=0)
     absent_days = models.DecimalField(max_digits=6, decimal_places=2, default=0)
     notes = models.TextField(blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -362,8 +372,8 @@ class EmployeeCompensation(models.Model):
     comp_type = models.CharField(max_length=30, blank=True, null=True)  # bonus, addition, deduction, advance
     amount = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     notes = models.TextField(blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -377,8 +387,8 @@ class EmployeeHoliday(models.Model):
     name = models.CharField(max_length=255, blank=True, null=True)
     is_weekly_off = models.BooleanField(default=False)
     weekday = models.IntegerField(null=True, blank=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -397,8 +407,8 @@ class EmployeeCustodyRecord(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -420,8 +430,8 @@ class EmployeeCustodyAccount(models.Model):
     closed_at = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -441,8 +451,8 @@ class EmployeeCustodyMovement(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -457,9 +467,9 @@ class EmployeePayrollCycle(models.Model):
     period_end = models.CharField(max_length=20, blank=True, null=True)
     is_finalized = models.BooleanField(default=False)
     total_net = models.DecimalField(max_digits=14, decimal_places=2, default=0)
-    computed_at = models.DateTimeField(null=True, blank=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    computed_at = UTCDateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -483,8 +493,8 @@ class EmployeePayrollLine(models.Model):
     advances = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     net_salary = models.DecimalField(max_digits=14, decimal_places=2, default=0)
     summary_json = models.TextField(blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -511,7 +521,7 @@ class PendingTreasuryRequest(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -536,7 +546,7 @@ class TreasuryRejectionLog(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     rejected_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     rejected_by_username = models.CharField(max_length=255, blank=True, null=True)
-    rejected_at = models.DateTimeField(null=True, blank=True)
+    rejected_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -557,8 +567,8 @@ class TreasuryTransaction(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
     receipt_number = models.CharField(max_length=100, blank=True, null=True)
     status = models.CharField(max_length=20, blank=True, null=True, default='active')
 
@@ -584,8 +594,8 @@ class FinanceRequestIndex(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
     extra_payload = models.TextField(blank=True, null=True)
     receipt_number = models.CharField(max_length=100, blank=True, null=True)
 
@@ -606,7 +616,7 @@ class FinancePaymentTransaction(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
     status = models.CharField(max_length=20, blank=True, null=True, default='active')
 
     class Meta:
@@ -628,8 +638,8 @@ class MarketingOrder(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -648,7 +658,7 @@ class FinanceExpenseTransaction(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
     status = models.CharField(max_length=20, blank=True, null=True, default='active')
 
     class Meta:
@@ -668,8 +678,8 @@ class Certificate(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -690,8 +700,8 @@ class LegalConsultation(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -707,8 +717,8 @@ class ManagerRegistrationPharmacy(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -725,8 +735,8 @@ class InventoryProduct(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -744,8 +754,8 @@ class InventoryLot(models.Model):
     branch = models.CharField(max_length=20, blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -765,8 +775,8 @@ class InventorySale(models.Model):
     rejection_reason = models.TextField(blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
-    updated_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
+    updated_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -781,7 +791,7 @@ class InventorySaleLine(models.Model):
     unit_sale_price = models.DecimalField(max_digits=18, decimal_places=4, default=0)
     line_total = models.DecimalField(max_digits=18, decimal_places=4, default=0)
     fifo_cost_total = models.DecimalField(max_digits=18, decimal_places=4, default=0)
-    created_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -797,7 +807,7 @@ class InventoryDailyClosing(models.Model):
     total_cogs = models.DecimalField(max_digits=18, decimal_places=4, default=0)
     sales_count = models.IntegerField(default=0)
     notes = models.TextField(blank=True, null=True)
-    closed_at = models.DateTimeField(null=True, blank=True)
+    closed_at = UTCDateTimeField(null=True, blank=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
 
     class Meta:
@@ -809,7 +819,7 @@ class OfficeWarehouseItem(models.Model):
     id = models.CharField(primary_key=True, max_length=36)
     name = models.CharField(max_length=255, unique=True)
     sale_price = models.DecimalField(max_digits=18, decimal_places=4, default=0)
-    created_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
 
     class Meta:
@@ -827,7 +837,7 @@ class OfficeWarehouseLot(models.Model):
     notes = models.TextField(blank=True, null=True)
     created_by_user_id = models.CharField(max_length=36, blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -841,7 +851,7 @@ class OfficeWarehouseIssue(models.Model):
     lot_id = models.CharField(max_length=36)
     qty = models.DecimalField(max_digits=18, decimal_places=4, default=0)
     unit_cost = models.DecimalField(max_digits=18, decimal_places=4, default=0)
-    created_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
@@ -858,7 +868,7 @@ class OfficeWarehouseMovement(models.Model):
     request_id = models.CharField(max_length=36, blank=True, null=True)
     notes = models.TextField(blank=True, null=True)
     created_by_username = models.CharField(max_length=255, blank=True, null=True)
-    created_at = models.DateTimeField(null=True, blank=True)
+    created_at = UTCDateTimeField(null=True, blank=True)
 
     class Meta:
         managed = False
