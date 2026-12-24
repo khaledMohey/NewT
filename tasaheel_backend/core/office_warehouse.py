@@ -55,14 +55,9 @@ def _num(value):
 
 def _ensure_sale_price_column():
     with connection.cursor() as cursor:
-        cursor.execute(
-            """
-            SELECT 1
-            FROM information_schema.columns
-            WHERE table_name = 'office_warehouse_items' AND column_name = 'sale_price'
-            """
-        )
-        if cursor.fetchone():
+        # introspection works on PostgreSQL and SQLite alike
+        columns = connection.introspection.get_table_description(cursor, 'office_warehouse_items')
+        if any(c.name == 'sale_price' for c in columns):
             return
         cursor.execute(
             "ALTER TABLE office_warehouse_items ADD COLUMN sale_price NUMERIC(18, 4) NOT NULL DEFAULT 0"

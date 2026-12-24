@@ -2,15 +2,23 @@ import { useState } from 'react'
 import { deletePaymentAccount, savePaymentAccount } from '../api/dataApi'
 import { formatMoneyDisplay } from '../utils/numberFormat'
 
-/** Balances of the extra accounts, plus add / rename / hide for admins. */
+/** One balance card per extra account, for the grid that holds cash and bank. */
+export const AccountCards = ({ accounts }) => accounts
+  // A hidden account stays visible while it still holds money.
+  .filter((a) => !a.builtin && (a.active || Math.abs(a.balance) > 0.001))
+  .map((a) => (
+    <div key={a.code} className="rounded-lg border border-emerald-500/30 p-4 bg-emerald-500/10">
+      <p className="text-sm text-emerald-300">{a.name}{a.active ? '' : ' (محذوف)'}</p>
+      <p className="text-xl font-bold text-emerald-200">{formatMoneyDisplay(a.balance)}</p>
+    </div>
+  ))
+
+/** Add / rename / hide, for admins. */
 const PaymentAccounts = ({ accounts, canManage, onChanged, showToast }) => {
   const [open, setOpen] = useState(false)
   const [newName, setNewName] = useState('')
   const [names, setNames] = useState({})
   const [busy, setBusy] = useState(false)
-  // A hidden account stays visible while it still holds money.
-  const cards = accounts.filter((a) => !a.builtin && (a.active || Math.abs(a.balance) > 0.001))
-
   const run = async (action, done) => {
     setBusy(true)
     const res = await action()
@@ -36,16 +44,6 @@ const PaymentAccounts = ({ accounts, canManage, onChanged, showToast }) => {
 
   return (
     <div className="mb-6">
-      {cards.length > 0 && (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 mb-3">
-          {cards.map((a) => (
-            <div key={a.code} className="rounded-lg border border-emerald-500/30 p-4 bg-emerald-500/10">
-              <p className="text-sm text-emerald-300">{a.name}{a.active ? '' : ' (محذوف)'}</p>
-              <p className="text-xl font-bold text-emerald-200">{formatMoneyDisplay(a.balance)}</p>
-            </div>
-          ))}
-        </div>
-      )}
       {canManage && (
         <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open}
           className="px-3 py-2 rounded-lg bg-slate-700 text-slate-100 text-sm border border-slate-600">

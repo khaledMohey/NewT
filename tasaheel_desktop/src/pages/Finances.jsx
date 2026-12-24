@@ -57,7 +57,7 @@ import {
   PAYMENT_METHODS_UPDATED_EVENT,
   removePaymentMethod,
 } from '../utils/paymentMethods'
-import PaymentAccounts from '../components/PaymentAccounts'
+import PaymentAccounts, { AccountCards } from '../components/PaymentAccounts'
 import {
   addTreasuryLineItem,
   loadTreasuryLineItems,
@@ -3105,6 +3105,7 @@ const Finances = () => {
               <p className="text-sm text-indigo-300">إجمالي الحساب البنكي</p>
               <p className="text-xl font-bold text-indigo-200">{formatMoney(summary.total_bank)}</p>
             </div>
+            <AccountCards accounts={accounts} />
             <div className="rounded-lg border border-cyan-500/30 p-4 bg-cyan-500/10">
               <p className="text-sm text-cyan-300">صافي الربح</p>
               <p className="text-xl font-bold text-cyan-200">{formatMoney(treasuryProfitSummary.netProfit)}</p>
@@ -3506,7 +3507,7 @@ const Finances = () => {
                   <div className="flex gap-3 flex-wrap">
                     <span className="text-slate-300 text-sm">النقل:</span>
                     {transferDirections.map((dir) => (
-                      <label key={dir.value} className="flex items-center gap-2 cursor-pointer text-slate-200 text-sm">
+                      <label key={dir.value} className="flex items-center gap-2 cursor-pointer text-slate-200 text-sm whitespace-nowrap">
                         <input
                           type="radio"
                           name="transfer_direction"
@@ -3519,10 +3520,10 @@ const Finances = () => {
                     ))}
                   </div>
                 ) : formData.transaction_type !== 'custody_return' ? (
-                <div className="flex gap-3">
+                <div className="flex flex-wrap gap-x-4 gap-y-2">
                   <span className="text-slate-300 text-sm">طريقة الدفع:</span>
                   {(['deposit', 'expense'].includes(formData.transaction_type) ? treasuryMethods : selectablePaymentMethods).map((method) => (
-                    <label key={method.value} className="flex items-center gap-2 cursor-pointer text-slate-200 text-sm">
+                    <label key={method.value} className="flex items-center gap-2 cursor-pointer text-slate-200 text-sm whitespace-nowrap">
                       <input
                         type="radio"
                         name="payment_method"
@@ -4208,10 +4209,10 @@ const Finances = () => {
                           <input type="number" min="0" step="1" value={paymentForm.amount} onChange={(e) => setPaymentForm((p) => ({ ...p, amount: e.target.value }))} placeholder="المبلغ" className="border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2" />
                           <input type="date" value={paymentForm.payment_date} onChange={(e) => setPaymentForm((p) => ({ ...p, payment_date: e.target.value }))} className="border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2" />
                         </div>
-                        <div className="flex items-center gap-4">
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                           <span className="text-slate-300 text-sm">طريقة الدفع <span className="text-rose-400">*</span></span>
                           {treasuryMethods.map((method) => (
-                            <label key={method.value} className="flex items-center gap-2 cursor-pointer">
+                            <label key={method.value} className="flex items-center gap-2 cursor-pointer whitespace-nowrap">
                               <input type="radio" name="payment_method" checked={(paymentForm.payment_method || treasuryMethods[0]?.value) === method.value} onChange={() => setPaymentForm((p) => ({ ...p, payment_method: method.value }))} className="w-4 h-4 accent-emerald-500" />
                               <span className="text-white">{method.label}</span>
                             </label>
@@ -4228,10 +4229,10 @@ const Finances = () => {
                           <input type="date" value={expenseForm.expense_date} onChange={(e) => setExpenseForm((p) => ({ ...p, expense_date: e.target.value }))} className="border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2" />
                         </div>
                         <input value={expenseForm.expense_item} onChange={(e) => setExpenseForm((p) => ({ ...p, expense_item: e.target.value }))} placeholder="البند" className="w-full border border-slate-600/50 bg-slate-700/50 text-white rounded-lg px-3 py-2" />
-                        <div className="flex items-center gap-4">
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
                           <span className="text-slate-300 text-sm">طريقة المصروف <span className="text-rose-400">*</span></span>
                           {treasuryMethods.map((method) => (
-                            <label key={`exp-${method.value}`} className="flex items-center gap-2 cursor-pointer">
+                            <label key={`exp-${method.value}`} className="flex items-center gap-2 cursor-pointer whitespace-nowrap">
                               <input type="radio" name="expense_payment_method" checked={(expenseForm.payment_method || treasuryMethods[0]?.value) === method.value} onChange={() => setExpenseForm((p) => ({ ...p, payment_method: method.value }))} className="w-4 h-4 accent-rose-500" />
                               <span className="text-white">{method.label}</span>
                             </label>

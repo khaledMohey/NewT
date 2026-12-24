@@ -35,7 +35,7 @@ const methodLabel = (item) => {
   return item?.method || item?.payment_method || '—'
 }
 
-export function buildLicenseRequestStatementHtml({ details, request, transactions }) {
+export function buildLicenseRequestStatementHtml({ details, request, transactions, progress = null }) {
   const customer = details?.customer_name || request?.customer_name || 'بدون اسم'
   const title = details?.title || request?.title || 'طلب ترخيص'
   const phone = details?.phone || details?.customer_phone || request?.phone || request?.customer_phone || ''
@@ -80,6 +80,19 @@ export function buildLicenseRequestStatementHtml({ details, request, transaction
         </tr>`).join('')
     : '<tr><td colspan="5" class="empty">لا توجد حركات مسجلة على هذا الطلب</td></tr>'
 
+  const stages = progress ? `
+    <h2>مراحل الطلب — خلص ${progress.done} من ${progress.papers.length}${progress.issued ? ' — تم صدور الرخصة' : ''}</h2>
+    <table>
+      <thead><tr><th>الورقة</th><th>الحالة</th><th>تاريخ الحصول عليها</th></tr></thead>
+      <tbody>${progress.papers.map((p) => `
+        <tr>
+          <td>${esc(p.label)}</td>
+          <td><span class="pill ${p.done ? 'pay' : 'wait'}">${p.done ? 'تم' : 'لسه'}</span></td>
+          <td>${esc(p.date || '—')}</td>
+        </tr>`).join('')}
+      </tbody>
+    </table>` : ''
+
   return `<!DOCTYPE html>
 <html dir="rtl" lang="ar">
 <head>
@@ -116,6 +129,7 @@ export function buildLicenseRequestStatementHtml({ details, request, transaction
     .pill { display: inline-block; border-radius: 999px; padding: 2px 8px; font-size: 12px; font-weight: 700; }
     .pill.pay { background: #d1fae5; color: #065f46; }
     .pill.out { background: #ffe4e6; color: #9f1239; }
+    .pill.wait { background: #fef3c7; color: #92400e; }
     .empty { text-align: center; color: #64748b; padding: 16px; }
     .foot {
       margin-top: 14px; padding-top: 8px; border-top: 1px solid #e2e8f0;
@@ -149,6 +163,7 @@ export function buildLicenseRequestStatementHtml({ details, request, transaction
         <tr class="total"><td>الباقي من فلوس العميل عندنا</td><td class="num">${money(remainingWithUs)}</td></tr>
       </tbody>
     </table>
+    ${stages}
     <h2>الحركات المسجلة</h2>
     <table>
       <thead>
