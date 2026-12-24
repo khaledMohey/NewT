@@ -16,7 +16,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from django.db import connection, IntegrityError, transaction
-from django.db.models import Q, Sum
+from django.db.models import Count, Q, Sum
 from django.db.utils import OperationalError, ProgrammingError
 from users.models import SystemSetting, User
 
@@ -8230,9 +8230,20 @@ def finance_sections_accounts(request):
 
     # مصاريف الخدمة من حقول الطلب (وليس فقط من finance_expense_transactions)
     service_exp_map = {s: 0.0 for s in all_sections}
+    cache = _build_finance_agg_cache()
+    # The bulk cache differs from the per-row helpers for two shapes of data; those stay per-row.
+    duplicated = set(
+        FinanceRequestIndex.objects.values('module_key', 'request_id')
+        .annotate(n=Count('pk')).filter(n__gt=1).values_list('module_key', 'request_id')
+    )  # cache keeps the oldest payload, the helper reads the newest
     for s in all_sections:
         for mk, rid in req_ids_by_section.get(s, set()):
-            service_exp_map[s] += _approved_service_expenses_on_request_row(mk, rid)
+            approved = _cache_is_approved(cache, mk, rid)
+            # the cache only finds treasury-note links for UUID-shaped ids
+            if (mk, rid) in duplicated or (not approved and not re.fullmatch(r'[0-9a-fA-F-]{36}', rid or '')):
+                service_exp_map[s] += _approved_service_expenses_on_request_row(mk, rid)
+            elif approved:
+                service_exp_map[s] += _cache_service_expenses(cache, mk, rid)
 
     # مصروفات الخزنة (حركات expense) — توزيع القسم من section أو من استنتاج الملاحظات
     treasury_exp_map = {s: 0.0 for s in all_sections}
