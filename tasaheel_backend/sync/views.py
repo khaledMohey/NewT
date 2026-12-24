@@ -4,6 +4,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from django.utils import timezone
 from django.db import transaction
+from . import change_log
 from .models import SyncLog
 from .serializers import SyncPushSerializer, SyncPullSerializer, SyncLogSerializer
 from users.models import User
@@ -88,6 +89,17 @@ def sync_push(request):
         'errors': errors,
         'sync_timestamp': sync_log.last_sync_timestamp.isoformat()
     }, status=status.HTTP_200_OK)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def sync_changes(request):
+    """Which desktop pulls have something new since ?cursor=. Carries no business data."""
+    try:
+        since = int(request.query_params.get('cursor', ''))
+    except ValueError:
+        since = None
+    return Response(change_log.changes_since(since))
 
 
 @api_view(['POST'])

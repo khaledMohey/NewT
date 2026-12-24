@@ -1057,8 +1057,32 @@ const PharmacyLicenses = () => {
     return sortedRecords.slice(start, start + PAGE_SIZE)
   }, [sortedRecords, recordsPage, recordsTotalPages])
 
-  const loadRecordIntoForm = (record) => {
-    if (!record) return
+  const openSeqRef = useRef(0)
+  const [openingRecord, setOpeningRecord] = useState(false)
+
+  const loadRecordIntoForm = async (listRecord) => {
+    if (!listRecord) return
+    const seq = ++openSeqRef.current
+    let record = listRecord
+    if (String(JSON.stringify(record.location_data) || '').includes('stored-file:')) {
+      // A list record only holds references to its files: fetch the full record before editing.
+      setOpeningRecord(true)
+      try {
+        const full = await dataApi.getPharmacyLicense(record.id)
+        if (seq !== openSeqRef.current) return
+        record = { ...record, ...full }
+      } catch {
+        if (seq === openSeqRef.current) {
+          setOpeningRecord(false)
+          setSelectedLicense(null)
+          setSelectedRecord(null)
+          clearForm()
+          showToast('تعذر فتح الملف', 'error')
+        }
+        return
+      }
+    }
+    setOpeningRecord(false)
     setReceiptNumber(parseReceiptFromLocationData(record.location_data))
     setLocationNotesDraft('')
     setAreasNotesDraft('')
@@ -1148,6 +1172,8 @@ const PharmacyLicenses = () => {
   }
 
   const clearForm = () => {
+    openSeqRef.current += 1
+    setOpeningRecord(false)
     setSelectedRecord(null)
     setSelectedLicense(null)
     setSelectedEstablishment(null)
@@ -5921,6 +5947,11 @@ const PharmacyLicenses = () => {
           </div>
         </div>
       </div>
+      {openingRecord && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 text-white" role="status">
+          جاري فتح الملف...
+        </div>
+      )}
       <ConfirmDialog
         open={confirmOpen}
         message={confirmMessage}

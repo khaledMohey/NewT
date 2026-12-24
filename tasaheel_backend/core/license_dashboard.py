@@ -1,3 +1,4 @@
+import hashlib
 import json
 from datetime import datetime, timedelta
 
@@ -160,6 +161,70 @@ def parse_location(value):
         except Exception:
             return {}
     return {}
+
+
+# The license list can send stored files (base64 data URLs, ~99% of its weight) as short references.
+FILE_REF_PREFIX = 'stored-file:'
+
+
+def _file_ref(text):
+    return FILE_REF_PREFIX + hashlib.sha256(text.encode('utf-8', 'surrogatepass')).hexdigest()
+
+
+def _is_file(text):
+    return text.startswith('data:') and ';base64,' in text[:200]
+
+
+def _map_strings(value, fn):
+    if isinstance(value, dict):
+        return {k: _map_strings(v, fn) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_map_strings(v, fn) for v in value]
+    return fn(value) if isinstance(value, str) else value
+
+
+def summarize_location(value):
+    """location_data with every stored file replaced by a reference; anything else is returned untouched."""
+    if not isinstance(value, str) or ';base64,' not in value:
+        return value
+    data = parse_location(value)
+    if not data:
+        return value
+    return json.dumps(_map_strings(data, lambda s: _file_ref(s) if _is_file(s) else s), ensure_ascii=False)
+
+
+def restore_stored_files(incoming, stored):
+    """
+    Swap references a client sent back for the files stored on the record, matched by content hash.
+    Returns (value, ok). ok is False if any reference has no stored file: never save a reference.
+    """
+    text = incoming if isinstance(incoming, str) else json.dumps(incoming, ensure_ascii=False)
+    if FILE_REF_PREFIX not in (text or ''):
+        return incoming, True
+    files = {}
+
+    def collect(s):
+        if _is_file(s):
+            files[_file_ref(s)] = s
+        return s
+
+    _map_strings(parse_location(stored), collect)
+    missing = []
+
+    def swap(s):
+        if not s.startswith(FILE_REF_PREFIX):
+            return s
+        if s not in files:
+            missing.append(s)
+        return files.get(s, s)
+
+    data = parse_location(incoming)
+    if not data:
+        return incoming, False
+    restored = _map_strings(data, swap)
+    if isinstance(incoming, str):
+        restored = json.dumps(restored, ensure_ascii=False)
+    return restored, not missing
 
 
 def is_license_record(license_type):

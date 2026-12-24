@@ -2,10 +2,12 @@ const axios = require('axios')
 const { v4: uuidv4 } = require('uuid')
 const Store = require('electron-store')
 const { pushExtendedSync, pullExtendedSync } = require('./syncExtended')
+const { createPullPlanner } = require('./syncState')
 
 class SyncEngine {
   constructor(db) {
     this.db = db
+    this.planPull = createPullPlanner()
     this.store = new Store()
     let url = this.store.get('api_url') || process.env.API_URL || process.env.VITE_API_URL || 'http://127.0.0.1:8000'
     if (url && url.includes('localhost')) url = url.replace('localhost', '127.0.0.1')
@@ -462,24 +464,27 @@ class SyncEngine {
     }
   }
 
-  async pullCoreSync() {
+  async pullCoreSync(wants = () => true) {
     if (!this.authToken || !this.db) return { success: false, error: 'لم يتم تسجيل الدخول' }
     const BATCH = 5000
     const opts = { headers: { Authorization: `Bearer ${this.authToken}` }, timeout: 60000 }
     try {
       let allCustomers = []
       let offset = 0
-      let custBatch
-      do {
-        const r = await axios.get(`${this.apiUrl}/api/core/customers/`, { params: { limit: BATCH, offset }, ...opts })
-        custBatch = r?.data?.items || []
-        allCustomers = allCustomers.concat(custBatch)
-        offset += BATCH
-      } while (custBatch.length === BATCH)
+      let custBatch = []
+      if (wants('customers')) {
+        do {
+          const r = await axios.get(`${this.apiUrl}/api/core/customers/`, { params: { limit: BATCH, offset }, ...opts })
+          custBatch = r?.data?.items || []
+          allCustomers = allCustomers.concat(custBatch)
+          offset += BATCH
+        } while (custBatch.length === BATCH)
+      }
+      const get = (group, path) => (wants(group) ? axios.get(`${this.apiUrl}${path}`, { params: {} }, opts) : null)
       const [establishmentsRes, pharmacyRes, financeRes] = await Promise.all([
-        axios.get(`${this.apiUrl}/api/core/establishments/`, { params: {} }, opts),
-        axios.get(`${this.apiUrl}/api/core/pharmacy-licenses/`, { params: {} }, opts),
-        axios.get(`${this.apiUrl}/api/core/finance/requests/`, { params: {} }, opts),
+        get('establishments', '/api/core/establishments/'),
+        get('licenses', '/api/core/pharmacy-licenses/'),
+        get('finance', '/api/core/finance/requests/'),
       ])
       const establishments = Array.isArray(establishmentsRes?.data) ? establishmentsRes.data : []
       const pharmacyLicenses = Array.isArray(pharmacyRes?.data) ? pharmacyRes.data : []
@@ -526,20 +531,39 @@ class SyncEngine {
   }
 
   /** مزامنة خطوة بخطوة مع إفساح المجال لحلقة الأحداث (لا تجمّد الواجهة). */
-  async syncStepByStep(onProgress) {
+  /** Ask the server what changed, before pushing anything. */
+  async _planCycle(force) {
+    return this.planPull({
+      key: `${this.apiUrl}|${this.authToken}`,
+      hasPendingWrites: (this.db.getPendingOfflineCount?.() ?? 1) > 0,
+      force,
+      fetchState: async (cursor) => {
+        const res = await axios.get(`${this.apiUrl}/api/sync/changes/`, {
+          params: cursor == null ? {} : { cursor }, timeout: 15000,
+        })
+        return res.data
+      },
+    })
+  }
+
+  async syncStepByStep(onProgress, { force = false } = {}) {
     const yieldLoop = () => new Promise((r) => setImmediate(r))
+    const plan = await this._planCycle(force)
+    const unchanged = { success: true, count: 0, skipped: true }
+    const coreGroups = ['customers', 'establishments', 'licenses', 'finance']
+    const when = (groups, run) => () => (groups.some(plan.wants) ? run() : unchanged)
     const steps = [
       { id: 'push_queue', label: 'رفع الطابور', run: () => this.push() },
       { id: 'pull_queue', label: 'سحب التحديثات', run: () => this.pull() },
       { id: 'push_finance', label: 'رفع طلبات المالية', run: () => this.pushFinanceRequestSync() },
       { id: 'push_treasury', label: 'رفع الخزنة', run: () => this.pushTreasurySync() },
-      { id: 'pull_treasury', label: 'سحب الخزنة', run: () => this.pullTreasurySync(), treasury: true },
+      { id: 'pull_treasury', label: 'سحب الخزنة', run: when(['treasury'], () => this.pullTreasurySync()), treasury: true },
       { id: 'push_core', label: 'رفع العملاء والمنشآت', run: () => this.pushCoreSync() },
-      { id: 'pull_core', label: 'سحب العملاء والمنشآت', run: () => this.pullCoreSync() },
+      { id: 'pull_core', label: 'سحب العملاء والمنشآت', run: when(coreGroups, () => this.pullCoreSync(plan.wants)) },
       { id: 'push_inventory', label: 'رفع المخزون', run: () => this.pushInventorySync() },
-      { id: 'pull_inventory', label: 'سحب المخزون', run: () => this.pullInventorySync() },
+      { id: 'pull_inventory', label: 'سحب المخزون', run: when(['inventory'], () => this.pullInventorySync()) },
       { id: 'push_extended', label: 'رفع السجلات الإضافية', run: () => pushExtendedSync(axios, this.apiUrl, this.authToken, this.db) },
-      { id: 'pull_extended', label: 'سحب السجلات الإضافية', run: () => pullExtendedSync(axios, this.apiUrl, this.authToken, this.db) },
+      { id: 'pull_extended', label: 'سحب السجلات الإضافية', run: when(['extended'], () => pullExtendedSync(axios, this.apiUrl, this.authToken, this.db)) },
     ]
     const results = {}
     const total = steps.length
@@ -567,6 +591,8 @@ class SyncEngine {
       }
       await yieldLoop()
     }
+    const pulls = ['pull_treasury', 'pull_core', 'pull_inventory', 'pull_extended']
+    if (pulls.every((id) => results[id]?.success !== false && results[id]?.complete !== false)) plan.commit()
     return results
   }
 

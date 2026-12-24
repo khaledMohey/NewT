@@ -3118,7 +3118,9 @@ export const getPharmacyLicenses = async (search = '', branchFilter = null, lice
     }
     const params = { search, branch: branchFilter || '' }
     if (licenseType) params.license_type = licenseType
+    // Files come back as short references; open a record through getPharmacyLicense() before editing it.
     if (options?.lite) params.lite = '1'
+    else params.view = 'summary'
     if (options?.licensesOnly) params.licenses_only = '1'
     if (options?.limit) {
       params.limit = String(options.limit)

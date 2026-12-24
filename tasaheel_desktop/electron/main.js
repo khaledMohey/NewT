@@ -27,7 +27,7 @@ function emitSyncProgress(payload) {
   }
 }
 
-async function runFullSync() {
+async function runFullSync({ force = false } = {}) {
   if (syncInProgress) return { success: false, skipped: true }
   syncInProgress = true
   emitSyncProgress({ phase: 'start' })
@@ -42,7 +42,7 @@ async function runFullSync() {
         if (p.phase === 'step_done' && p.treasury && p.ok !== false) {
           mainWindow?.webContents?.send('treasury:synced')
         }
-      })
+      }, { force })
       if (syncRes?.pull_treasury?.success && mainWindow?.webContents) {
         mainWindow.webContents.send('treasury:synced')
       }
@@ -303,7 +303,7 @@ ipcMain.handle('sync:treasuryNow', async () => {
 
 ipcMain.handle('sync:full', async () => {
   if (syncEngine) apiOnline = await syncEngine.checkOnline()
-  return runFullSync()
+  return runFullSync({ force: true }) // the user asked: download everything
 })
 
 ipcMain.handle('auth:setToken', (event, token) => {

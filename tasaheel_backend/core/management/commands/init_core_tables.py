@@ -4,6 +4,8 @@
 from django.core.management.base import BaseCommand
 from django.db import connection
 
+from sync import change_log
+
 
 def run_sql(cursor, sql, params=None):
     try:
@@ -23,6 +25,7 @@ class Command(BaseCommand):
                 self._create_sqlite(cursor)
             else:
                 self._create_postgres(cursor)
+                change_log.install(cursor)
         self.stdout.write(self.style.SUCCESS('Done. Tables created.'))
 
     def _create_sqlite(self, cursor):
@@ -565,6 +568,8 @@ class Command(BaseCommand):
                 run_sql(cursor, f"ALTER TABLE {table} ADD COLUMN status VARCHAR(20) DEFAULT 'active'")
             except Exception:
                 pass
+        for name, table in [('idx_fpt_module_request', 'finance_payment_transactions'), ('idx_fri_module_request', 'finance_request_index')]:
+            run_sql(cursor, f'CREATE INDEX IF NOT EXISTS {name} ON {table} (module_key, request_id)')
         for col, typ in [('linked_module_key', 'VARCHAR(100)'), ('linked_request_id', 'VARCHAR(36)'), ('expense_item', 'VARCHAR(255)'), ('expense_date', 'VARCHAR(20)'), ('expense_notes', 'TEXT')]:
             try:
                 run_sql(cursor, f'ALTER TABLE pending_treasury_requests ADD COLUMN {col} {typ}')
@@ -1322,6 +1327,8 @@ class Command(BaseCommand):
         run_sql(cursor, 'ALTER TABLE treasury_transactions ADD COLUMN IF NOT EXISTS receipt_number VARCHAR(100)')
         for table in ['treasury_transactions', 'finance_payment_transactions', 'finance_expense_transactions']:
             run_sql(cursor, f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS status VARCHAR(20) DEFAULT 'active'")
+        for name, table in [('idx_fpt_module_request', 'finance_payment_transactions'), ('idx_fri_module_request', 'finance_request_index')]:
+            run_sql(cursor, f'CREATE INDEX IF NOT EXISTS {name} ON {table} (module_key, request_id)')
         for col, typ in [('linked_module_key', 'VARCHAR(100)'), ('linked_request_id', 'VARCHAR(36)'), ('expense_item', 'VARCHAR(255)'), ('expense_date', 'VARCHAR(20)'), ('expense_notes', 'TEXT')]:
             run_sql(cursor, f'ALTER TABLE pending_treasury_requests ADD COLUMN IF NOT EXISTS {col} {typ}')
         run_sql(cursor, '''

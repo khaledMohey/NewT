@@ -8,6 +8,7 @@ import re
 import threading
 import unicodedata
 import uuid
+from types import SimpleNamespace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from django.utils import timezone
@@ -16,7 +17,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from django.db import connection, IntegrityError, transaction
-from django.db.models import Count, Q, Sum
+from django.db.models import BooleanField, Case, CharField, Count, F, Q, Sum, Value, When
 from django.db.utils import OperationalError, ProgrammingError
 from users.models import SystemSetting, User
 
@@ -1195,6 +1196,9 @@ def pharmacy_license_cancel(request, pk):
         return Response({'success': False, 'error': str(exc)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
+FILE_REF_ERROR = 'تعذر حفظ المرفقات. أعد فتح الملف ثم احفظ مرة أخرى.'
+
+
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def pharmacy_license_list(request):
@@ -1206,8 +1210,7 @@ def pharmacy_license_list(request):
     limit_raw = (request.query_params.get('limit') or '').strip()
     qs = PharmacyLicense.objects.all().order_by('-updated_at')
     qs = qs.exclude(location_data__contains='"license_cancelled": true').exclude(location_data__contains='"license_cancelled":true')
-    if lite:
-        qs = qs.defer('location_data')
+    summary = request.query_params.get('view', '').strip() == 'summary'
     if branch and branch in VALID_DATA_BRANCH_SLUGS:
         qs = qs.filter(branch=branch)
     if license_type:
@@ -1227,7 +1230,7 @@ def pharmacy_license_list(request):
             Q(client_address__icontains=search) |
             Q(location_data__icontains=search)
         )
-    from .license_dashboard import is_cancelled
+    from .license_dashboard import is_cancelled, summarize_location
     paged = bool(limit_raw)
     total = None
     limit = None
@@ -1253,7 +1256,7 @@ def pharmacy_license_list(request):
             'service_expenses': float(getattr(lic, 'service_expenses', 0) or 0),
             'net_amount': float(getattr(lic, 'net_amount', 0) or 0),
             'amount_paid': float(lic.amount_paid or 0),
-            'proposed_end_date': lic.proposed_end_date, 'location_data': None if lite else lic.location_data,
+            'proposed_end_date': lic.proposed_end_date, 'location_data': None if lite else (summarize_location(lic.location_data) if summary else lic.location_data),
             'branch': getattr(lic, 'branch', None), 'created_by_user_id': getattr(lic, 'created_by_user_id', None), 'created_by_username': getattr(lic, 'created_by_username', None),
             'created_at': lic.created_at, 'updated_at': lic.updated_at,
             'cancelled': is_cancelled(lic.location_data),
@@ -1295,6 +1298,11 @@ def pharmacy_license_create(request):
     allowed = ['id', 'establishment_id', 'license_type', 'client_name', 'client_address', 'client_national_id', 'client_mobile',
                'client_email', 'client_job', 'client_role', 'service_value', 'service_expenses', 'net_amount', 'amount_paid', 'proposed_end_date', 'location_data', 'created_at', 'updated_at']
     row = {k: data[k] for k in allowed if k in data and data[k] is not None}
+    if 'location_data' in row:
+        from .license_dashboard import restore_stored_files
+        row['location_data'], ok = restore_stored_files(row['location_data'], None)
+        if not ok:
+            return Response({'success': False, 'error': FILE_REF_ERROR}, status=status.HTTP_400_BAD_REQUEST)
     service_value = _safe_float(row.get('service_value', 0))
     service_expenses = max(0, _safe_float(row.get('service_expenses', 0)))
     row['service_value'] = service_value
@@ -1336,6 +1344,12 @@ def pharmacy_license_update(request, pk):
     allowed = ['establishment_id', 'license_type', 'client_name', 'client_address', 'client_national_id', 'client_mobile',
                'client_email', 'client_job', 'client_role', 'service_value', 'service_expenses', 'net_amount', 'amount_paid', 'proposed_end_date', 'location_data']
     updates = {k: data[k] for k in allowed if k in data}
+    if 'location_data' in updates:
+        from .license_dashboard import restore_stored_files
+        stored = PharmacyLicense.objects.filter(id=pk).values_list('location_data', flat=True).first()
+        updates['location_data'], ok = restore_stored_files(updates['location_data'], stored)
+        if not ok:
+            return Response({'success': False, 'error': FILE_REF_ERROR}, status=status.HTTP_400_BAD_REQUEST)
     if 'service_value' in updates:
         updates['service_value'] = _safe_float(updates.get('service_value', 0))
     if 'service_expenses' in updates:
@@ -3123,8 +3137,26 @@ def _treasury_aggregate_totals(qs):
     total_bank_t_in = 0.0
     total_bank_t_out = 0.0
     count = 0
-    for tx in qs:
-        count += 1
+    # The database sums rows that the rules below cannot tell apart; the rules stay here, in one place.
+    withheld_note = Q(notes__contains='office_service/')
+    flag = lambda q: Case(When(q, then=Value(True)), default=Value(False), output_field=BooleanField())
+    groups = qs.order_by().values(
+        'transaction_type', 'payment_method', 'status',
+        os_note=flag(withheld_note),
+        dep_note=flag(withheld_note & Q(notes__contains='يُخصم بالمستقطعات')),
+        exp_note=flag(withheld_note & Q(notes__contains='خصم مستقطعات من الإيداع')),
+        os_category=Case(When(withheld_note, then=F('category')), default=Value(''), output_field=CharField()),
+    ).annotate(total=Sum('amount'), rows=Count('pk'))
+    for g in groups:
+        count += g['rows']
+        notes = ' '.join(text for on, text in (
+            (g['os_note'], 'office_service/'),
+            (g['dep_note'], 'يُخصم بالمستقطعات'),
+            (g['exp_note'], 'خصم مستقطعات من الإيداع'),
+        ) if on)
+        tx = SimpleNamespace(status=g['status'], transaction_type=g['transaction_type'],
+                             payment_method=g['payment_method'], category=g['os_category'],
+                             notes=notes, amount=g['total'])
         amt = _treasury_effective_amount(tx)
         pm = (getattr(tx, 'payment_method', None) or 'cash').strip().lower()
         is_cash = pm in ('', 'cash')

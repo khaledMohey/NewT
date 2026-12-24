@@ -205,7 +205,9 @@ async function pullExtendedSync(axios, apiUrl, authToken, db) {
       if (r.status === 'fulfilled') total += r.value || 0
     }
     // مدفوعات ومصروفات المالية تُسحب ضمن تفاصيل الطلبات عند الحاجة
-    return { success: true, count: total }
+    // complete=false keeps the change cursor where it is, so the failed endpoint is fetched again.
+    // A 403 is this user's permissions, not a failure: waiting on it would mean a full pull forever.
+    return { success: true, count: total, complete: results.every((r) => r.status === 'fulfilled' || r.reason?.response?.status === 403) }
   } catch (error) {
     return { success: false, error: error?.response?.data?.error || error?.message || 'فشل جلب البيانات الموسّعة' }
   }
