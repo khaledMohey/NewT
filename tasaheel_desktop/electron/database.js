@@ -216,12 +216,6 @@ class Database {
     db.run(`CREATE TABLE IF NOT EXISTS employee_accounts_profiles (id TEXT PRIMARY KEY, employee_id TEXT, employee_name TEXT, hourly_rate REAL DEFAULT 0, monthly_hours INTEGER DEFAULT 176, grace_minutes INTEGER DEFAULT 15, overtime_normal_multiplier REAL DEFAULT 1.25, overtime_holiday_multiplier REAL DEFAULT 1.5, is_active INTEGER DEFAULT 1, work_start_hour TEXT DEFAULT '09:00', work_hours_per_day REAL DEFAULT 8, created_at TEXT, updated_at TEXT)`)
     try { this._sqlRun('ALTER TABLE employee_accounts_profiles ADD COLUMN work_start_hour TEXT DEFAULT \'09:00\'') } catch {}
     try { this._sqlRun('ALTER TABLE employee_accounts_profiles ADD COLUMN work_hours_per_day REAL DEFAULT 8') } catch {}
-    const branchColTables = ['customers', 'customer_payments', 'establishments', 'pharmacy_licenses', 'pharmacy_marketing_sale', 'preliminary_inspection_sale', 'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing', 'pharmacist_registration', 'engineering_drawing_request', 'facility_search_request', 'marketing_orders', 'certificates', 'legal_consultations', 'finance_request_index', 'finance_payment_transactions', 'finance_expense_transactions', 'treasury_transactions', 'employee_accounts_profiles', 'employee_attendance_logs', 'employee_compensations', 'employee_custody_records', 'employee_custody_accounts', 'employee_custody_movements', 'inventory_products', 'inventory_lots', 'inventory_sales', 'inventory_daily_closings']
-    for (const t of branchColTables) {
-      try { this._sqlRun(`ALTER TABLE ${t} ADD COLUMN created_by_user_id TEXT`) } catch {}
-      try { this._sqlRun(`ALTER TABLE ${t} ADD COLUMN created_by_username TEXT`) } catch {}
-      try { this._sqlRun(`ALTER TABLE ${t} ADD COLUMN branch TEXT`) } catch {}
-    }
     for (const col of ['region', 'area1', 'area2']) {
       try { this._sqlRun(`ALTER TABLE customers ADD COLUMN ${col} TEXT`) } catch {}
     }
@@ -243,9 +237,6 @@ class Database {
     try { this._sqlRun('ALTER TABLE finance_request_index ADD COLUMN customer_address TEXT') } catch {}
     try { this._sqlRun('ALTER TABLE finance_request_index ADD COLUMN extra_payload TEXT') } catch {}
     try { this._sqlRun('ALTER TABLE finance_request_index ADD COLUMN receipt_number TEXT') } catch {}
-    for (const table of ['treasury_transactions', 'finance_payment_transactions', 'finance_expense_transactions']) {
-      try { this._sqlRun(`ALTER TABLE ${table} ADD COLUMN status TEXT DEFAULT 'active'`) } catch {}
-    }
     db.run(`CREATE TABLE IF NOT EXISTS finance_payment_transactions (id TEXT PRIMARY KEY, module_key TEXT, request_id TEXT, amount REAL DEFAULT 0, payment_date TEXT, method TEXT, notes TEXT, created_at TEXT)`)
     db.run(`CREATE TABLE IF NOT EXISTS finance_expense_transactions (id TEXT PRIMARY KEY, module_key TEXT, request_id TEXT, amount REAL DEFAULT 0, expense_item TEXT, notes TEXT, expense_date TEXT, created_at TEXT)`)
     db.run(`CREATE TABLE IF NOT EXISTS marketing_orders (id TEXT PRIMARY KEY, order_type TEXT, client_data TEXT, establishment_data TEXT, order_data TEXT, price REAL DEFAULT 0, service_expenses REAL DEFAULT 0, net_amount REAL DEFAULT 0, paid_amount REAL DEFAULT 0, created_at TEXT, updated_at TEXT)`)
@@ -330,6 +321,17 @@ class Database {
       closed_at TEXT,
       created_by_username TEXT
     )`)
+
+    // Column migrations run after every CREATE TABLE, so a brand-new database is complete on its first launch.
+    const branchColTables = ['customers', 'customer_payments', 'establishments', 'pharmacy_licenses', 'pharmacy_marketing_sale', 'preliminary_inspection_sale', 'licensed_warehouse_marketing', 'place_warehouse_marketing', 'clinic_medical_center_marketing', 'pharmacist_registration', 'engineering_drawing_request', 'facility_search_request', 'marketing_orders', 'certificates', 'legal_consultations', 'finance_request_index', 'finance_payment_transactions', 'finance_expense_transactions', 'treasury_transactions', 'employee_accounts_profiles', 'employee_attendance_logs', 'employee_compensations', 'employee_custody_records', 'employee_custody_accounts', 'employee_custody_movements', 'inventory_products', 'inventory_lots', 'inventory_sales', 'inventory_daily_closings']
+    for (const t of branchColTables) {
+      try { this._sqlRun(`ALTER TABLE ${t} ADD COLUMN created_by_user_id TEXT`) } catch {}
+      try { this._sqlRun(`ALTER TABLE ${t} ADD COLUMN created_by_username TEXT`) } catch {}
+      try { this._sqlRun(`ALTER TABLE ${t} ADD COLUMN branch TEXT`) } catch {}
+    }
+    for (const table of ['treasury_transactions', 'finance_payment_transactions', 'finance_expense_transactions']) {
+      try { this._sqlRun(`ALTER TABLE ${table} ADD COLUMN status TEXT DEFAULT 'active'`) } catch {}
+    }
 
     const etCount = this._sqlGet('SELECT COUNT(*) as c FROM establishment_types')
     if (etCount && etCount.c === 0) {

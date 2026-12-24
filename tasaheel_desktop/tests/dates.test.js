@@ -40,7 +40,6 @@ async function freshDb() {
   db.sqlite = new SQL.Database()
   db._saveSqlite = () => {}
   db._ensureSqliteTables()
-  db._ensureSqliteTables() // second launch: the finance table gets created_by_* only then (pre-existing)
   return db
 }
 
@@ -68,4 +67,14 @@ test('pulling the same rows twice changes nothing and queues nothing', async () 
   db.applyFromServerCustomers([row])
   assert.equal(JSON.stringify(db._sqlAll('SELECT * FROM customers')), first)
   assert.equal(db._sqlAll('SELECT * FROM sync_queue').length, 0)
+})
+
+const columns = (db) => Object.fromEntries(db._sqlAll("SELECT name FROM sqlite_master WHERE type = 'table'")
+  .map(({ name }) => [name, db._sqlAll(`PRAGMA table_info(${name})`).map((c) => c.name)]))
+
+test('a brand-new database is complete on its first launch', async () => {
+  const db = await freshDb()
+  const first = columns(db)
+  db._ensureSqliteTables()
+  assert.deepEqual(first, columns(db))
 })
