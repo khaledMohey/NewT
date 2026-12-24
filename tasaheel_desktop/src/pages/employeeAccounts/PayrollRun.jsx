@@ -9,10 +9,11 @@ import {
   getEmployeePayrollCycles,
   reopenEmployeePayrollCycle,
 } from '../../api/dataApi'
+import { todayLocal } from '../../utils/localDate'
 
 const PayrollRun = () => {
   const navigate = useNavigate()
-  const [cycleMonth, setCycleMonth] = useState(new Date().toISOString().slice(0, 7))
+  const [cycleMonth, setCycleMonth] = useState(todayLocal().slice(0, 7))
   const [periodStart, setPeriodStart] = useState('')
   const [periodEnd, setPeriodEnd] = useState('')
   const [cycles, setCycles] = useState([])

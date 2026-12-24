@@ -20,6 +20,7 @@ import { filterMarketingOfferRecords, getRecordOrderClass, normalizeOrderClass }
 import ReceiptNumberField from '../components/ReceiptNumberField'
 import { validateReceiptNumber } from '../utils/receiptNumber'
 import { applyMoneyFieldChange, formatMoneyFieldsInObject } from '../utils/numberFormat'
+import { localDate, todayLocal } from '../utils/localDate'
 
 const FACILITY_TYPES = ['عيادة', 'مركز طبي']
 
@@ -156,7 +157,7 @@ export default function ClinicMedicalCenterMarketing() {
       )
       setClientData({
         ...merged,
-        registration_date: cd.registration_date || (selectedRecord.created_at ? selectedRecord.created_at.toString().split('T')[0] : ''),
+        registration_date: cd.registration_date || (localDate(selectedRecord.created_at)),
         is_done: !!cd.is_done,
       })
       setClientNotesDraft('')
@@ -274,7 +275,7 @@ export default function ClinicMedicalCenterMarketing() {
         id: selectedRecord?.id,
         client_data: formatMoneyFieldsInObject({
           ...workingClient,
-          registration_date: workingClient.registration_date || (!selectedRecord?.id ? new Date().toISOString().split('T')[0] : ''),
+          registration_date: workingClient.registration_date || (!selectedRecord?.id ? todayLocal() : ''),
           is_done: !!workingClient.is_done,
           offer_category: normalizeOrderClass(marketingData.order_class),
         }),
@@ -473,7 +474,7 @@ export default function ClinicMedicalCenterMarketing() {
                       value={marketingData.order_class}
                       onChange={(v) => setMarketingData((p) => ({ ...p, order_class: v }))}
                     />
-                    <Input label="تاريخ تسجيل الطلب" name="registration_date" type="date" value={clientData.registration_date || (!selectedRecord?.id ? new Date().toISOString().split('T')[0] : '')} onChange={handleClientChange} />
+                    <Input label="تاريخ تسجيل الطلب" name="registration_date" type="date" value={clientData.registration_date || (!selectedRecord?.id ? todayLocal() : '')} onChange={handleClientChange} />
                     <div className="md:col-span-2">
                       <TimestampedNotesBlock
                         label="ملاحظات"

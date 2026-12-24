@@ -6,8 +6,9 @@ import { akTechCreditHtml } from '../utils/akTechBrand'
 import DataTable from './DataTable'
 import LoadingSpinner from './LoadingSpinner'
 import { formatMoneyDisplay } from '../utils/numberFormat'
+import { localDate, todayLocal } from '../utils/localDate'
 
-const todayStr = () => new Date().toISOString().slice(0, 10)
+const todayStr = () => todayLocal()
 
 const esc = (s) => String(s)
   .replace(/&/g, '&amp;')
@@ -141,7 +142,7 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
     const un = esc(selected.username || '')
     const br = esc(branchLabelAr(report?.branch))
     const payRows = (selected.payments || []).map((p) => `<tr>
-      <td>${esc((p.payment_date || '').toString().slice(0, 10))}</td>
+      <td>${esc(localDate(p.payment_date))}</td>
       <td>${esc(moduleLabel(p.module_key))}</td>
       <td>${esc((p.request_title || '').slice(0, 80))}</td>
       <td>${esc(p.customer_name || '')}</td>
@@ -413,7 +414,7 @@ const EmployeeClosingTab = ({ branchFilter, showToast }) => {
             <h3 className="text-slate-300 font-medium mb-2">سدادات طلبات</h3>
             <DataTable
               columns={[
-                { key: 'payment_date', label: 'التاريخ', render: (v) => (v || '').toString().slice(0, 10) },
+                { key: 'payment_date', label: 'التاريخ', render: (v) => localDate(v) },
                 { key: 'module_key', label: 'النوع', render: (v) => moduleLabel(v) },
                 { key: 'request_title', label: 'الطلب', render: (v) => v || '—' },
                 { key: 'customer_name', label: 'العميل', render: (v) => v || '—' },

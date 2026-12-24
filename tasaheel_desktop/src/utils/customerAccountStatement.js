@@ -4,6 +4,7 @@ import { openHtmlDocument } from './openHtmlDocument'
 import { akTechCreditHtml } from './akTechBrand'
 import { financeRowMatchesCustomer } from './financeCustomerMatch'
 import { formatMoneyDisplay } from './numberFormat'
+import { localDate } from './localDate'
 
 export const formatStatementMoney = (n) => formatMoneyDisplay(n)
 
@@ -26,7 +27,7 @@ const isServiceBudgetExpense = (e) => {
 
 const dateInRange = (d, from, to) => {
   if (!d) return !from && !to
-  const ds = String(d).slice(0, 10)
+  const ds = localDate(d)
   if (from && ds < from) return false
   if (to && ds > to) return false
   return true
@@ -75,7 +76,7 @@ export async function buildCustomerStatementOffline(customer, {
     const price = Math.max(0, Number(rec.price || 0))
     const paid = Math.max(0, Number(rec.paid_amount || 0))
     const remaining = Math.max(0, price - paid)
-    const serviceDate = String(rec.updated_at || rec.created_at || '').slice(0, 10)
+    const serviceDate = localDate(rec.updated_at || rec.created_at)
 
     if (dateFrom || dateTo) {
       let inRange = dateInRange(serviceDate, dateFrom, dateTo)
@@ -105,7 +106,7 @@ export async function buildCustomerStatementOffline(customer, {
       ledger.push({ date: serviceDate, description: `مستحق — ${label}`, type: 'charge', debit: price, credit: 0, expense: 0, service_ref: label, sort_key: `${serviceDate}|0|${rid}` })
     }
     paymentLines.forEach((p) => {
-      const pd = String(p.payment_date || '').slice(0, 10)
+      const pd = localDate(p.payment_date)
       if (!dateInRange(pd, dateFrom, dateTo)) return
       const amt = Number(p.amount || 0)
       if (!(amt > 0)) return
@@ -123,7 +124,7 @@ export async function buildCustomerStatementOffline(customer, {
   const customerPayments = await getCustomerPayments(customer.id).catch(() => [])
   const customerPaymentLines = []
   ;(customerPayments || []).forEach((p) => {
-    const pd = String(p.payment_date || p.paymentDate || '').slice(0, 10)
+    const pd = localDate(p.payment_date || p.paymentDate)
     if (!dateInRange(pd, dateFrom, dateTo)) return
     const amt = Number(p.amount || 0)
     customerPaymentLines.push({ amount: amt, details: p.details || '', payment_date: pd })
@@ -338,7 +339,7 @@ function buildCustomerStatementExcelHtml(statement) {
   for (const s of services) {
     for (const p of s.payments || []) {
       hasDetails = true
-      rowData([s.label || '', 'سداد', String(p.payment_date || '').slice(0, 10), p.method || '—', Number(p.amount) || 0, '', '', '', ''], { alt: detailIdx % 2 === 1 })
+      rowData([s.label || '', 'سداد', localDate(p.payment_date), p.method || '—', Number(p.amount) || 0, '', '', '', ''], { alt: detailIdx % 2 === 1 })
       detailIdx += 1
     }
     for (const e of s.expenses || []) {

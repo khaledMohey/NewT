@@ -70,6 +70,7 @@ import { CUSTODY_TREASURY_SECTION } from '../utils/custodyConstants'
 import { printCustodyIssueReceipt } from '../utils/custodyIssuePrint'
 import { normalizeReceiptNumber } from '../utils/receiptNumber'
 import { akTechCreditHtml } from '../utils/akTechBrand'
+import { localDate, todayLocal } from '../utils/localDate'
 
 const receiptAkTechCredit = (thermal) =>
   akTechCreditHtml({ logoHeight: thermal ? 22 : 30, fontSize: thermal ? 9 : 11, marginTop: thermal ? 4 : 8 })
@@ -1048,15 +1049,15 @@ const Finances = () => {
   const [selectedDetails, setSelectedDetails] = useState(null)
   const [selectedDebtorName, setSelectedDebtorName] = useState('')
   const [requestTransactions, setRequestTransactions] = useState({ payments: [], expenses: [], totals: { total_payments: 0, total_expenses: 0, client_money_remaining_with_us: 0 } })
-  const [paymentForm, setPaymentForm] = useState({ amount: '', payment_date: new Date().toISOString().slice(0, 10), payment_method: 'cash', notes: '' })
-  const [expenseForm, setExpenseForm] = useState({ amount: '', expense_item: '', expense_date: new Date().toISOString().slice(0, 10), payment_method: 'cash', notes: '' })
+  const [paymentForm, setPaymentForm] = useState({ amount: '', payment_date: todayLocal(), payment_method: 'cash', notes: '' })
+  const [expenseForm, setExpenseForm] = useState({ amount: '', expense_item: '', expense_date: todayLocal(), payment_method: 'cash', notes: '' })
   const [formData, setFormData] = useState({
     transaction_type: 'deposit',
     amount: '',
     section: '',
     category: '',
     notes: '',
-    transaction_date: new Date().toISOString().slice(0, 10),
+    transaction_date: todayLocal(),
     expense_from_amount: '',
     payment_method: 'cash',
     custody_employee_mode: 'list',
@@ -1106,8 +1107,8 @@ const Finances = () => {
   const [sectionsAccountsLoading, setSectionsAccountsLoading] = useState(false)
   const [sectionsAccountsFilter, setSectionsAccountsFilter] = useState({
     section: 'الكل',
-    date_from: new Date().toISOString().slice(0, 10),
-    date_to: new Date().toISOString().slice(0, 10),
+    date_from: todayLocal(),
+    date_to: todayLocal(),
   })
   const [sectionsAccountsData, setSectionsAccountsData] = useState({
     rows: [],
@@ -1123,7 +1124,7 @@ const Finances = () => {
   const [dhWithdrawForm, setDhWithdrawForm] = useState({
     amount: '',
     reason: '',
-    date: new Date().toISOString().slice(0, 10),
+    date: todayLocal(),
   })
 
   const persistManualDhEntries = (next) => {
@@ -1388,7 +1389,7 @@ const Finances = () => {
     setSelectedDebtorName('')
     setRequestTransactions({ payments: [], expenses: [], totals: { total_payments: 0, total_expenses: 0, client_money_remaining_with_us: 0 } })
 
-    const todayStr = new Date().toISOString().slice(0, 10)
+    const todayStr = todayLocal()
     setPaymentForm({ amount: '', payment_date: todayStr, payment_method: 'cash', notes: '' })
     setExpenseForm({ amount: '', expense_item: '', expense_date: todayStr, notes: '' })
     setFormData({
@@ -1608,7 +1609,7 @@ const Finances = () => {
     let list = sortedTransactions
     if (treasuryDateFrom || treasuryDateTo) {
       list = list.filter((t) => {
-        const d = (t.transaction_date || t.created_at || '').toString().slice(0, 10)
+        const d = localDate(t.transaction_date || t.created_at)
         if (!d) return false
         if (treasuryDateFrom && d < treasuryDateFrom) return false
         if (treasuryDateTo && d > treasuryDateTo) return false
@@ -1952,7 +1953,7 @@ const Finances = () => {
     }
     if (treasuryDateFrom || treasuryDateTo) {
       list = list.filter((r) => {
-        const d = ((r.updated_at || r.created_at || '').toString()).slice(0, 10)
+        const d = localDate(r.updated_at || r.created_at)
         if (!d) return false
         if (treasuryDateFrom && d < treasuryDateFrom) return false
         if (treasuryDateTo && d > treasuryDateTo) return false
@@ -2138,7 +2139,7 @@ const Finances = () => {
   const financeDisplaySummary = useMemo(() => {
     const list = (treasuryDateFrom || treasuryDateTo)
       ? financeRequests.filter((r) => {
-          const d = ((r.updated_at || r.created_at || '').toString()).slice(0, 10)
+          const d = localDate(r.updated_at || r.created_at)
           if (!d) return false
           if (treasuryDateFrom && d < treasuryDateFrom) return false
           if (treasuryDateTo && d > treasuryDateTo) return false
@@ -2253,7 +2254,7 @@ const Finances = () => {
       showToast(`الحد الأقصى للسحب حالياً ${formatMoney(cap)} (إجمالي المستقطعات ناقص السحوبات السابقة)`, 'error')
       return
     }
-    const dateStr = (dhWithdrawForm.date || '').trim().slice(0, 10) || new Date().toISOString().slice(0, 10)
+    const dateStr = (dhWithdrawForm.date || '').trim().slice(0, 10) || todayLocal()
     persistDhWithdrawals([
       ...dhWithdrawals,
       {
@@ -2263,7 +2264,7 @@ const Finances = () => {
         date: dateStr,
       },
     ])
-    setDhWithdrawForm({ amount: '', reason: '', date: new Date().toISOString().slice(0, 10) })
+    setDhWithdrawForm({ amount: '', reason: '', date: todayLocal() })
     setShowDhWithdrawModal(false)
     showToast('تم تسجيل عملية السحب من المستقطعات', 'success')
   }
@@ -2364,7 +2365,7 @@ const Finances = () => {
       return
     }
 
-    const txDate = formData.transaction_date || new Date().toISOString().slice(0, 10)
+    const txDate = formData.transaction_date || todayLocal()
     const custodyEmployee = resolveCustodyEmployeeFromForm()
 
     if (formData.transaction_type === 'custody_issue') {
@@ -4243,7 +4244,7 @@ const Finances = () => {
                               {editingPayment?.id === p.id && (
                                 <div className="mt-2 flex flex-wrap gap-2 p-2 rounded bg-slate-800/80">
                                   <input type="number" step="0.01" min="0" defaultValue={p.amount} id={`edit-p-amt-${p.id}`} placeholder="المبلغ" className="w-24 border border-slate-600 rounded px-2 py-1 text-sm" />
-                                  <input type="date" defaultValue={(p.payment_date || '').slice(0, 10)} id={`edit-p-date-${p.id}`} className="border border-slate-600 rounded px-2 py-1 text-sm" />
+                                  <input type="date" defaultValue={localDate(p.payment_date)} id={`edit-p-date-${p.id}`} className="border border-slate-600 rounded px-2 py-1 text-sm" />
                                   <select defaultValue={paymentMethodValueFromRow(p)} id={`edit-p-method-${p.id}`} className="border border-slate-600 rounded px-2 py-1 text-sm">
                                     {selectablePaymentMethods.map((method) => (
                                       <option key={method.value} value={method.value}>{method.label}</option>
@@ -4367,7 +4368,7 @@ const Finances = () => {
                     <button
                       type="button"
                       onClick={() => {
-                        setDhWithdrawForm((f) => ({ ...f, date: new Date().toISOString().slice(0, 10) }))
+                        setDhWithdrawForm((f) => ({ ...f, date: todayLocal() }))
                         setShowDhWithdrawModal(true)
                       }}
                       className="px-4 py-2 rounded-xl border border-rose-500/50 bg-rose-500/15 hover:bg-rose-500/25 text-rose-100 text-sm font-medium"
@@ -4419,7 +4420,7 @@ const Finances = () => {
                               {toArabicTitle(r.title, r.module_key)}
                               {renderOfficeServiceCountBadge(getOfficeServiceCountFromRow(r))}
                             </p>
-                            <p className="text-slate-400 text-xs">{r.updated_at || r.created_at || '-'}</p>
+                            <p className="text-slate-400 text-xs">{formatTreasuryDateTime(r.updated_at || r.created_at)}</p>
                             <p className="text-slate-300 text-xs mt-1">
                               {(() => {
                                 const a = getFinanceDisplayAmounts(r)

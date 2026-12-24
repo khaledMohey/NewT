@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { formatMoneyDisplay } from '../../utils/numberFormat'
+import { localDate } from '../../utils/localDate'
 
 export const filterKey = (tableId, colKey) => `${tableId}::${colKey}`
 
@@ -61,10 +62,10 @@ export const computeColumnTotals = (rows, columns) => {
 const parseDateCell = (value) => {
   if (!value) return ''
   const s = String(value).trim()
-  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10)
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s
   try {
     const d = new Date(s)
-    if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10)
+    if (!Number.isNaN(d.getTime())) return localDate(d)
   } catch (_) {}
   return ''
 }

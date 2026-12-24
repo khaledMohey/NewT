@@ -4,9 +4,10 @@ import LoadingSpinner from './LoadingSpinner'
 import { getEmployeeClosingReport, getTreasurySummary, getTreasuryTransactions } from '../api/dataApi'
 import { branchLabelShortAr } from '../utils/branchLabels'
 import { formatMoneyDisplay } from '../utils/numberFormat'
-const todayStr = () => new Date().toISOString().slice(0, 10)
+import { localDate, todayLocal } from '../utils/localDate'
+const todayStr = () => todayLocal()
 const money = (v) => formatMoneyDisplay(Number(v || 0))
-const normDate = (v) => String(v || '').slice(0, 10)
+const normDate = localDate
 
 const MODULE_AR = {
   pharmacy_licenses: 'تراخيص',

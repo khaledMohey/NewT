@@ -9,6 +9,7 @@ import {
   updateOfficeWarehouseItem,
   updateOfficeWarehouseLot,
 } from '../api/dataApi'
+import { localDate, todayLocal } from '../utils/localDate'
 
 const inputClass = 'w-full px-4 py-2.5 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500'
 const labelClass = 'block text-sm font-medium text-slate-300 mb-1'
@@ -17,7 +18,7 @@ const cardStyle = {
   boxShadow: '0 8px 32px rgba(0,0,0,0.25), inset 0 1px 0 rgba(255,255,255,0.06)',
 }
 
-const todayIso = () => new Date().toISOString().slice(0, 10)
+const todayIso = () => todayLocal()
 
 const movementLabel = (type) => {
   if (type === 'in') return 'إدخال'
@@ -413,7 +414,7 @@ const OfficeWarehouse = () => {
                 <tr><td colSpan="7" className="py-4 text-center text-slate-500">لا توجد حركة</td></tr>
               ) : movements.map((mv) => (
                 <tr key={mv.id} className="border-t border-white/10 text-slate-100">
-                  <td className="py-2">{(mv.created_at || '').slice(0, 10) || '—'}</td>
+                  <td className="py-2">{localDate(mv.created_at) || '—'}</td>
                   <td className="py-2">{mv.item_name}</td>
                   <td className="py-2">{movementLabel(mv.movement_type)}</td>
                   <td className="py-2">{mv.qty}</td>

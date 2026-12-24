@@ -6,8 +6,9 @@ import {
 } from '../../api/dataApi'
 import { useToast } from '../../contexts/ToastContext'
 import { formatMoneyDisplay } from '../../utils/numberFormat'
+import { todayLocal } from '../../utils/localDate'
 
-const todayIso = () => new Date().toISOString().slice(0, 10)
+const todayIso = () => todayLocal()
 
 const CustodySettleModal = ({ open, account, branchFilter, onClose, onSuccess }) => {
   const { showToast } = useToast()

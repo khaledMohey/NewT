@@ -22,6 +22,7 @@ import {
   getInventoryDailyClosings,
   getInventoryFifoCostEstimate,
 } from '../api/dataApi'
+import { todayLocal } from '../utils/localDate'
 
 const inputClass = 'w-full px-4 py-2.5 rounded-xl bg-slate-700/50 border border-slate-600/50 text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500'
 const labelClass = 'block text-sm font-medium text-slate-300 mb-1'
@@ -52,7 +53,7 @@ export default function ProductManagement() {
   const [loading, setLoading] = useState(false)
 
   const [newProduct, setNewProduct] = useState({ name: '', sku: '', unit: '', default_unit_sale_price: '' })
-  const [lotForm, setLotForm] = useState({ product_id: '', qty: '', unit_purchase_price: '', lot_date: new Date().toISOString().slice(0, 10) })
+  const [lotForm, setLotForm] = useState({ product_id: '', qty: '', unit_purchase_price: '', lot_date: todayLocal() })
   const [editProduct, setEditProduct] = useState(null)
   const [expandedStockProduct, setExpandedStockProduct] = useState(null)
   const [lotsByProduct, setLotsByProduct] = useState({})
@@ -62,7 +63,7 @@ export default function ProductManagement() {
   const [saleLines, setSaleLines] = useState([{ product_id: '', qty: '', unit_sale_price: '' }])
   const [salePayment, setSalePayment] = useState('cash')
   const [saleNotes, setSaleNotes] = useState('')
-  const [saleDate, setSaleDate] = useState(new Date().toISOString().slice(0, 10))
+  const [saleDate, setSaleDate] = useState(todayLocal())
   const [submittingSale, setSubmittingSale] = useState(false)
   const [fifoSaleProfit, setFifoSaleProfit] = useState(null)
   const [fifoProfitErr, setFifoProfitErr] = useState(null)
@@ -73,7 +74,7 @@ export default function ProductManagement() {
   const [expandedSale, setExpandedSale] = useState(null)
   const [saleLineDetail, setSaleLineDetail] = useState([])
 
-  const [closingDate, setClosingDate] = useState(new Date().toISOString().slice(0, 10))
+  const [closingDate, setClosingDate] = useState(todayLocal())
   const [closingNotes, setClosingNotes] = useState('')
   const [closings, setClosings] = useState([])
   const [closingDayDetail, setClosingDayDetail] = useState(null)

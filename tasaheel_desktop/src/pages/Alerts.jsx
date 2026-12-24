@@ -2,6 +2,7 @@ import { useEffect, useState, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { getAlertsDue, dismissAlert, updatePharmacyLicense } from '../api/dataApi'
 import BranchFilter from '../components/BranchFilter'
+import { todayLocal } from '../utils/localDate'
 
 const FIELD_LABELS = {
   client_name: 'اسم العميل',
@@ -234,7 +235,7 @@ const Alerts = () => {
       const payloadLocation = {
         ...ld,
         license_issued_done: true,
-        license_issued_done_at: new Date().toISOString().slice(0, 10),
+        license_issued_done_at: todayLocal(),
       }
       const res = await updatePharmacyLicense(recordId, { location_data: JSON.stringify(payloadLocation) })
       if (res?.success === false) return

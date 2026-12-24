@@ -7,6 +7,7 @@ import { triggerPrint } from '../utils/print'
 import { getRecordOrderClass, ORDER_CLASS_FILTER_OPTIONS } from '../utils/orderClass'
 import { formatMoneyDisplay } from '../utils/numberFormat'
 import WhatsAppSendButton from '../components/WhatsAppSendButton'
+import { localDate } from '../utils/localDate'
 
 const OFFER_TYPES = [
   { key: '', label: 'كل الأنواع' },
@@ -88,8 +89,7 @@ const MS_PER_WEEK = 7 * 24 * 60 * 60 * 1000
 
 function toDateStr(d) {
   if (!d) return ''
-  const s = typeof d === 'string' ? d : (d && d.toISOString ? d.toISOString() : '')
-  return s.split('T')[0] || s.slice(0, 10) || ''
+  return localDate(d)
 }
 
 function parseDate(str) {

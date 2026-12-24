@@ -31,8 +31,9 @@ import {
   parseFormattedNumber,
   sanitizeFormattedDecimalInput,
 } from '../utils/numberFormat'
+import { localDate, todayLocal } from '../utils/localDate'
 
-const getTodayDate = () => new Date().toISOString().split('T')[0]
+const getTodayDate = () => todayLocal()
 
 const buildMapsUrl = (address) => {
   const trimmed = (address || '').trim()
@@ -323,7 +324,7 @@ const MarketingOrders = () => {
       )
       setClientData({
         ...merged,
-        registration_date: cd.registration_date || (selectedRecord.created_at ? String(selectedRecord.created_at).split('T')[0] : ''),
+        registration_date: cd.registration_date || (localDate(selectedRecord.created_at)),
       })
       setClientNotesDraft('')
       setEstablishmentData({ ...initialEstablishmentData, ...(selectedRecord.establishment_data || {}) })
@@ -555,7 +556,7 @@ const MarketingOrders = () => {
               amount: commissionVal,
               category: 'عمولة طلب تسويق',
               payment_method: 'cash',
-              transaction_date: new Date().toISOString().slice(0, 10),
+              transaction_date: todayLocal(),
               notes: `${syncTitle} — ${(clientWithReg.client_name || '').trim() || reqId}`.trim(),
               from_page: 'marketing_orders',
               linked_module_key: 'marketing_order',
@@ -596,7 +597,7 @@ const MarketingOrders = () => {
               amount: commissionVal,
               category: 'عمولة طلب تسويق',
               payment_method: 'cash',
-              transaction_date: new Date().toISOString().slice(0, 10),
+              transaction_date: todayLocal(),
               notes: `${syncTitle} — ${(clientWithReg.client_name || '').trim() || reqId}`.trim(),
               from_page: 'marketing_orders',
               linked_module_key: 'marketing_order',

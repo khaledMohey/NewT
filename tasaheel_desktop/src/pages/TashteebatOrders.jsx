@@ -10,8 +10,9 @@ import { validateReceiptNumber } from '../utils/receiptNumber'
 import { formatMoneyDisplay } from '../utils/numberFormat'
 import { useFlashSuccess } from '../contexts/ToastContext'
 import WhatsAppSendButton from '../components/WhatsAppSendButton'
+import { localDate, todayLocal } from '../utils/localDate'
 
-const getTodayDate = () => new Date().toISOString().split('T')[0]
+const getTodayDate = () => todayLocal()
 
 const toMoneyNumber = (v) => {
   const n = Number(v)
@@ -127,7 +128,7 @@ const TashteebatOrders = () => {
             : cd.service_expenses != null
               ? String(cd.service_expenses)
               : '',
-        registration_date: cd.registration_date || (selectedRecord.created_at ? String(selectedRecord.created_at).split('T')[0] : ''),
+        registration_date: cd.registration_date || (localDate(selectedRecord.created_at)),
       })
       setEstablishmentData({ ...initialEstablishmentData, ...(selectedRecord.establishment_data || {}) })
     }

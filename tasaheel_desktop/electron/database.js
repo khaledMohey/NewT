@@ -5,6 +5,7 @@ const { v4: uuidv4 } = require('uuid')
 const crypto = require('crypto')
 const Store = require('electron-store')
 const path = require('path')
+const { localDate, todayLocal } = require('./localDate')
 
 const store = new Store()
 
@@ -900,10 +901,10 @@ class Database {
         [id, rec.client_name, rec.national_id, rec.phone, rec.email, rec.job, rec.address, rec.neighborhood, rec.region, rec.area1, rec.area2, rec.professional_license, rec.general_syndicate_registration, rec.branch_syndicate, rec.branch_syndicate_registration, rec.client_classification, rec.graduation_year, rec.appointment_position, rec.manager_record_before, rec.tasaheel_client, rec.intrusion_committee, rec.notes, rec.total_amount, rec.paid_amount, rec.created_by_user_id, rec.created_by_username, rec.branch, now, now]
       )
       if (this.sqlite) {
-        this._sqlRun(`INSERT OR REPLACE INTO customers (id,client_name,national_id,phone,email,job,address,neighborhood,region,area1,area2,professional_license,general_syndicate_registration,branch_syndicate,branch_syndicate_registration,client_classification,graduation_year,appointment_position,manager_record_before,tasaheel_client,intrusion_committee,notes,total_amount,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))`, [id, rec.client_name, rec.national_id, rec.phone, rec.email, rec.job, rec.address, rec.neighborhood, rec.region, rec.area1, rec.area2, rec.professional_license, rec.general_syndicate_registration, rec.branch_syndicate, rec.branch_syndicate_registration, rec.client_classification, rec.graduation_year, rec.appointment_position, rec.manager_record_before ? 1 : 0, rec.tasaheel_client ? 1 : 0, rec.intrusion_committee ? 1 : 0, rec.notes, rec.total_amount, rec.paid_amount, rec.created_by_user_id, rec.created_by_username, rec.branch])
+        this._sqlRun(`INSERT OR REPLACE INTO customers (id,client_name,national_id,phone,email,job,address,neighborhood,region,area1,area2,professional_license,general_syndicate_registration,branch_syndicate,branch_syndicate_registration,client_classification,graduation_year,appointment_position,manager_record_before,tasaheel_client,intrusion_committee,notes,total_amount,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ','now'))`, [id, rec.client_name, rec.national_id, rec.phone, rec.email, rec.job, rec.address, rec.neighborhood, rec.region, rec.area1, rec.area2, rec.professional_license, rec.general_syndicate_registration, rec.branch_syndicate, rec.branch_syndicate_registration, rec.client_classification, rec.graduation_year, rec.appointment_position, rec.manager_record_before ? 1 : 0, rec.tasaheel_client ? 1 : 0, rec.intrusion_committee ? 1 : 0, rec.notes, rec.total_amount, rec.paid_amount, rec.created_by_user_id, rec.created_by_username, rec.branch])
       }
     } else {
-      this._sqlRun(`INSERT OR REPLACE INTO customers (id,client_name,national_id,phone,email,job,address,neighborhood,region,area1,area2,professional_license,general_syndicate_registration,branch_syndicate,branch_syndicate_registration,client_classification,graduation_year,appointment_position,manager_record_before,tasaheel_client,intrusion_committee,notes,total_amount,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'))`, [id, rec.client_name, rec.national_id, rec.phone, rec.email, rec.job, rec.address, rec.neighborhood, rec.region, rec.area1, rec.area2, rec.professional_license, rec.general_syndicate_registration, rec.branch_syndicate, rec.branch_syndicate_registration, rec.client_classification, rec.graduation_year, rec.appointment_position, rec.manager_record_before ? 1 : 0, rec.tasaheel_client ? 1 : 0, rec.intrusion_committee ? 1 : 0, rec.notes, rec.total_amount, rec.paid_amount, rec.created_by_user_id, rec.created_by_username, rec.branch])
+      this._sqlRun(`INSERT OR REPLACE INTO customers (id,client_name,national_id,phone,email,job,address,neighborhood,region,area1,area2,professional_license,general_syndicate_registration,branch_syndicate,branch_syndicate_registration,client_classification,graduation_year,appointment_position,manager_record_before,tasaheel_client,intrusion_committee,notes,total_amount,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,strftime('%Y-%m-%dT%H:%M:%fZ','now'),strftime('%Y-%m-%dT%H:%M:%fZ','now'))`, [id, rec.client_name, rec.national_id, rec.phone, rec.email, rec.job, rec.address, rec.neighborhood, rec.region, rec.area1, rec.area2, rec.professional_license, rec.general_syndicate_registration, rec.branch_syndicate, rec.branch_syndicate_registration, rec.client_classification, rec.graduation_year, rec.appointment_position, rec.manager_record_before ? 1 : 0, rec.tasaheel_client ? 1 : 0, rec.intrusion_committee ? 1 : 0, rec.notes, rec.total_amount, rec.paid_amount, rec.created_by_user_id, rec.created_by_username, rec.branch])
       this._addToSyncQueue('customers', 'insert', id, { ...rec, created_at: now, updated_at: now })
     }
     return { success: true, id }
@@ -2290,7 +2291,7 @@ class Database {
       paid_amount: amt,
     })
     const txId = uuidv4()
-    const payDate = (opts.transaction_date || new Date().toISOString().slice(0, 10)).toString().slice(0, 10)
+    const payDate = (opts.transaction_date || todayLocal()).toString().slice(0, 10)
     const methodDisplay = 'كاش'
     const now = new Date().toISOString()
     const notes = opts.notes || 'موافقة عمولة طلب تسويق'
@@ -2600,12 +2601,12 @@ class Database {
 
   _deriveDateRange(cycleMonth, periodStart, periodEnd) {
     if (periodStart && periodEnd) return { periodStart, periodEnd, cycleMonth: cycleMonth || periodStart.slice(0, 7) }
-    const month = (cycleMonth || new Date().toISOString().slice(0, 7))
+    const month = (cycleMonth || todayLocal().slice(0, 7))
     const first = `${month}-01`
     const d = new Date(`${first}T00:00:00`)
     d.setMonth(d.getMonth() + 1)
     d.setDate(0)
-    const last = d.toISOString().slice(0, 10)
+    const last = localDate(d)
     return { periodStart: first, periodEnd: last, cycleMonth: month }
   }
 
@@ -3071,7 +3072,7 @@ class Database {
       employeeName,
       amount,
       String(data.purpose || '').trim(),
-      String(data.custody_date || now.slice(0, 10)),
+      String(data.custody_date || todayLocal()),
       '',
       'active',
       uc.branch,
@@ -3104,7 +3105,7 @@ class Database {
     const rid = String(id || '').trim()
     if (!rid) return { success: false, error: 'المعرّف مطلوب' }
     const now = new Date().toISOString()
-    const returnDate = String(data.return_date || now.slice(0, 10))
+    const returnDate = String(data.return_date || todayLocal())
     if (this._usePg()) {
       await this._pgQuery(`UPDATE employee_custody_records SET status='returned', return_date=$1, updated_at=$2 WHERE id=$3`, [returnDate, now, rid])
     }
@@ -3321,7 +3322,7 @@ class Database {
     const amount = this._roundMoney(data.amount ?? 0)
     if (amount <= 0) return { success: false, error: 'المبلغ يجب أن يكون أكبر من صفر' }
     const purpose = String(data.purpose || '').trim()
-    const movementDate = String(data.movement_date || new Date().toISOString().slice(0, 10))
+    const movementDate = String(data.movement_date || todayLocal())
     const category = String(data.category || '').trim() || `عهدة موظف — ${employeeName}`
     const section = String(data.section || '').trim() || 'قسم العهدة'
     const receiptNumber = String(data.receipt_number || '').trim()
@@ -3403,7 +3404,7 @@ class Database {
     if (settleAmount <= 0) return { success: false, error: 'مبلغ التسوية يجب أن يكون أكبر من صفر' }
     if (settleAmount > balance) return { success: false, error: 'مبلغ التسوية أكبر من رصيد العهدة' }
     const settlementNotes = String(data.settlement_notes || '').trim()
-    const settlementDate = String(data.settlement_date || new Date().toISOString().slice(0, 10))
+    const settlementDate = String(data.settlement_date || todayLocal())
     const uc = this._userContext(data)
     const now = new Date().toISOString()
     const newBalance = this._roundMoney(balance - settleAmount)
@@ -3494,7 +3495,7 @@ class Database {
     const amount = this._roundMoney(data.amount ?? 0)
     if (!(amount > 0)) return { success: false, error: 'المبلغ يجب أن يكون أكبر من صفر' }
     const purpose = String(data.purpose || data.notes || '').trim()
-    const movementDate = String(data.movement_date || new Date().toISOString().slice(0, 10))
+    const movementDate = String(data.movement_date || todayLocal())
     const uc = this._userContext(data)
     const branch = uc.branch
     const account = this._findOpenCustodyAccountSqlite({ employeeName, profileId, branch })
@@ -3569,7 +3570,7 @@ class Database {
     const closed = newBalance <= 0
     const finalBalance = closed ? 0 : newBalance
     const status = closed ? 'closed' : account.status || 'open'
-    const closedAt = closed ? String(data.settlement_date || new Date().toISOString().slice(0, 10)) : account.closed_at || ''
+    const closedAt = closed ? String(data.settlement_date || todayLocal()) : account.closed_at || ''
     this._sqlRun('UPDATE employee_custody_accounts SET balance=?, total_issued=?, status=?, closed_at=?, updated_at=? WHERE id=?', [
       finalBalance,
       newIssued,
@@ -3591,7 +3592,7 @@ class Database {
     this._queueLocalWrite('employee_custody_adjust', 'insert', adjId, {
       account_id: accountId,
       amount: remainder,
-      settlement_date: String(data.settlement_date || new Date().toISOString().slice(0, 10)),
+      settlement_date: String(data.settlement_date || todayLocal()),
     })
     return { success: true, balance: finalBalance, total_issued: newIssued, treasury_adjusted: reduced, status }
   }
@@ -3658,7 +3659,7 @@ class Database {
       const d = new Date(startStr + 'T00:00:00')
       const end = new Date(endStr + 'T00:00:00')
       while (d <= end) {
-        const iso = d.toISOString().slice(0, 10)
+        const iso = localDate(d)
         const wd = d.getDay() === 0 ? 6 : d.getDay() - 1
         if (!holidayDatesSet.has(iso) && !weeklyOffDays.has(wd)) count++
         d.setDate(d.getDate() + 1)
@@ -3670,7 +3671,7 @@ class Database {
     const pDate = new Date(periodStart + 'T00:00:00')
     const monthFirst = new Date(pDate.getFullYear(), pDate.getMonth(), 1)
     const monthLast = new Date(pDate.getFullYear(), pDate.getMonth() + 1, 0)
-    const fullMonthWorkDays = countWorkDays(monthFirst.toISOString().slice(0, 10), monthLast.toISOString().slice(0, 10))
+    const fullMonthWorkDays = countWorkDays(localDate(monthFirst), localDate(monthLast))
     const effectiveFullMonth = fullMonthWorkDays > 0 ? fullMonthWorkDays : (totalWorkDays || 1)
     const proration = totalWorkDays / effectiveFullMonth
 
@@ -3899,7 +3900,7 @@ class Database {
 
     const id = data.id || uuidv4()
     const now = new Date().toISOString()
-    const txDate = data.transaction_date || now.slice(0, 10)
+    const txDate = data.transaction_date || todayLocal()
     const category = data.category || (txType === 'transfer' ? (transferPm === 'cash_to_bank' ? 'نقل من كاش لحساب بنكي' : 'نقل من حساب بنكي لكاش') : '')
     const section = (data.section || '').toString().trim()
     const notes = data.notes || ''
@@ -4022,10 +4023,10 @@ class Database {
     if (!this.sqlite || !Array.isArray(items)) return
     for (const r of items) {
       const id = r.id
-      const now = (r.updated_at || r.created_at || new Date().toISOString()).toString().slice(0, 19).replace('T', ' ')
+      const now = r.updated_at || r.created_at || new Date().toISOString()
       this._sqlRun(
         `INSERT OR REPLACE INTO customers (id,client_name,national_id,phone,email,job,address,neighborhood,region,area1,area2,professional_license,general_syndicate_registration,branch_syndicate,branch_syndicate_registration,client_classification,graduation_year,appointment_position,manager_record_before,tasaheel_client,intrusion_committee,notes,total_amount,paid_amount,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [id, r.client_name || null, r.national_id || null, r.phone || null, r.email || null, r.job || null, r.address || null, r.neighborhood || null, r.region || null, r.area1 || null, r.area2 || null, r.professional_license || null, r.general_syndicate_registration || null, r.branch_syndicate || null, r.branch_syndicate_registration || null, r.client_classification || null, r.graduation_year || null, r.appointment_position || null, r.manager_record_before ? 1 : 0, r.tasaheel_client ? 1 : 0, r.intrusion_committee ? 1 : 0, r.notes || null, parseFloat(r.total_amount || 0), parseFloat(r.paid_amount || 0), r.created_by_user_id || null, r.created_by_username || null, r.branch || null, now, now]
+        [id, r.client_name || null, r.national_id || null, r.phone || null, r.email || null, r.job || null, r.address || null, r.neighborhood || null, r.region || null, r.area1 || null, r.area2 || null, r.professional_license || null, r.general_syndicate_registration || null, r.branch_syndicate || null, r.branch_syndicate_registration || null, r.client_classification || null, r.graduation_year || null, r.appointment_position || null, r.manager_record_before ? 1 : 0, r.tasaheel_client ? 1 : 0, r.intrusion_committee ? 1 : 0, r.notes || null, parseFloat(r.total_amount || 0), parseFloat(r.paid_amount || 0), r.created_by_user_id || null, r.created_by_username || null, r.branch || null, r.created_at || now, now]
       )
     }
     this._saveSqlite()
@@ -4036,10 +4037,10 @@ class Database {
     if (!this.sqlite || !Array.isArray(items)) return
     for (const r of items) {
       const id = r.id
-      const now = (r.updated_at || r.created_at || new Date().toISOString()).toString().slice(0, 19).replace('T', ' ')
+      const now = r.updated_at || r.created_at || new Date().toISOString()
       this._sqlRun(
         `INSERT OR REPLACE INTO establishments (id,establishment_name,address,location,establishment_type,establishment_status,status_date,license_date,license_number,neighborhood,property_owner,shop_possession,license_holder,establishment_manager,management_registration_date,notes,clients_count,tasaheel_client,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [id, r.establishment_name || null, r.address || null, r.location || null, r.establishment_type || null, r.establishment_status || null, r.status_date || null, r.license_date || null, r.license_number || null, r.neighborhood || null, r.property_owner || null, r.shop_possession || null, r.license_holder || null, r.establishment_manager || null, r.management_registration_date || null, r.notes || null, parseInt(r.clients_count || 0), r.tasaheel_client ? 1 : 0, r.created_by_user_id || null, r.created_by_username || null, r.branch || null, now, now]
+        [id, r.establishment_name || null, r.address || null, r.location || null, r.establishment_type || null, r.establishment_status || null, r.status_date || null, r.license_date || null, r.license_number || null, r.neighborhood || null, r.property_owner || null, r.shop_possession || null, r.license_holder || null, r.establishment_manager || null, r.management_registration_date || null, r.notes || null, parseInt(r.clients_count || 0), r.tasaheel_client ? 1 : 0, r.created_by_user_id || null, r.created_by_username || null, r.branch || null, r.created_at || now, now]
       )
     }
     this._saveSqlite()
@@ -4050,10 +4051,10 @@ class Database {
     if (!this.sqlite || !Array.isArray(items)) return
     for (const r of items) {
       const id = r.id
-      const now = (r.updated_at || r.created_at || new Date().toISOString()).toString().slice(0, 19).replace('T', ' ')
+      const now = r.updated_at || r.created_at || new Date().toISOString()
       this._sqlRun(
         `INSERT OR REPLACE INTO pharmacy_licenses (id,establishment_id,license_type,client_name,client_address,client_national_id,client_mobile,client_email,client_job,client_role,service_value,service_expenses,net_amount,amount_paid,proposed_end_date,location_data,created_by_user_id,created_by_username,branch,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [id, r.establishment_id || null, r.license_type || null, r.client_name || null, r.client_address || null, r.client_national_id || null, r.client_mobile || null, r.client_email || null, r.client_job || null, r.client_role || null, parseFloat(r.service_value || 0), parseFloat(r.service_expenses || 0), parseFloat(r.net_amount || 0), parseFloat(r.amount_paid || 0), r.proposed_end_date || null, r.location_data || null, r.created_by_user_id || null, r.created_by_username || null, r.branch || null, now, now]
+        [id, r.establishment_id || null, r.license_type || null, r.client_name || null, r.client_address || null, r.client_national_id || null, r.client_mobile || null, r.client_email || null, r.client_job || null, r.client_role || null, parseFloat(r.service_value || 0), parseFloat(r.service_expenses || 0), parseFloat(r.net_amount || 0), parseFloat(r.amount_paid || 0), r.proposed_end_date || null, r.location_data || null, r.created_by_user_id || null, r.created_by_username || null, r.branch || null, r.created_at || now, now]
       )
     }
     this._saveSqlite()
@@ -4076,9 +4077,9 @@ class Database {
       const id = r.id || `${mk}:${rid}`
       const serverUpdated = (r.updated_at || r.created_at || '').toString()
       const updatedAt = serverUpdated
-        ? serverUpdated.slice(0, 19).replace('T', ' ')
-        : new Date().toISOString().slice(0, 19).replace('T', ' ')
-      const createdAt = (r.created_at || updatedAt).toString().slice(0, 19).replace('T', ' ')
+        ? serverUpdated
+        : new Date().toISOString()
+      const createdAt = (r.created_at || updatedAt).toString()
       const cancelled = this._isRecordCancelled(r)
       this._sqlRun(
         `INSERT OR REPLACE INTO finance_request_index (id,module_key,request_id,title,customer_name,customer_phone,customer_national_id,customer_address,price,paid_amount,remaining_amount,status,created_by_user_id,created_by_username,branch,extra_payload,receipt_number,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
@@ -4570,7 +4571,7 @@ class Database {
     const pm = (pmRaw === 'bank' || pmRaw === 'فيزا' || pmRaw === 'visa') ? 'bank' : 'cash'
     const methodDisplay = pm === 'bank' ? 'فيزا' : 'كاش'
     const now = new Date().toISOString()
-    const paymentDate = payload.payment_date || now.slice(0, 10)
+    const paymentDate = payload.payment_date || todayLocal()
     const notes = payload.notes || ''
     const branch = payload.branch ?? null
     const createdByUserId = payload.created_by_user_id ?? null
@@ -4634,7 +4635,7 @@ class Database {
     const expenseItem = (payload.expense_item || '').trim()
     if (!expenseItem) return { success: false, error: 'يرجى إدخال بند المصروف' }
     const now = new Date().toISOString()
-    const expenseDate = payload.expense_date || now.slice(0, 10)
+    const expenseDate = payload.expense_date || todayLocal()
     const notes = payload.notes || ''
     const branch = payload.branch ?? null
     const createdByUserId = payload.created_by_user_id ?? null
@@ -4809,10 +4810,10 @@ class Database {
     if (this._usePg()) {
       const { rows } = await this._pgQuery('SELECT updated_at FROM finance_request_index WHERE module_key=$1 AND request_id=$2 LIMIT 1', [mk, rid])
       const u = rows?.[0]?.updated_at
-      expenseDate = u ? String(u).slice(0, 10) : ''
+      expenseDate = localDate(u)
     } else if (this.sqlite) {
       const row = this._sqlGet('SELECT updated_at FROM finance_request_index WHERE module_key=? AND request_id=?', [mk, rid])
-      expenseDate = String(row?.updated_at || '').slice(0, 10)
+      expenseDate = localDate(row?.updated_at)
     }
     const line = {
       id: `service-expense-budget:${mk}:${rid}`,
@@ -5257,7 +5258,7 @@ class Database {
   }
 
   async getEmployeeClosingReport(payload = {}) {
-    const today = new Date().toISOString().slice(0, 10)
+    const today = todayLocal()
     let dateFrom = (payload.dateFrom || payload.date_from || '').toString().slice(0, 10) || today
     let dateTo = (payload.dateTo || payload.date_to || '').toString().slice(0, 10) || today
     if (dateTo < dateFrom) {
@@ -5509,7 +5510,7 @@ class Database {
 
   _treasuryRowsLinkedToPayment(pay, transactionType = null) {
     const amount = Math.round(parseFloat(pay.amount || 0) * 100) / 100
-    const paymentDate = String(pay.payment_date || '').slice(0, 10)
+    const paymentDate = localDate(pay.payment_date)
     const moduleKey = pay.module_key
     const requestId = pay.request_id
     const linkToken = `${moduleKey}/${requestId}`
@@ -5634,7 +5635,7 @@ class Database {
     let newAmount = parseFloat(payload.amount ?? pay.amount ?? 0)
     if (!(newAmount > 0)) return { success: false, error: 'المبلغ يجب أن يكون أكبر من صفر' }
     newAmount = Math.round(newAmount * 100) / 100
-    const paymentDate = (payload.payment_date || pay.payment_date || '').slice(0, 10) || new Date().toISOString().slice(0, 10)
+    const paymentDate = localDate(payload.payment_date || pay.payment_date) || todayLocal()
     const pmRaw = (payload.payment_method || payload.method || pay.method || 'cash').toString().toLowerCase()
     const methodDisplay = (pmRaw === 'bank' || pmRaw === 'فيزا' || pmRaw === 'visa') ? 'فيزا' : 'كاش'
     const notes = payload.notes ?? pay.notes ?? ''
@@ -5755,7 +5756,7 @@ class Database {
     if (!(amount > 0)) return { success: false, error: 'المبلغ يجب أن يكون أكبر من صفر' }
     amount = Math.round(amount * 100) / 100
     const expenseItem = (payload.expense_item ?? exp.expense_item ?? '').trim() || exp.expense_item
-    const expenseDate = (payload.expense_date ?? exp.expense_date ?? '').slice(0, 10) || new Date().toISOString().slice(0, 10)
+    const expenseDate = (payload.expense_date ?? exp.expense_date ?? '').slice(0, 10) || todayLocal()
     const notes = payload.notes ?? exp.notes ?? ''
     this._sqlRun('UPDATE finance_expense_transactions SET amount=?, expense_item=?, expense_date=?, notes=? WHERE id=?',
       [amount, expenseItem, expenseDate, notes, expenseId])
@@ -6022,7 +6023,7 @@ class Database {
     if (balance <= 0) {
       balance = 0
       status = 'closed'
-      if (!closedAt) closedAt = now.slice(0, 10)
+      if (!closedAt) closedAt = todayLocal()
     } else {
       status = 'open'
       closedAt = ''
@@ -6561,7 +6562,7 @@ class Database {
     if (!(unitCost >= 0)) return { success: false, error: 'سعر الشراء غير صحيح' }
     const id = data.id || uuidv4()
     const now = new Date().toISOString()
-    const lotDate = (data.lot_date || now.slice(0, 10)).slice(0, 10)
+    const lotDate = (data.lot_date || todayLocal()).slice(0, 10)
     const notes = (data.notes || '').trim() || null
     const uc = this._userContext(data)
     this._sqlRun(
@@ -6580,7 +6581,7 @@ class Database {
     const lines = Array.isArray(data.lines) ? data.lines : []
     if (!lines.length) return { success: false, error: 'أضف سطور للبيع' }
     const branchFilter = data.branch || null
-    const saleDate = (data.sale_date || new Date().toISOString().slice(0, 10)).slice(0, 10)
+    const saleDate = localDate(data.sale_date) || todayLocal()
     const paymentMethod = ((data.payment_method || 'cash') + '').toLowerCase()
     const pm = paymentMethod === 'bank' ? 'bank' : 'cash'
     const notes = (data.notes || '').trim() || ''

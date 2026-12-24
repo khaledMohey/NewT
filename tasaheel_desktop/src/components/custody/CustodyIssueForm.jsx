@@ -7,8 +7,9 @@ import { normalizeReceiptNumber } from '../../utils/receiptNumber'
 import { loadTreasuryLineItems } from '../../utils/treasuryLineItems'
 import { CUSTODY_TREASURY_SECTION } from '../../utils/custodyConstants'
 import { printCustodyIssueReceipt } from '../../utils/custodyIssuePrint'
+import { todayLocal } from '../../utils/localDate'
 
-const todayIso = () => new Date().toISOString().slice(0, 10)
+const todayIso = () => todayLocal()
 
 const CustodyIssueForm = ({
   branchFilter = null,

@@ -21,6 +21,7 @@ import OrderClassSelect from '../components/OrderClassSelect'
 import MarketingRecordsSidebarFilters from '../components/MarketingRecordsSidebarFilters'
 import { filterMarketingOfferRecords, getRecordOrderClass, normalizeOrderClass } from '../utils/orderClass'
 import { applyMoneyFieldChange, formatMoneyFieldsInObject } from '../utils/numberFormat'
+import { localDate, todayLocal } from '../utils/localDate'
 
 const initialClientData = {
   client_name: '',
@@ -235,7 +236,7 @@ const LicensedWarehouseMarketing = () => {
       )
       setClientData({
         ...merged,
-        registration_date: cd.registration_date || (selectedRecord.created_at ? selectedRecord.created_at.toString().split('T')[0] : ''),
+        registration_date: cd.registration_date || (localDate(selectedRecord.created_at)),
         is_done: !!cd.is_done,
       })
       setClientNotesDraft('')
@@ -338,7 +339,7 @@ const LicensedWarehouseMarketing = () => {
         establishment_id: null,
         client_data: formatMoneyFieldsInObject({
           ...workingClient,
-          registration_date: workingClient.registration_date || (!selectedRecord?.id ? new Date().toISOString().split('T')[0] : ''),
+          registration_date: workingClient.registration_date || (!selectedRecord?.id ? todayLocal() : ''),
           is_done: !!workingClient.is_done,
           offer_category: normalizeOrderClass(marketingData.order_class),
         }),
@@ -569,7 +570,7 @@ const LicensedWarehouseMarketing = () => {
                     <Input label="المبلغ المطلوب" name="requested_amount" formatNumber value={clientData.requested_amount} onChange={handleClientChange} placeholder="رقم العميل — لا يظهر في الماليات" />
                     <Input label="حالة الطلب" name="order_status" value={clientData.order_status} onChange={handleClientChange} />
                     <Input label="صفة العميل" name="client_role" value={clientData.client_role} onChange={handleClientChange} />
-                    <Input label="تاريخ تسجيل الطلب" name="registration_date" type="date" value={clientData.registration_date || (!selectedRecord?.id ? new Date().toISOString().split('T')[0] : '')} onChange={handleClientChange} />
+                    <Input label="تاريخ تسجيل الطلب" name="registration_date" type="date" value={clientData.registration_date || (!selectedRecord?.id ? todayLocal() : '')} onChange={handleClientChange} />
                     <Input label="تساهيل" name="tasaheel" value={clientData.tasaheel} onChange={handleClientChange} />
                     <div className="md:col-span-2">
                       <TimestampedNotesBlock

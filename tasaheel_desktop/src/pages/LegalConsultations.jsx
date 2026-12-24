@@ -17,6 +17,7 @@ import { useAuth } from '../contexts/AuthContext'
 import { canSeeLegalConsultationOption } from '../config/dashboardPermissions'
 import { useFlashSuccess } from '../contexts/ToastContext'
 import WhatsAppSendButton from '../components/WhatsAppSendButton'
+import { localDate, todayLocal } from '../utils/localDate'
 
 const generateUUID = () => {
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
@@ -116,7 +117,7 @@ const OPTIONS = [
 const getDefaultProposedDate = () => {
   const d = new Date()
   d.setMonth(d.getMonth() + 1)
-  return d.toISOString().split('T')[0]
+  return localDate(d)
 }
 
 const initialClientData = {
@@ -138,7 +139,7 @@ const initialClientData = {
   receipt_number: '',
 }
 
-const getDefaultDate = () => new Date().toISOString().split('T')[0]
+const getDefaultDate = () => todayLocal()
 const toMoneyNumber = (v) => {
   const n = Number(v)
   return Number.isFinite(n) ? n : 0

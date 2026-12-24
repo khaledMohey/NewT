@@ -16,8 +16,9 @@ import {
 } from '../../utils/detailedReportData'
 import { openReportDocument } from '../../utils/reportDocument'
 import { recomputeSummaryCards } from '../../utils/reportSummaryCards'
+import { todayLocal } from '../../utils/localDate'
 
-const todayStr = () => new Date().toISOString().slice(0, 10)
+const todayStr = () => todayLocal()
 
 const monthStartStr = () => {
   const d = new Date()

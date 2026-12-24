@@ -1,4 +1,5 @@
 import { hasFulfillmentFiles } from './fulfillmentFiles'
+import { localDate } from './localDate'
 
 const FULFILLMENT_DEADLINES = [
   { key: 'fulfillment_tasaheel_authorization', label: 'توكيل تساهيل', days: 14 },
@@ -75,7 +76,7 @@ export const getLicenseRecordDisplayName = (record) => {
 export const toDateOnly = (d) => {
   const dt = d instanceof Date ? d : new Date(d)
   if (Number.isNaN(dt.getTime())) return ''
-  return dt.toISOString().slice(0, 10)
+  return localDate(dt)
 }
 
 export const getLicenseIssueAlertForRecord = (record) => {

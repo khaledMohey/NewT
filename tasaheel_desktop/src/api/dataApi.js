@@ -9,6 +9,7 @@ import { isDataBranchSlug } from '../utils/branchLabels'
 import { extractReceiptNumber, parseReceiptFromLocationData } from '../utils/receiptNumber'
 import { touchAuthActivity, triggerAuthLogout } from '../utils/authSession'
 import { formatMoneyDisplay } from '../utils/numberFormat'
+import { todayLocal } from '../utils/localDate'
 
 // In dev with Vite, use relative URL so /api is proxied to backend (avoids CORS + wrong host)
 const getApiUrl = () => {
@@ -530,7 +531,7 @@ export async function syncFinancePharmacyLegalAwaitingTreasury({
       amount: delta,
       category: treasuryCategory,
       payment_method: syncPayload?.payment_method || 'cash',
-      transaction_date: new Date().toISOString().slice(0, 10),
+      transaction_date: todayLocal(),
       notes: `${(title || '').trim()} — ${String(nameHint).trim()} | سداد طلب ${canonModuleKey}/${rid}`.trim(),
       from_page: treasuryFromPage,
       linked_module_key: canonModuleKey,
@@ -596,7 +597,7 @@ export async function syncFinanceOfficeServiceAwaitingTreasury({
         linked_request_id: rid,
         category: selectedServiceCode ? `${selectedService} (${selectedServiceCode})` : (selectedService || title),
         notes,
-        transaction_date: serviceDate || new Date().toISOString().slice(0, 10),
+        transaction_date: serviceDate || todayLocal(),
       })
     }
   }
@@ -2450,7 +2451,7 @@ export const approvePendingTreasuryRequest = async (req, branchFilter = null) =>
       const expRes = await addFinanceExpense(r.linked_module_key, r.linked_request_id, {
         amount: r.amount,
         expense_item: r.expense_item,
-        expense_date: r.expense_date || new Date().toISOString().slice(0, 10),
+        expense_date: r.expense_date || todayLocal(),
         notes: r.expense_notes || '',
       })
       if (expRes?.success === false) return { success: false, error: expRes.error || 'فشل في إضافة المصروف' }
@@ -2500,13 +2501,13 @@ export const approvePendingTreasuryRequest = async (req, branchFilter = null) =>
             category: r.category || 'فواتير توفيق اوضاع',
             payment_method: r.payment_method || 'cash',
             notes: `${baseNotes}${whNote} | إيداع مدفوع — يُخصم بالمستقطعات (لا يُحسب في الرصيد/الربح)${fromPage}${linkNote}`,
-            transaction_date: r.transaction_date || new Date().toISOString().slice(0, 10),
+            transaction_date: r.transaction_date || todayLocal(),
             branchFilter,
           })
           if (!depRes?.success) return depRes
           const payRes = await window.electronAPI.dbAddFinancePayment(payMk, ridDep, {
             amount: gross,
-            payment_date: r.transaction_date || new Date().toISOString().slice(0, 10),
+            payment_date: r.transaction_date || todayLocal(),
             payment_method: r.payment_method || 'cash',
             notes: `${r.notes || ''} (موافقة إيداع معلق — مستقطعات يومية)`.trim(),
             branch: branchFilter || r.branch || null,
@@ -2520,7 +2521,7 @@ export const approvePendingTreasuryRequest = async (req, branchFilter = null) =>
       } else {
         const payRes = await window.electronAPI.dbAddFinancePayment(payMk, ridDep, {
           amount: pendingAmt,
-          payment_date: r.transaction_date || new Date().toISOString().slice(0, 10),
+          payment_date: r.transaction_date || todayLocal(),
           payment_method: r.payment_method || 'cash',
           notes: `${r.notes || ''} (موافقة إيداع معلق)`.trim(),
           branch: branchFilter || r.branch || null,
@@ -2539,7 +2540,7 @@ export const approvePendingTreasuryRequest = async (req, branchFilter = null) =>
         category: r.category || (r.type === 'deposit' ? 'إيداع معتمد' : 'سحب معتمد'),
         payment_method: r.payment_method || 'cash',
         notes: (r.notes || '') + (r.from_page ? ` (من صفحة ${r.from_page})` : ''),
-        transaction_date: r.transaction_date || new Date().toISOString().slice(0, 10),
+        transaction_date: r.transaction_date || todayLocal(),
         branchFilter,
       })
       if (!txRes?.success) return txRes

@@ -18,6 +18,7 @@ import { formatMoneyDisplay } from '../utils/numberFormat'
 import { useFlashSuccess } from '../contexts/ToastContext'
 import WhatsAppSendButton from '../components/WhatsAppSendButton'
 import { buildOfficeInvoiceHtml } from '../utils/officeInvoiceHtml'
+import { localDate, todayLocal } from '../utils/localDate'
 
 const CustomerRow = memo(({ c, isSelected, onSelect, onDetails, onPrint, onWhatsApp, onDelete }) => (
   <div
@@ -46,7 +47,7 @@ const generateUUID = () => {
   })
 }
 
-const todayIsoDate = () => new Date().toISOString().slice(0, 10)
+const todayIsoDate = () => todayLocal()
 
 const initialFormData = {
   client_name: '',
@@ -2150,7 +2151,7 @@ const CustomersList = ({ officeServicesMode = false }) => {
                                         <p className="text-slate-400 mb-1 font-medium">سدادات</p>
                                         {(s.payments || []).length === 0 ? <p className="text-slate-600 text-xs">لا يوجد</p> : (s.payments || []).map((p) => (
                                           <div key={p.id} className="text-xs text-slate-300 flex justify-between border-b border-white/5 py-1">
-                                            <span>{String(p.payment_date || '').slice(0, 10)} — {p.method || '—'}</span>
+                                            <span>{localDate(p.payment_date)} — {p.method || '—'}</span>
                                             <span className="statement-amt statement-amt--paid">{formatStatementMoney(p.amount)}</span>
                                           </div>
                                         ))}
@@ -2216,7 +2217,7 @@ const CustomersList = ({ officeServicesMode = false }) => {
                         <div key={i} className="p-2 rounded-lg bg-slate-700/40 flex justify-between text-sm">
                           <span className="text-emerald-400">{formatStatementMoney(p.amount)} ج.م</span>
                           <span className="text-slate-400">{p.details || '—'}</span>
-                          <span className="text-slate-500">{p.payment_date}</span>
+                          <span className="text-slate-500">{localDate(p.payment_date)}</span>
                         </div>
                       ))}
                     </div>
@@ -2601,7 +2602,7 @@ ${akTechCreditHtml({ logoHeight: 30, fontSize: 11, marginTop: 12 })}
                           {officeOrderTx.payments.map((p) => (
                             <div key={p.id} className="p-2 rounded-lg bg-slate-700/40 border border-slate-600/40 text-sm text-slate-200 flex items-center justify-between">
                               <span>{formatMoneyDisplay(Number(p.amount || 0))}</span>
-                              <span className="text-xs text-slate-400">{p.payment_date || ''} — {p.method || ''}</span>
+                              <span className="text-xs text-slate-400">{localDate(p.payment_date)} — {p.method || ''}</span>
                             </div>
                           ))}
                         </div>

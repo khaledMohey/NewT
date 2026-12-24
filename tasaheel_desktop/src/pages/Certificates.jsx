@@ -8,6 +8,7 @@ import ReceiptNumberField from '../components/ReceiptNumberField'
 import { validateReceiptNumber } from '../utils/receiptNumber'
 import { useFlashSuccess } from '../contexts/ToastContext'
 import WhatsAppSendButton from '../components/WhatsAppSendButton'
+import { localDate } from '../utils/localDate'
 
 const OPTIONS = [
   { id: 'invoice-compliance', name: 'نموذج فواتير توافق اوضاع' },
@@ -17,7 +18,7 @@ const OPTIONS = [
 const getDefaultProposedDate = () => {
   const d = new Date()
   d.setMonth(d.getMonth() + 1)
-  return d.toISOString().split('T')[0]
+  return localDate(d)
 }
 
 const initialClientData = {

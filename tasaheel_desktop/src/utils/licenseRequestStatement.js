@@ -1,4 +1,5 @@
 import { formatMoneyDisplay } from './numberFormat'
+import { localDate } from './localDate'
 
 const statementLogoUrl = () => {
   const base = (typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL) || './'
@@ -21,7 +22,7 @@ const esc = (value) =>
 
 const money = (value) => formatMoneyDisplay(Number(value) || 0)
 
-const movementDate = (item) => String(item?.payment_date || item?.expense_date || item?.created_at || '').slice(0, 10)
+const movementDate = (item) => localDate(item?.payment_date || item?.expense_date || item?.created_at)
 
 const methodLabel = (item) => {
   const raw = String(item?.payment_method || item?.method || '').trim().toLowerCase()

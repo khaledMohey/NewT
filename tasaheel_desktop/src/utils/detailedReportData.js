@@ -15,6 +15,7 @@ import {
 import { branchLabelShortAr } from './branchLabels'
 import { buildFinanceReceiptMap, enrichTreasuryRowsWithReceipt, parseFinanceLinkFromTreasuryNotes, resolveTreasuryReceiptNumber } from './treasuryReceiptNumber'
 import { formatMoneyDisplay } from './numberFormat'
+import { localDate } from './localDate'
 
 const fmt = (v) => formatMoneyDisplay(Number(v || 0))
 
@@ -119,7 +120,7 @@ const METHOD_COL = { key: 'method', label: 'طريقة الدفع' }
 const parseDate = (v) => {
   if (!v) return ''
   try {
-    return new Date(v).toISOString().slice(0, 10)
+    return localDate(v)
   } catch {
     return String(v).slice(0, 10)
   }

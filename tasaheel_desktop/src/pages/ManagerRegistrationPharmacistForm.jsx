@@ -20,6 +20,7 @@ import ManagerRegistrationRequestsList, {
 import ReceiptNumberField from '../components/ReceiptNumberField'
 import { validateReceiptNumber, normalizeReceiptNumber } from '../utils/receiptNumber'
 import { formatMoneyDisplay } from '../utils/numberFormat'
+import { localDate } from '../utils/localDate'
 
 const GOVERNORATE_OPTIONS = [
   'القاهرة', 'الجيزة', 'القليوبية', 'الإسكندرية', 'البحيرة', 'كفر الشيخ', 'الدقهلية',
@@ -91,7 +92,7 @@ function toDateInputValue(s) {
   if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str
   try {
     const d = new Date(s)
-    if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10)
+    if (!Number.isNaN(d.getTime())) return localDate(d)
   } catch {
     /* ignore */
   }

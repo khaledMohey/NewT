@@ -29,6 +29,7 @@ import { getFulfillmentFiles, hasFulfillmentFiles } from '../utils/fulfillmentFi
 import { validateReceiptNumber, parseReceiptFromLocationData, normalizeReceiptNumber } from '../utils/receiptNumber'
 import { formatMoneyDisplay } from '../utils/numberFormat'
 import { isLicenseCancelled, isLicenseOperationsLocked, recordHasLicenseAlerts, tabForLicenseRecord } from '../utils/licenseAlerts'
+import { localDate, todayLocal } from '../utils/localDate'
 
 const DEFAULT_LICENSE_TYPES = ['صيدلية عامة', 'محل خزن تابع صيدلية', 'صيدلية خاصة بمستشفى', 'مخازن', 'ملحق تابع مخزن ادوية', 'عيادة خاصة', 'عيادة تخصصية', 'مركز طبي متخصص', 'مستشفى']
 
@@ -150,7 +151,7 @@ const getLicenseRecordDisplayName = (record) => {
 const toDateOnly = (d) => {
   const dt = d instanceof Date ? d : new Date(d)
   if (Number.isNaN(dt.getTime())) return ''
-  return dt.toISOString().slice(0, 10)
+  return localDate(dt)
 }
 
 const getFulfillmentDeadlinesForType = (licenseType) => {
@@ -358,7 +359,7 @@ const generateUUID = () => {
 const getDefaultProposedDate = () => {
   const d = new Date()
   d.setMonth(d.getMonth() + 3)
-  return d.toISOString().split('T')[0]
+  return localDate(d)
 }
 
 const toDateInputValue = (val) => (val ? String(val).replace(/\//g, '-') : getDefaultProposedDate())
@@ -724,7 +725,7 @@ const PharmacyLicenses = () => {
 
   // الخزنة (treasury) forms
   const [treasuryDepositForm, setTreasuryDepositForm] = useState({
-    amount: '', category: '', payment_method: 'cash', date: new Date().toISOString().slice(0, 10), notes: '',
+    amount: '', category: '', payment_method: 'cash', date: todayLocal(), notes: '',
   })
   const [treasuryWithdrawForm, setTreasuryWithdrawForm] = useState({ amount: '', category: '', payment_method: 'cash', notes: '' })
   const [treasurySubmitLoading, setTreasurySubmitLoading] = useState(false)
@@ -736,8 +737,8 @@ const PharmacyLicenses = () => {
   const [selectedFinanceRequest, setSelectedFinanceRequest] = useState(null)
   const [selectedFinanceDetails, setSelectedFinanceDetails] = useState(null)
   const [financeRequestTransactions, setFinanceRequestTransactions] = useState({ payments: [], expenses: [], totals: { total_payments: 0, total_expenses: 0, client_money_remaining_with_us: 0 } })
-  const [financePaymentForm, setFinancePaymentForm] = useState({ amount: '', payment_date: new Date().toISOString().slice(0, 10), payment_method: 'cash', notes: '' })
-  const [financeExpenseForm, setFinanceExpenseForm] = useState({ amount: '', expense_item: '', expense_date: new Date().toISOString().slice(0, 10), payment_method: 'cash', notes: '' })
+  const [financePaymentForm, setFinancePaymentForm] = useState({ amount: '', payment_date: todayLocal(), payment_method: 'cash', notes: '' })
+  const [financeExpenseForm, setFinanceExpenseForm] = useState({ amount: '', expense_item: '', expense_date: todayLocal(), payment_method: 'cash', notes: '' })
   const [generalWithdrawForm, setGeneralWithdrawForm] = useState({ amount: '', category: '', payment_method: 'cash', notes: '' })
   const selectedLicenseLocked = isLicenseOperationsLocked(selectedLicense)
   const selectedFinanceLocked = isLicenseOperationsLocked(selectedFinanceRequest?._sourceRecord)
@@ -1410,7 +1411,7 @@ const PharmacyLicenses = () => {
       amount,
       category: treasuryDepositForm.category.trim(),
       payment_method: treasuryDepositForm.payment_method || 'cash',
-      transaction_date: treasuryDepositForm.date || new Date().toISOString().slice(0, 10),
+      transaction_date: treasuryDepositForm.date || todayLocal(),
       notes: treasuryDepositForm.notes?.trim() || '',
       from_page: 'pharmacy_licenses',
     })
@@ -1419,7 +1420,7 @@ const PharmacyLicenses = () => {
       return
     }
     showToast('تم إرسال طلب الإيداع - انتظر الموافقة من صفحة الماليات', 'success')
-    setTreasuryDepositForm({ amount: '', category: '', payment_method: 'cash', date: new Date().toISOString().slice(0, 10), notes: '' })
+    setTreasuryDepositForm({ amount: '', category: '', payment_method: 'cash', date: todayLocal(), notes: '' })
   }
 
   const handleGeneralWithdrawSubmit = async (e) => {
@@ -1492,7 +1493,7 @@ const PharmacyLicenses = () => {
     try {
       const res = await dataApi.addFinancePayment(selectedFinanceRequest.module_key, selectedFinanceRequest.request_id, {
         amount,
-        payment_date: financePaymentForm.payment_date || new Date().toISOString().slice(0, 10),
+        payment_date: financePaymentForm.payment_date || todayLocal(),
         payment_method: financePaymentForm.payment_method || 'cash',
         notes: financePaymentForm.notes?.trim() || '',
       })
@@ -1500,7 +1501,7 @@ const PharmacyLicenses = () => {
         showToast(res.error || 'فشل في إضافة السداد', 'error')
       } else {
         showToast('تم إضافة السداد بنجاح', 'success')
-        setFinancePaymentForm({ amount: '', payment_date: new Date().toISOString().slice(0, 10), payment_method: 'cash', notes: '' })
+        setFinancePaymentForm({ amount: '', payment_date: todayLocal(), payment_method: 'cash', notes: '' })
         openFinanceRequestDetails(selectedFinanceRequest)
       }
     } catch (err) {
@@ -1545,7 +1546,7 @@ const PharmacyLicenses = () => {
       const expenseRes = await dataApi.addFinanceExpense(selectedFinanceRequest.module_key, selectedFinanceRequest.request_id, {
         amount,
         expense_item: financeExpenseForm.expense_item.trim(),
-        expense_date: financeExpenseForm.expense_date || new Date().toISOString().slice(0, 10),
+        expense_date: financeExpenseForm.expense_date || todayLocal(),
         payment_method: pm,
         notes: financeExpenseForm.notes?.trim() || '',
       })
@@ -1553,7 +1554,7 @@ const PharmacyLicenses = () => {
         showToast(expenseRes.error || 'فشل في تسجيل المصروف', 'error')
       } else {
         showToast('تم صرف المبلغ من فلوس العميل وخصمه من الخزنة', 'success')
-        setFinanceExpenseForm({ amount: '', expense_item: '', expense_date: new Date().toISOString().slice(0, 10), payment_method: 'cash', notes: '' })
+        setFinanceExpenseForm({ amount: '', expense_item: '', expense_date: todayLocal(), payment_method: 'cash', notes: '' })
         openFinanceRequestDetails(selectedFinanceRequest)
       }
     } catch (err) {
